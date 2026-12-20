@@ -25,7 +25,15 @@ Cross-stage decisions are in `openspec/reference/2k8s-edge/README.md` (D14 for t
   cloud infrastructure, EC2 included);
   <https://docs.aws.amazon.com/eks/latest/userguide/hybrid-nodes-concepts-kubernetes.html> ("there
   is no CCM for hybrid nodes", providerID `eks-hybrid:///…`).
-- Not yet read: AKS (task 1.4), and which address GKE's Konnectivity agents dial.
+- AKS flex nodes: <https://blog.aks.azure.com/2026/09/22/flex-nodes-for-aks>,
+  <https://techcommunity.microsoft.com/blog/appsonazureblog/announcing-flex-nodes-for-aks-preview-in-azure-portal/4569460>
+  (public preview; on premises, edge or other regions; managed identity, Azure Arc or service
+  principal; "encrypted overlay network", technology and direction not stated).
+- GKE control-plane node creation:
+  <https://docs.cloud.google.com/kubernetes-engine/security/control-plane-node-creation> (default
+  for new clusters from 1.37.2-gke.1606000; kubelet Node creation rejected by admission).
+- Not yet read: the AKS flex node docs on Microsoft Learn (task 1.4), and which address GKE's
+  Konnectivity agents dial.
 
 ## M1 — Virtual addresses, not real ones
 
@@ -50,7 +58,7 @@ speaking GENEVE in the hub.
 On EKS, the Hybrid Nodes identity gives a real `system:node:<name>` user, so nothing in the
 authorization model changes.
 
-On GKE and AKS there is no documented node identity for outside machines. The alternatives were:
+On GKE there is no documented node identity for outside machines (AKS has flex nodes, used if the spike passes). The alternatives were:
 
 - **A per-node ServiceAccount for the kubelet, with RBAC.** The Node authorizer applies only to
   `system:nodes`, so the kubelet could read every Secret its role allows. A ValidatingAdmissionPolicy

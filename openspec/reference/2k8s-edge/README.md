@@ -342,7 +342,7 @@ place new pods on a node that cannot start them; no eviction comes from tolerati
 If S10 shows the kubelets' own Lease writes are too many at 10 000 nodes, the first step is a
 longer lease (D8). Having the hub renew Leases for connected nodes would be the next one.
 
-### D14 — Managed control planes: EKS yes; GKE and AKS only if a spike passes
+### D14 — Managed control planes: EKS yes, AKS likely, GKE only if a spike passes
 
 On EKS, GKE or AKS the control plane is the provider's. We set no flags there and run nothing on
 its hosts. What carries over and what does not (sources in S11's design.md, read 2026-12-20):
@@ -352,8 +352,8 @@ its hosts. What carries over and what does not (sources in S11's design.md, read
 | Tunnel, cache, discovery, site-local, offline, CRDs, APF | unchanged | unchanged | unchanged |
 | 2k8s-hub | worker nodes behind an NLB | worker nodes behind a GCP LB | worker nodes behind an Azure LB |
 | Kubelet access (D4 needs apiserver flags) | virtual node address routed by VPC route tables; the control plane reaches the VPC through its ENIs [v: EKS Hybrid Nodes networking] | virtual address; the control plane reaches nodes over Konnectivity [v: GKE cluster trust]; the route to the hubs [?] | virtual address; the path [?] |
-| Node identity (S2 needs bootstrap tokens and the CSR signer) | Hybrid Nodes: IAM Roles Anywhere, `HYBRID_LINUX` access entry, `system:node:<name>` [v: EKS docs] | none documented for outside machines [v: not in GKE docs] → 2k8s-hub impersonates the node | none known [?] → as GKE |
-| Provider deletes Nodes with no VM | no: "there is no CCM for hybrid nodes"; their providerID is `eks-hybrid:///…` [v: EKS hybrid-nodes-concepts-kubernetes] | the gate [?] | the gate [?] |
+| Node identity (S2 needs bootstrap tokens and the CSR signer) | Hybrid Nodes: IAM Roles Anywhere, `HYBRID_LINUX` access entry, `system:node:<name>` [v: EKS docs] | none for outside machines [v: not in GKE docs]; from 1.37.2-gke.1606000 new clusters default to control-plane node creation, where "an admission controller rejects any requests from the `kubelet` to create the `Node` object" [v: GKE control-plane-node-creation] → 2k8s-hub impersonates the node, and the Node must be created some other way [?] | flex nodes, public preview since 2026-09-22: on-premises, edge or other regions, joined with managed identity, Azure Arc or a service principal, "over an encrypted overlay network" [v: AKS blog and portal post]; who dials whom, and what the control plane needs to reach [?] |
+| Provider deletes Nodes with no VM | no: "there is no CCM for hybrid nodes"; their providerID is `eks-hybrid:///…` [v: EKS hybrid-nodes-concepts-kubernetes] | the gate [?] | flex nodes have none by design [i] |
 
 So:
 
@@ -363,11 +363,13 @@ So:
   supported" [v: EKS hybrid-nodes-overview]. Our EC2 edge hosts therefore cannot be supported
   Hybrid Nodes (Q10); bare metal and OpenShift VMs on premises can. Its only network demand, inbound
   10250 from the control plane, is met by a virtual address the hubs own, not the edge's real one.
-- **GKE and AKS: possible, not supported by the provider.**
-  - They need two things the provider does not document: the hub as an impersonating proxy for
-    the kubelet (D2 does not hold there), and a provider that leaves a Node with no VM alone.
-  - The second is a yes/no question. A 24-hour spike per provider answers it, before any build
-    work.
+- **AKS: likely, through flex nodes** (preview). They are AKS's Hybrid Nodes and give edges a
+  documented identity. Whether their overlay meets R2 (the node dials out, nothing inbound), or
+  whether the virtual-address path is still needed, is the spike's question.
+- **GKE: possible only against the provider.** It has no outside nodes. Newer clusters even
+  refuse kubelet-created Nodes, so on top of the impersonating hub (D2 does not hold there), the
+  Node must be created another way, and GKE must leave it alone. A 24-hour spike answers that
+  yes or no before any build work.
 - **The kubelet path becomes pluggable.** MicroK8s keeps the egress selector (D4). Managed planes
   use virtual node addresses, cloudcore's DNAT idea generalised.
 - **The virtual address changes `InternalIP`**, which `site-local/nodeport-addresses` serves on

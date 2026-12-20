@@ -28,7 +28,11 @@ What the providers offer (checked 2026-12-20, URLs in design.md):
   edge address but not for a virtual one.
 - **GKE** documents no way to add machines outside its node pools to a Standard cluster. Its
   control plane reaches nodes over a Konnectivity tunnel.
-- **AKS** documents no such way either [?: not checked yet; task 1.4].
+- **AKS** has flex nodes, in public preview since 2026-09-22. They are machines on premises, at
+  the edge or in other Azure regions, joined with managed identity, Azure Arc or a service
+  principal, "over an encrypted overlay network". The docs don't say who dials whom.
+- **GKE**, from 1.37.2-gke.1606000, creates Nodes from the control plane by default, and "an
+  admission controller rejects any requests from the `kubelet` to create the `Node` object".
 
 ## What Changes
 
@@ -48,7 +52,9 @@ What the providers offer (checked 2026-12-20, URLs in design.md):
     Anywhere under a `HYBRID_LINUX` access entry, so the Node authorizer and NodeRestriction apply
     as on MicroK8s. The IAM endpoints are reached through the tunnel, as CONNECT targets the hub
     allows.
-  - **GKE and AKS: the hub as node-identity proxy.** The edge's kubelet presents a client
+  - **AKS: the flex node identity**, if the spike shows it works for a node behind NAT through
+    our tunnel; else as GKE.
+  - **GKE (and AKS if flex nodes don't fit): the hub as node-identity proxy.** The edge's kubelet presents a client
     certificate of a 2k8s-edge CA to 2k8s-hub. The hub terminates that TLS and forwards the request
     with `Impersonate-User: system:node:<name>` and `Impersonate-Group: system:nodes`. The Node
     authorizer and NodeRestriction then apply to the impersonated node. This is the one place
@@ -61,8 +67,8 @@ What the providers offer (checked 2026-12-20, URLs in design.md):
   with it. A provider where this cannot be stopped is dropped from S11.
 - **Provider settings in `envs/<name>.yaml`**: the control plane type (`microk8s`, `eks`, `gke`,
   `aks`), the virtual node range, and the identity mode. The core installer and 2k8s-hub read them.
-- **Supported order:** EKS first, since it has a documented node identity. GKE and AKS follow only
-  if their spikes pass.
+- **Supported order:** EKS first, then AKS (flex nodes), since both have a documented node
+  identity. GKE only if its spike passes.
 
 ## Capabilities
 
