@@ -25,7 +25,7 @@ at 59b4ca82e (2026-12-20).
 | R11 | `2k8s-hub` is highly available | S1 (D9) |
 | R12 | No compatibility with KubeEdge, but an upgrade path from it for existing clusters: nodes upgraded one by one, coexisting with KubeEdge meanwhile | S9 (D11) |
 | R13 | Managed through the Kubernetes control plane: no extra tools, utilities or APIs | S8 (D12) |
-| R14 | Also run on a managed control plane (EKS, GKE) | S11 (D14) |
+| R14 | Also run on a managed control plane (EKS, GKE, AKS) | S11 (D14) |
 
 "Virtual edge" is the core-side half of the edge (cloudcore's place): the component on the control
 plane that edges connect to, through which the control plane reaches them, and which keeps on
@@ -126,7 +126,9 @@ against a MicroK8s core before S4, to price R5–R7 on top of it.
 before the node has one) and then only splices streams: edge→core streams may only reach the
 kube-apiserver endpoint, core→edge streams only the node's own kubelet port. It needs no kube
 API rights to proxy, so nothing on the edge acts with a core component's rights — unlike
-MetaServer writes made as cloudcore today. Its own rights are listed per stage: `tokenreviews`
+MetaServer writes made as cloudcore today. On GKE and AKS the hub also terminates the
+kubelet's own TLS and impersonates the node, because those providers give outside nodes no
+identity (D14). Its own rights are listed per stage: `tokenreviews`
 (S1), reading Nodes (S3), the Node condition `EdgeConnected` (S1, D13), approving edge serving CSRs (S2), patching pod
 tolerations (S7), cordon, drain, Node annotations, `spec.podCIDR` and the two CRDs (S8).
 
@@ -340,30 +342,32 @@ place new pods on a node that cannot start them; no eviction comes from tolerati
 If S10 shows the kubelets' own Lease writes are too many at 10 000 nodes, the first step is a
 longer lease (D8). Having the hub renew Leases for connected nodes would be the next one.
 
-### D14 — Managed control planes (EKS, GKE): what carries over, what does not
+### D14 — Managed control planes: EKS yes; GKE and AKS only if a spike passes
 
-The plan assumes MicroK8s, where we set kube-apiserver and kube-controller-manager flags. On EKS or
-GKE the control plane is the provider's: no flags, no host on it, and no `hostNetwork` pods there.
-Taking each piece in turn [i: from provider docs as remembered, not re-read; S11's first task]:
+On EKS, GKE or AKS the control plane is the provider's. We set no flags there and run nothing on
+its hosts. What carries over and what does not (sources in S11's design.md, read 2026-12-20):
 
-| Piece | On EKS / GKE |
-|---|---|
-| 2k8s-hub | a DaemonSet or Deployment on worker nodes behind an NLB or a GCP load balancer: unchanged |
-| Tunnel, cache, discovery, site-local, offline, CRDs, APF | unchanged: they use only the API |
-| Kubelet access (D4) | **breaks**: no `--egress-selector-config-file`, no `--kubelet-preferred-address-types`. Needs another path: each edge Node advertises a virtual InternalIP from a range the VPC routes to the hubs, with a hub DNAT-ing it into the node's tunnel. This is cloudcore's DNAT generalised. EKS's control plane reaches the VPC through its ENIs; GKE's through its in-cluster Konnectivity agents |
-| Join (D3) | **changes**: EKS authenticates nodes by IAM (access entries), not bootstrap tokens, and may not sign kubelet client CSRs for outside nodes [?]. GKE has no join for outside nodes. Edges would need an identity the provider accepts, such as IAM Roles Anywhere on EKS, which is what EKS Hybrid Nodes use |
-| Node heartbeats (D8) | the node-monitor grace cannot be raised; a 120 s lease (renewed every 30 s) still fits a 40–50 s grace |
-| Capacity (D8) | the provider's limits replace k8s-dqlite's |
+| Piece | EKS | GKE | AKS |
+|---|---|---|---|
+| Tunnel, cache, discovery, site-local, offline, CRDs, APF | unchanged | unchanged | unchanged |
+| 2k8s-hub | worker nodes behind an NLB | worker nodes behind a GCP LB | worker nodes behind an Azure LB |
+| Kubelet access (D4 needs apiserver flags) | virtual node address routed by VPC route tables; the control plane reaches the VPC through its ENIs [v: EKS Hybrid Nodes networking] | virtual address; the control plane reaches nodes over Konnectivity [v: GKE cluster trust]; the route to the hubs [?] | virtual address; the path [?] |
+| Node identity (S2 needs bootstrap tokens and the CSR signer) | Hybrid Nodes: IAM Roles Anywhere, `HYBRID_LINUX` access entry, `system:node:<name>` [v: EKS docs] | none documented for outside machines [v: not in GKE docs] → 2k8s-hub impersonates the node | none known [?] → as GKE |
+| Provider deletes Nodes with no VM | Hybrid Nodes are expected to have none [i] | the gate [?] | the gate [?] |
 
-EKS Hybrid Nodes and GKE's own offerings join outside machines too, but need the control plane to
-reach the node and pod networks (VPN or Direct Connect) [i]. That is what R2 rules out, so they
-are not an alternative to 2k8s-edge, only to its join.
+So:
 
-So yes, with two pieces made pluggable: the kubelet path (egress selector on MicroK8s, virtual
-node addresses on managed planes) and node identity (kubelet TLS bootstrap on MicroK8s, the
-provider's node identity elsewhere). Keeping D4's design for MicroK8s and adding the virtual
-address path as S11 costs less than moving MicroK8s onto it. The virtual address also changes what
-`InternalIP` means, which `site-local/nodeport-addresses` relies on (Q9).
+- **EKS: yes.** It has a documented identity for outside nodes. Its only network demand, inbound
+  10250 from the control plane, is met by a virtual address the hubs own, not the edge's real one.
+- **GKE and AKS: possible, not supported by the provider.**
+  - They need two things the provider does not document: the hub as an impersonating proxy for
+    the kubelet (D2 does not hold there), and a provider that leaves a Node with no VM alone.
+  - The second is a yes/no question. A 24-hour spike per provider answers it, before any build
+    work.
+- **The kubelet path becomes pluggable.** MicroK8s keeps the egress selector (D4). Managed planes
+  use virtual node addresses, cloudcore's DNAT idea generalised.
+- **The virtual address changes `InternalIP`**, which `site-local/nodeport-addresses` serves on
+  (Q9).
 
 ## Stages, in order of work
 
@@ -383,7 +387,7 @@ pass-through edge client before any node joins.
 | S8 | Node lifecycle through the API: `EdgeNodeUpgrade` and `Site` CRDs, the node agent, kubelet config from a ConfigMap | R13 | S2 | [`2k8s-edge-lifecycle`](../../changes/2k8s-edge-lifecycle/) |
 | S9 | Upgrade from KubeEdge: 2k8s-edge beside KubeEdge, nodes converted one by one through the API, KubeEdge removed after the last | R12 | S3, S5, S6, S7, S8 | [`2k8s-edge-upgrade`](../../changes/2k8s-edge-upgrade/) |
 | S10 | Capacity: simulated edges, 1000 then 10 000 | R10 | S4 (S6, S7 for the full load) | [`2k8s-edge-scale`](../../changes/2k8s-edge-scale/) |
-| S11 | Managed control planes (EKS, GKE): virtual node addresses for kubelet access, the provider's node identity | R14 | S3, S2 | not drafted yet (D14) |
+| S11 | Managed control planes: virtual node addresses for kubelet access; EKS Hybrid Nodes identity; GKE and AKS through an impersonating hub, each after its spike | R14 | S2, S3, S7 | [`2k8s-edge-managed-planes`](../../changes/2k8s-edge-managed-planes/) |
 
 S3, S4 and S8 can run in parallel after S2; S5, S6 and S7 in parallel after S4. S10 runs beside
 S5–S9 and gates growth past 1000 edges, not the upgrade of today's clusters. Until S9, 2k8s-edge
@@ -417,6 +421,6 @@ Why this order:
   cache on core served through the tunnel?
 - **Q8** Tenant pods with `imagePullPolicy: Always` on edge nodes: should the pod webhook set
   `IfNotPresent` on pods whose image has a digest, so they restart offline (D7)?
-- **Q9** Managed control planes (D14): which first, EKS or GKE? Is the virtual InternalIP
+- **Q9** Managed control planes (D14): EKS first as planned? Is the virtual InternalIP
   acceptable for NodePorts (`site-local/nodeport-addresses` serves on InternalIP), or do
   NodePorts move to the `2you.io/public-ip` label alone?

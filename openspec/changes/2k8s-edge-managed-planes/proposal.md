@@ -1,0 +1,88 @@
+# Proposal
+
+Stage S11 of `openspec/reference/2k8s-edge/README.md` (R14; decision D14). Needs S2, S3, S7.
+
+## Why
+
+2k8s-edge should also run with a managed control plane: EKS, GKE or AKS instead of MicroK8s.
+There we cannot set control plane flags, and nothing of ours runs on control plane hosts. Two
+pieces of the MicroK8s design depend on that:
+
+- **Kubelet access (D4)** uses kube-apiserver's egress selector and
+  `--kubelet-preferred-address-types`.
+- **Node identity (D3, S2)** uses bootstrap tokens and the kube-controller-manager's kubelet CSR
+  signer.
+
+The tunnel, the cache, discovery, site-local, offline operation, the CRDs and APF all use only the
+Kubernetes API and carry over.
+
+What the providers offer (checked 2026-12-20, URLs in design.md):
+
+- **EKS** joins outside machines as Hybrid Nodes. They get IAM credentials from SSM or IAM Roles
+  Anywhere, and an access entry of type `HYBRID_LINUX` maps them to `system:node:<session>`. The
+  control plane reaches kubelets through its ENIs in the cluster VPC, so VPC route tables apply.
+  It needs inbound 10250 from the EKS ENIs to the remote node CIDR, which R2 rules out for a real
+  edge address but not for a virtual one.
+- **GKE** documents no way to add machines outside its node pools to a Standard cluster. Its
+  control plane reaches nodes over a Konnectivity tunnel.
+- **AKS** documents no such way either [?: not checked yet; task 1.4].
+
+## What Changes
+
+- **Kubelet access by a virtual node address.** Each edge node gets a unique address from a
+  cluster's virtual node range, set as its kubelet `--node-ip` on a dummy interface (D14). The
+  provider's network routes the range to the hubs:
+  - **EKS**: a VPC route table. The range is split into one prefix per hub. When a hub stops,
+    2k8s-hub moves its prefix to a live hub. The range is the cluster's remote node network.
+  - **GKE**: a custom static route with an internal passthrough load balancer as next hop [?].
+  - **AKS**: a user-defined route to an internal load balancer frontend [?].
+
+  The hub that receives a connection to `<virtual address>:10250` sends it into that node's tunnel
+  as a `kubelet` stream (through a peer when another hub holds it). TLS still runs end to end, and
+  no edge is reached at its real address.
+- **Node identity per provider:**
+  - **EKS: Hybrid Nodes identity.** The kubelet authenticates with IAM credentials from IAM Roles
+    Anywhere under a `HYBRID_LINUX` access entry, so the Node authorizer and NodeRestriction apply
+    as on MicroK8s. The IAM endpoints are reached through the tunnel, as CONNECT targets the hub
+    allows.
+  - **GKE and AKS: the hub as node-identity proxy.** The edge's kubelet presents a client
+    certificate of a 2k8s-edge CA to 2k8s-hub. The hub terminates that TLS and forwards the request
+    with `Impersonate-User: system:node:<name>` and `Impersonate-Group: system:nodes`. The Node
+    authorizer and NodeRestriction then apply to the impersonated node. This is the one place
+    where D2 does not hold: on these providers the hub sees the kubelet's traffic in plaintext and
+    holds impersonation rights limited to `system:node:*` and `system:nodes`. Pods' own tokens
+    still pass through as bytes.
+- **Provider node lifecycle:** the provider's cloud controller manager may delete a Node that has
+  no VM behind it [i: upstream cloud node lifecycle controller]. S11 starts with a spike per
+  provider: register a node with no VM, leave it for 24 hours, and check what the provider does
+  with it. A provider where this cannot be stopped is dropped from S11.
+- **Provider settings in `envs/<name>.yaml`**: the control plane type (`microk8s`, `eks`, `gke`,
+  `aks`), the virtual node range, and the identity mode. The core installer and 2k8s-hub read them.
+- **Supported order:** EKS first, since it has a documented node identity. GKE and AKS follow only
+  if their spikes pass.
+
+## Capabilities
+
+### New Capabilities
+
+- `2k8s-edge/managed-control-planes`: what 2k8s-edge needs from, and does on, EKS, GKE and AKS.
+
+### Modified Capabilities
+
+- `site-local/nodeport-addresses`: on managed control planes InternalIP is the virtual address,
+  so NodePorts are served on `2you.io/public-ip` and the node's real address (Q9). The delta will
+  be written when this stage starts.
+
+## Impact
+
+- `ke/2k8s-edge/hub`:
+  - the virtual address listener and per-provider route management;
+  - for EKS, the CONNECT allow-list for IAM endpoints;
+  - for GKE and AKS, the impersonating kubelet proxy.
+- `ke/2k8s-edge/kube-api`:
+  - the dummy interface and `--node-ip`;
+  - the IAM Roles Anywhere credential helper (EKS).
+- Core installer: a control plane type branch. For EKS: access entries, the remote node network,
+  VPC routes. For GKE: routes and the load balancer. For AKS: UDRs and the load balancer.
+- `envs/*.yaml` keys; provisioning for clusters on a managed control plane is a separate
+  provisioning-api change.

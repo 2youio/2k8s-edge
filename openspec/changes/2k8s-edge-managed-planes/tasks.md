@@ -1,0 +1,31 @@
+# Tasks
+
+## 1. Spikes (each gates its provider)
+
+- [ ] 1.1 EKS: a test cluster with a `HYBRID_LINUX` access entry and a remote node network; a kubelet behind NAT, reached at a virtual address routed to a test hub; 24 hours untouched
+- [ ] 1.2 GKE: a Standard cluster; register a node with no VM (providerID empty, then one naming no instance); 24 hours; which address the Konnectivity agents dial; whether a route to an internal passthrough load balancer reaches the hub
+- [ ] 1.3 AKS: as 1.2, with a UDR to an internal load balancer frontend
+- [ ] 1.4 AKS docs: any way to add outside nodes; how its control plane reaches nodes
+- [ ] 1.5 Record results in design.md and the reference; drop providers that fail
+
+## 2. Common
+
+- [ ] 2.1 `envs/*.yaml` keys: control plane type, virtual node range, identity mode
+- [ ] 2.2 Virtual address per node: allocation by 2k8s-hub, dummy interface and `--node-ip` by the node agent
+- [ ] 2.3 Hub listener for the virtual range on `:10250`, into the tunnel, peer forwarding
+
+## 3. EKS
+
+- [ ] 3.1 Route management: one prefix per hub, moved on hub loss
+- [ ] 3.2 IAM Roles Anywhere credentials on the edge; CONNECT allow-list for IAM endpoints; access entries by the core install
+- [ ] 3.3 Live: exec, logs, port-forward, a 24-hour partition, NodeRestriction
+
+## 4. GKE and AKS (only if their spikes pass)
+
+- [ ] 4.1 Impersonating kubelet proxy in the hub, impersonation RBAC limited to nodes
+- [ ] 4.2 Routes and load balancers per provider
+- [ ] 4.3 Live: the same as 3.3
+
+## 5. Specs
+
+- [ ] 5.1 Delta for `site-local/nodeport-addresses` (Q9)

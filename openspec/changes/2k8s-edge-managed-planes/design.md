@@ -1,0 +1,65 @@
+# Design
+
+Cross-stage decisions are in `openspec/reference/2k8s-edge/README.md` (D14 for this stage).
+
+## Sources (read 2026-12-20)
+
+- EKS Hybrid Nodes credentials and access entries:
+  <https://docs.aws.amazon.com/eks/latest/userguide/hybrid-nodes-creds.html>,
+  <https://docs.aws.amazon.com/eks/latest/userguide/hybrid-nodes-cluster-prep.html>. Credentials
+  come from SSM or IAM Roles Anywhere; a `HYBRID_LINUX` entry maps to `system:node:{{SessionName}}`.
+- EKS Hybrid Nodes networking:
+  <https://docs.aws.amazon.com/eks/latest/userguide/hybrid-nodes-networking.html>. EKS ENIs are in
+  the cluster subnets and VPC routes to the remote node CIDRs are required. Inbound 10250 is
+  needed from the EKS cluster IPs to the remote node CIDRs.
+- GKE cluster trust:
+  <https://docs.cloud.google.com/kubernetes-engine/docs/concepts/cluster-trust.md.txt>. The control
+  plane reaches nodes "over a Konnectivity proxy tunnel". The cluster architecture page describes
+  Standard-cluster nodes as Compute Engine VMs that GKE creates, and mentions no other kind.
+- Kubernetes: kube-apiserver does not verify kubelet serving certificates unless
+  `--kubelet-certificate-authority` is set
+  (<https://kubernetes.io/docs/concepts/architecture/control-plane-node-communication/>).
+  ValidatingAdmissionPolicy is stable since 1.30.
+- Not yet read: AKS (task 1.4), and which address GKE's Konnectivity agents dial.
+
+## M1 — Virtual addresses, not real ones
+
+A managed control plane dials the Node's `InternalIP` (its preferred-address list is the
+provider's). Edge addresses are behind NAT, can repeat between sites, and are not routable from
+the provider's network. A virtual address per node, routed to the hubs, fixes all three, and
+cloudcore did the same: every edge advertised a port that core nodes DNAT-ed to cloudstream.
+kubelet accepts `--node-ip` only for an address on a local interface [i], so `2k8s-kube-api`
+puts it on a dummy interface. Traffic to it from the edge itself stays local.
+
+## M2 — EKS routes: one prefix per hub, moved on failure
+
+A VPC route has one target. The range is split into as many prefixes as there are hubs, each
+routed to one hub's ENI, with source/destination check off. A hub that receives a connection for
+a node another hub holds forwards it through the peer mesh (S1). When a hub stops, the hubs agree
+through the registry that a live hub takes its prefix, and that hub rewrites the route. EC2
+route changes take effect in seconds [?]. The alternative, a Gateway Load Balancer, would mean
+speaking GENEVE in the hub.
+
+## M3 — Node identity: provider's where documented, impersonation otherwise
+
+On EKS, the Hybrid Nodes identity gives a real `system:node:<name>` user, so nothing in the
+authorization model changes.
+
+On GKE and AKS there is no documented node identity for outside machines. The alternatives were:
+
+- **A per-node ServiceAccount for the kubelet, with RBAC.** The Node authorizer applies only to
+  `system:nodes`, so the kubelet could read every Secret its role allows. A ValidatingAdmissionPolicy
+  could limit writes but not reads. Rejected: a compromised edge would read Secrets of other sites.
+- **2k8s-hub impersonating the node.** Authorization runs on the impersonated user, so the Node
+  authorizer limits the kubelet to its own pods' Secrets and ConfigMaps, and NodeRestriction to its
+  own Node and pods [i: upstream impersonation and Node authorizer docs]. The cost is that the hub
+  terminates the kubelet's TLS and holds `impersonate` rights limited to users `system:node:*`
+  and group `system:nodes`. A compromised hub could then act as any edge node, but not as any
+  other user. Chosen, for GKE and AKS only.
+
+## M4 — Provider node lifecycle is the gate
+
+Each provider runs a cloud controller manager whose node lifecycle controller removes Nodes
+whose instance no longer exists [i]. How it treats a Node with no providerID, or with one that
+names no instance, decides whether GKE and AKS are possible at all. The spike checks this before
+any other work for that provider.
