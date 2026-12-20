@@ -48,10 +48,21 @@ What the providers offer (checked 2026-12-20, URLs in design.md):
   as a `kubelet` stream (through a peer when another hub holds it). TLS still runs end to end, and
   no edge is reached at its real address.
 - **Node identity per provider:**
-  - **EKS: Hybrid Nodes identity.** The kubelet authenticates with IAM credentials from IAM Roles
-    Anywhere under a `HYBRID_LINUX` access entry, so the Node authorizer and NodeRestriction apply
-    as on MicroK8s. The IAM endpoints are reached through the tunnel, as CONNECT targets the hub
-    allows.
+  - **EKS: Hybrid Nodes identity, without AWS's node tooling.** Under a `HYBRID_LINUX` access
+    entry the node is `system:node:<name>`, so the Node authorizer and NodeRestriction apply as
+    on MicroK8s. Neither `nodeadm` nor AWS's credential helpers go on the node (D12).
+    `2k8s-kube-api` itself:
+    - holds an X.509 certificate from a 2k8s-edge CA that is an IAM Roles Anywhere trust anchor;
+    - gets temporary credentials from Roles Anywhere;
+    - mints the EKS token (a presigned STS `GetCallerIdentity`);
+    - adds that token to the kubelet's requests on their way upstream.
+
+    The kubelet only talks to `2k8s-kube-api` locally. The Roles Anywhere and STS endpoints are
+    reached through the tunnel, as CONNECT targets the hub allows.
+  - **EKS: what AWS's side provides.** The identity mapping, the absence of a cloud controller for
+    these Nodes, and the cluster's remote node network setting, which names the virtual range. No
+    AWS component runs on the edge or in the cluster for them. Edges registered this way are billed
+    the Hybrid Nodes fee.
   - **AKS: the flex node identity**, if the spike shows it works for a node behind NAT through
     our tunnel; else as GKE.
   - **GKE (and AKS if flex nodes don't fit): the hub as node-identity proxy.** The edge's kubelet presents a client
@@ -90,7 +101,8 @@ What the providers offer (checked 2026-12-20, URLs in design.md):
   - for GKE and AKS, the impersonating kubelet proxy.
 - `ke/2k8s-edge/kube-api`:
   - the dummy interface and `--node-ip`;
-  - the IAM Roles Anywhere credential helper (EKS).
+  - Roles Anywhere credentials and EKS token minting, added to the kubelet's upstream requests
+    (EKS).
 - Core installer: a control plane type branch. For EKS: access entries, the remote node network,
   VPC routes. For GKE: routes and the load balancer. For AKS: UDRs and the load balancer.
 - `envs/*.yaml` keys; provisioning for clusters on a managed control plane is a separate

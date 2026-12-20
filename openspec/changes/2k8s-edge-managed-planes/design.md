@@ -76,3 +76,21 @@ Each provider runs a cloud controller manager whose node lifecycle controller re
 whose instance no longer exists [i]. How it treats a Node with no providerID, or with one that
 names no instance, decides whether GKE and AKS are possible at all. The spike checks this before
 any other work for that provider.
+
+## M5 — EKS: AWS gives the identity; transport and tooling are ours
+
+| Piece | Who |
+|---|---|
+| `system:node:<name>` from an IAM role session (`HYBRID_LINUX` access entry) | AWS [v] |
+| No cloud controller deleting the Node | AWS [v] |
+| The control plane's ENIs in the cluster VPC, which follow its route tables | AWS [v] |
+| Remote node network setting naming the virtual range | AWS setting, applied by the core install [i: needed for the control plane to send to it] |
+| Kubelet, containerd, CNI (Calico edge), kube-proxy on the node | ours (S2, S8), not `nodeadm` |
+| Roles Anywhere session and EKS token | `2k8s-kube-api` [?: the token format is the presigned STS URL that `aws eks get-token` makes; check it against the EKS authenticator] |
+| Routes from the virtual range to the hubs, prefix moves on hub loss | 2k8s-hub (M2) |
+| `:10250` on virtual addresses into the tunnel | 2k8s-hub (M1) |
+
+AWS's own path (`nodeadm`, the SSM agent or `aws_signing_helper`, a VPN or Direct Connect to
+routable node networks) is replaced end to end. Only the identity and the billing stay AWS's.
+Webhooks served by pods on edge nodes cannot be reached by the EKS control plane, because edge
+pod networks are not routed [i: Hybrid Nodes docs say the same for non-routable pod networks].
