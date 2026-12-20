@@ -1,0 +1,353 @@
+# 2k8s-edge: replacing KubeEdge — reference
+
+2k8s-edge replaces KubeEdge (cloudcore, edgecore, MetaServer, cloudstream) in 2k8s clusters. It is
+not a spec: what is built is in `openspec/specs/2k8s-edge/`, and each stage below, once started,
+is its change in `openspec/changes/`. The changes listed here are drafts, written ahead of their
+stages; each is revised when its stage starts.
+
+Marks: **[v]** checked, with how; **[i]** inferred; **[?]** to check. Line numbers are of `main`
+at 59b4ca82e (2026-12-20).
+
+## Requirements
+
+| # | Requirement | Where it lands |
+|---|---|---|
+| R1 | Virtual edge: a 2k8s-core component on the 2k8s control plane | `2k8s-hub` (S1) |
+| R2 | Edges may sit behind a firewall or NAT and open the connections to 2k8s-core themselves; the control plane never reaches them directly | S1 |
+| R3 | exec, logs, port-forward (and attach, metrics) | S3 |
+| R4 | A caching kube API proxy on the edge | `2k8s-kube-api` (S4) |
+| R5 | The edge proxy serves API discovery | S5 |
+| R6 | The edge proxy serves JSON and protobuf | S4 |
+| R7 | The edge proxy keeps the edge working for up to 24 hours disconnected | S7 |
+| R8 | The edge proxy supports site-local: a node sees only the endpoints of its own site's nodes | S6 |
+| R9 | containerd as the runtime | S2 (D3) |
+| R10 | Up to 1000 edge nodes per cluster, possibly 10 000 | S1, S4, S10 (D8) |
+| R11 | `2k8s-hub` is highly available | S1 (D9) |
+| R12 | No compatibility with KubeEdge, but an upgrade path from it for existing clusters | S9 (D11) |
+| R13 | Managed through the Kubernetes control plane: no extra tools, utilities or APIs | S8 (D12) |
+
+"Virtual edge" is read here as the core-side half of the edge (cloudcore's place): the component
+on the control plane that edges connect to, and through which the control plane reaches them.
+If it meant simulated edge nodes run from the control plane, those are S10's load generator; Q1.
+
+## Names
+
+| Name | Runs on | Replaces |
+|---|---|---|
+| **`2k8s-hub`** | every core node, a DaemonSet in `2k8s-edge`, `hostNetwork` | cloudcore (cloudhub, cloudstream, the tunnel's iptables-manager DNAT) |
+| **`2k8s-kube-api`** | every edge node, a systemd service | edgecore's edgehub and MetaServer |
+| stock `kubelet` + `containerd` | every edge node, systemd | edgecore's edged (kubelet v1.31 embedded) |
+
+Capabilities live under `openspec/specs/2k8s-edge/`.
+
+## Today (what is replaced)
+
+From a survey of `main`; file:line refs are where each was read [v: read].
+
+- The fork `2youio/kubeedge` v1.22.1, build `v1.22.1-49-2youio64` (`ke/install/kubeedge-fork.sh:3-7`).
+  cloudcore is installed by keadm, one replica on a core node, `hostNetwork`
+  (`2k8s-core-install-tekton.sh:3234-3335`), behind the cluster NLB on 10000-10004.
+- Edge nodes run edgecore with edged (an embedded kubelet), containerd, MetaServer on
+  `127.0.0.1:10550`, `edgeStream` on (`2k8s-edge-node-install.sh:2328-2376, 2596-2640`).
+- Pods on edge (calico-node-edge, coredns-edge, kube-proxy-edge-nftables, alloy-edge, edge
+  Prometheus, gobgp, meta-v2-ghost-check) read the API through MetaServer with 48-hour tokens
+  (`openspec/specs/edge-node/offline-tokens`).
+- Site-local endpoint filtering is done in cloudcore by the fork's `range-nodegroup` topology
+  (`ke/site-cluster/endpoint-filtering/README.md`), by NodeGroup membership.
+- KubeEdge CRDs in use outside cloudcore: only `NodeGroup` (`apps.kubeedge.io`), for site
+  membership and `edge-zone.sh`; `ServiceAccountAccess` and `ObjectSync` are cloudcore's own
+  bookkeeping, read only by the ghost check and the acceptance suite [v: grep of `ke`, `backend`,
+  `jenkins`, `cli` for `*.kubeedge.io`].
+- exec and logs go apiserver → node's advertised kubelet port → DNAT on core nodes
+  (`cloud-iptables-manager`) → cloudstream :10003 → edgestream websocket the edge opened to :10004
+  (`ke/metrics-server/README.md:7-37`). metrics-server rides the same path with
+  `--kubelet-insecure-tls`. port-forward is not used or tested today.
+- Known defects that shape this plan: ghost rows in `meta_v2` (KEDEV-535, KEDEV-770), empty-UID
+  rows after failed forwarded writes, no API discovery in MetaServer before KubeEdge 1.23,
+  protobuf bodies only from fork build 45, MetaServer not starting offline (KEDEV-1080), Calico
+  IPAM writes needing the cloud (KEDEV-875), cloudcore's broad rights acting for MetaServer
+  writes (`kube-admin-rights/findings.md`), one cloudcore replica.
+- The acceptance suite (`openspec/specs/kubeedge-acceptance`, `ke/tests/acceptance`) checks
+  invariants INV-1…INV-12 under disruptions D1–D8; its longest outage is minutes, not 24 hours.
+
+## Architecture
+
+```
+ edge node (behind NAT/firewall)                     core (MicroK8s on EC2, every core node)
+ ┌───────────────────────────────┐                   ┌──────────────────────────────────┐
+ │ kubelet ─┐                    │                   │        ┌─ peer mesh ─┐            │
+ │ pods  ───┤→ 2k8s-kube-api ════╪═ one TLS tunnel ═▶│ NLB → 2k8s-hub ──TLS──▶ apiserver │
+ │          │   cache, filters   │  (edge dials out) │         ▲                        │
+ │ kubelet :10250 ◀──────────────╪════ reverse ══════│─────────┘ HTTP CONNECT           │
+ │ containerd                    │     streams       │   (apiserver egress selector)    │
+ └───────────────────────────────┘                   └──────────────────────────────────┘
+```
+
+- **One tunnel per edge, dialled by the edge** (R2): TLS to the NLB, streams multiplexed inside
+  it. Edge→core streams carry `2k8s-kube-api`'s own TLS connections to kube-apiserver; core→edge
+  streams carry kube-apiserver's TLS connections to the kubelet. 2k8s-hub forwards bytes and sees
+  no plaintext API traffic (D2).
+- **Every hub active** (R11): the NLB spreads edges over the hubs; the hubs tell each other which
+  tunnels each holds and forward streams to the holder (D9).
+- **The kubelet API through the apiserver's egress selector** (R3): kube-apiserver sends its
+  `cluster` egress as HTTP CONNECT to the 2k8s-hub on its own node; 2k8s-hub sends an edge node's
+  target into its tunnel and dials anything else directly (D4).
+- **Caching, discovery, site-local, offline: all in `2k8s-kube-api`** (R4–R8). Each local client's
+  requests go upstream with that client's own credentials, so the real apiserver authorizes
+  them; the cache answers a client only with what was fetched for the same identity (D5).
+- **Stock kubelet and containerd** on the edge (R9, D3).
+
+## Decisions
+
+### D1 — Build our own, not adopt OpenYurt
+
+OpenYurt has the same shape: YurtHub is a caching node proxy with offline reads, the
+`servicetopology` (NodePool) and `masterservice` filters, and an on-disk cache; Raven gives an L7
+proxy for exec and logs; `yurtadm join` joins kubelet nodes [v: openyurt.io/docs, YurtHub and
+yurtadm pages, and the v1.7.0 release notes of 2026-05-06]. Why not adopt it:
+
+- Certified up to Kubernetes 1.34 [v: README]; we would trail its releases for every MicroK8s
+  upgrade, the problem we have with the KubeEdge fork today.
+- Its docs do not state protobuf support, discovery from cache, or how service account tokens
+  work offline [v: not found in the YurtHub page and FAQ]; R5–R7 would be our patches again, in a
+  second fork.
+- YurtHub caches only named components by default, and full list/watch from the edge is a known
+  bandwidth cost [v: YurtHub FAQ].
+- Its join is documented for kubeadm clusters; MicroK8s is not mentioned [v: yurtadm page].
+
+Reuse its ideas (masterservice rewrite, per-component cache, node autonomy) and, where it is
+Apache-2.0 code we can vendor cleanly, its filters. Q2 asks for a one-week spike of YurtHub
+against a MicroK8s core before S4, to price R5–R7 on top of it.
+
+### D2 — The hub forwards bytes; TLS is end to end
+
+2k8s-hub authenticates the tunnel (the node's kubelet client certificate, or a bootstrap token
+before the node has one) and then only splices streams: edge→core streams may only reach the
+kube-apiserver endpoint, core→edge streams only the node's own kubelet port. It needs no kube
+API rights to proxy, so nothing on the edge acts with a core component's rights — unlike
+MetaServer writes made as cloudcore today. Its own rights are listed per stage: `tokenreviews`
+(S1), reading Nodes (S3), approving edge serving CSRs (S2), patching pod tolerations (S7), cordon, drain and Node
+annotations and the two CRDs (S8).
+
+Transport: WebSocket over TLS on one NLB port, with yamux streams inside, so an edge behind an
+HTTP proxy that allows only `CONNECT` to 443 can still dial (`HTTPS_PROXY` honoured). Port 443 vs
+a new port is Q3.
+
+### D3 — Edge backend: stock kubelet + containerd, installed by our installer, no kubeadm
+
+The "backend" is what runs pods on the edge: a kubelet and a CRI runtime. Options:
+
+| Option | For | Against |
+|---|---|---|
+| **A. stock kubelet + containerd, our installer** (chosen) | the same kubelet as core's MicroK8s version; containerd is already on every edge node [v: `--remote-runtime-endpoint=unix:///run/containerd/containerd.sock`, `ke/site-cluster/kube-proxy/README.md:41-44`]; the installer already owns node setup, upgrades and the firewall; kubelet's TLS bootstrap and certificate rotation are what kubeadm would set up anyway | we write the join (bootstrap token → CSR → kubelet config), about what `keadm join` wrapping does today |
+| B. kubeadm join (as `yurtadm join` does) | known tool, `kubeadm upgrade node`, kubelet config from the cluster | expects a kubeadm-made control plane: `kube-public/cluster-info` signed by the bootstrap signer, `kube-system/kubeadm-config` and `kubelet-config`, the bootstrap-token RBAC; MicroK8s makes none of these [?: list on core-dev], so we would fake them and keep them in step with MicroK8s; its preflight dials the apiserver directly, but ours is only reachable through the tunnel, so it runs against `2k8s-kube-api`, which must be up first; one more binary whose minor version must match the cluster's |
+| C. CRI-O instead of containerd | lean, Kubernetes-only, versioned with Kubernetes | no gain over containerd here; nerdctl old nodes, our images and runbooks assume containerd |
+| D. k3s agent | kubelet + containerd in one binary | joins only a k3s server |
+
+kubeadm adds nothing kubelet's own TLS bootstrap does not give, and costs a fake kubeadm control
+plane. Revisit if MicroK8s is ever replaced by a kubeadm control plane. Whether MicroK8s's
+kube-controller-manager signs kubelet client CSRs and its apiserver accepts bootstrap tokens is
+the first task of S2 [?].
+
+### D4 — kube-apiserver reaches kubelets through the egress selector, by node name
+
+kube-apiserver's `--egress-selector-config-file` sends `cluster` traffic through an HTTP CONNECT
+proxy over a Unix socket; each core node's apiserver uses its own node's 2k8s-hub. Edge InternalIPs
+can repeat between sites, so the CONNECT target must be the node name:
+`--kubelet-preferred-address-types=Hostname,InternalIP,…` with each kubelet's hostname set to its
+node name. Core nodes' targets are dialled directly. The installer already edits
+`args/kube-apiserver` on each core node [v: `2k8s-core-install-tekton.sh:909-931`]; whether
+kubelite honours the egress selector is the first task of S3 [?]. Fallback: the DNAT scheme
+cloudcore uses today (a per-node port on core nodes).
+
+The egress selector also carries the apiserver's traffic to webhooks and service proxies, so
+2k8s-hub on every core node is on that path: its failure on one node takes only that node's
+apiserver's cluster egress down, and that apiserver's NLB health check with it. S3 measures it.
+
+### D5 — The cache is keyed by identity, and verified offline by signature
+
+Each request goes upstream with the client's credentials: a bearer token as is; the kubelet's
+client certificate presented by `2k8s-kube-api`, which reads the kubelet's current certificate on
+the same host. Answers are cached per identity, never shared between identities, so no local
+authorizer is needed. Offline, a service account token is checked by its signature against the
+cluster's JWKS, cached while online, and by `exp` and audience; the pod binding is not checked
+offline.
+
+Objects are stored once per identity and request, in protobuf for built-in types and JSON for
+custom resources, and encoded on the way out in what the client accepts. On reconnect a watch
+resumes from its resourceVersion or, on `410 Gone`, the selection is re-listed and replaced, so a
+delete missed while offline leaves nothing behind (the `meta_v2` ghost class).
+
+### D6 — Site-local is filtered on the edge, by the endpoint's zone
+
+`2k8s-kube-api` filters EndpointSlices (and Endpoints) on the way to its clients: an endpoint
+stays when its `zone` is this node's site, or it is on this node; a node in no site keeps only its
+own endpoints, as `range-nodegroup` does today [v: endpoint-filtering README:61-85]. On edge
+nodes the zone label equals the site label `topology.2you.io/site` (already the per-site Calico
+pool selector [v: `openspec/specs/site-local/cluster-install`]); the EndpointSlice controller
+copies a node's zone into its endpoints [i], so no edge watches other Nodes (D8). The cache holds
+unfiltered objects, so a relabelled node takes effect without a re-list.
+
+### D7 — 24 hours offline needs three things beyond the cache
+
+- **Tokens:** kubelet asks for a pod's token again once 80% of its life or 24 hours have passed
+  [i: kubelet token manager]; with 48-hour tokens the newest has at least 24 hours left, as the
+  offline-tokens spec relies on today. Offline, `2k8s-kube-api` answers the kubelet's TokenRequest
+  with the last token issued for that pod while it is valid, so a pod restarted offline mounts it.
+- **No eviction:** the node lifecycle controller taints an unreachable node and evicts pods that do
+  not tolerate it after 300 s; no 2k8s component adds tolerations today [v: grep of
+  `ke/2k8s-pod-webhook/src` and `ke/install` for `tolerationSeconds`/`unreachable`]. Whether
+  edge pods are evicted today during a long outage [?]. 2k8s-hub adds `unreachable` and
+  `not-ready` tolerations of 86400 s to pods bound to edge nodes (adding a toleration to a running
+  pod is allowed [i]) — OpenYurt's node autonomy, per node by a label.
+- **Restart offline:** `2k8s-kube-api` starts from its disk cache without the tunnel, so kubelet and
+  the hostNetwork DaemonSets restart after a reboot — the gap KEDEV-1080 leaves today. Writes are
+  refused while offline (`503`). A pod-network pod that needs a new sandbox offline still needs
+  Calico IPAM in the cloud (KEDEV-875): Q6.
+
+### D8 — Capacity: no per-edge writes, no cluster-wide watches from edges, resume over re-list
+
+At 10 000 edges, anything that scales with edges × something must be small:
+
+| Load | Choice | Rejected |
+|---|---|---|
+| Tunnel registry | in the hubs' memory, shared over a peer mesh (S1) | a Lease per tunnel: 1000 writes/s on k8s-dqlite at a 10 s renewal |
+| Node heartbeats | `nodeLeaseDurationSeconds: 120` (a renewal every 30 s, 333 writes/s), `nodeStatusReportFrequency: 5m`, node-monitor grace 180 s (S2) | upstream defaults: 1000 Lease writes/s |
+| Site membership | the endpoint's `zone`, no Node watch (S6) | every edge watching all Nodes: each node's status update fanned out to 10 000 edges |
+| Reconnect | resume watches from their resourceVersion; re-list only on `410` (S4) | a full re-list per reconnect: a hub restart becomes thousands of lists of all EndpointSlices |
+| Herds | jittered reconnect backoff, hub hand-over over 60 s, an APF priority level for edge DaemonSets (S1, S4) | — |
+
+What stays proportional to edges: one upstream watch per identity per selection on each edge
+(about 8 identities × 2–4 selections), so 10 000 edges hold some 200 000 watches, and every
+EndpointSlice change is sent to every edge before the site filter drops most of it. S10 measures
+this; if it is too much, the next step is one watch per node with a local SubjectAccessReview
+cache, or per-site EndpointSlice mirrors made on core.
+
+Above the edge layer: upstream Kubernetes documents 5000 nodes per cluster as its tested limit
+[i: kubernetes.io "Considerations for large clusters", not re-read], and k8s-dqlite at that size
+is untested by us (its watch issues: `k8s-dqlite-watch-fix-upstream`). 10 000 edges in one cluster
+is S10's question, not a promise of this plan; the answer may be etcd, or several clusters per
+tenant.
+
+### D9 — HA: every hub active, no leader
+
+`2k8s-hub` runs on every core node; all are active; the NLB health check follows each hub's
+readiness. Hubs find each other through the EndpointSlices of a headless Service and keep the
+tunnel registry among themselves (D8); a stream for a node held elsewhere goes through the peer
+that holds it. Losing a hub costs its edges one reconnect (at most 40 s); a rolling upgrade hands
+tunnels over spread across 60 s. No component of 2k8s-edge on core has a single replica, unlike
+cloudcore today.
+
+### D10 — CRDs when needed: `Site` and `EdgeNodeUpgrade`
+
+CRDs are used where the data is an API object people or the provisioning API read and change,
+with its own settings or status (D12). They are not used for internal state, or for what a label
+or ConfigMap already carries.
+
+| Need | Where it lives | Why |
+|---|---|---|
+| Site settings and status | **CRD `Site`** (`edge.2you.io/v1alpha1`, cluster-scoped), named as the site label (S8) | autonomy and site-local per site; a per-site summary (nodes, Ready, tunnels) without listing 10 000 Nodes |
+| Edge software upgrades | **CRD `EdgeNodeUpgrade`** (S8) | versions, groups, drain and progress as one object the provisioning API applies and reads |
+| Site membership | node label `topology.2you.io/site`, mirrored to `topology.kubernetes.io/zone` | Calico pools and the EndpointSlice controller read node labels; a CRD would need a controller to copy it there anyway |
+| Per-node overrides (autonomy) | node labels | one value per node, next to the node |
+| Kubelet settings | ConfigMap `2k8s-edge/kubelet-config` | a `KubeletConfiguration` has its own schema; a CRD would wrap it |
+| Tunnel registry | hubs' memory | per-tunnel objects are the writes D8 rules out |
+| Edge connected or not | Node Ready, the `Site` status, metrics | per-node status objects are the same write load as Leases |
+
+Edge clients do not read these CRDs: 2k8s-hub's controllers do, and turn them into node labels,
+annotations and pod tolerations. So the CRDs add nothing to the edge caches (and need no
+protobuf). KubeEdge's NodeGroup goes away in S9 (D11).
+
+### D11 — No KubeEdge compatibility, one upgrade path
+
+2k8s-edge does not speak KubeEdge's protocols, does not read its CRDs, and does not join KubeEdge
+edge nodes; a build is either KubeEdge or 2k8s-edge. A cluster built with KubeEdge gets to
+2k8s-edge by one upgrade (S9), which converts its edge nodes in place, group by group as the node
+upgrade does today (`openspec/specs/edge-node/node-upgrade`). For the hours of that upgrade the
+cluster is mixed, and only these things serve both kinds of node:
+
+- cloudcore stays up until the last edge node is converted; a node that is offline during the
+  upgrade stays on KubeEdge until it is back and converted (a rollout-cleanups gate);
+- `2k8s-kube-api` listens where MetaServer did (`127.0.0.1:10550`), so the edge DaemonSets need
+  one pod template for both;
+- 2k8s-hub's direct dial passes kubelet traffic for KubeEdge nodes to the existing DNAT (S3);
+- NodeGroup membership is turned into site labels before the first node converts.
+
+A converted node keeps its name and labels, is drained before it converts, and can be turned
+back into a KubeEdge node while cloudcore is still up. New nodes joining a cluster on a 2k8s-edge
+build always join as 2k8s-edge.
+
+### D12 — Managed through the Kubernetes control plane only
+
+2k8s-edge has no tool, utility or API of its own for operators: no keadm, no node CLI, no admin
+endpoint on 2k8s-hub. Everything is read and changed with the Kubernetes API (S8):
+
+- **Host access once**, for the bootstrap: containerd, the first binaries, a 1-hour bootstrap
+  token. After that no ssh and no installer rerun on an edge node. This extends
+  `edge-node/kubectl-managed`.
+- **Desired state** in `EdgeNodeUpgrade`, `Site`, ConfigMap `2k8s-edge/kubelet-config` and node
+  labels (D10).
+- **The node agent is `2k8s-kube-api`**: already root under systemd on every edge node, it
+  installs the versions and config the cluster names for its node, with digest checks and
+  rollback. No extra DaemonSet or binary.
+- **Controllers in 2k8s-hub** walk upgrades (cordon, drain, target version, uncordon), keep
+  `Site` status, and add autonomy tolerations.
+- **Status** comes from Node conditions (`EdgeSoftwareCurrent`), annotations
+  (`edge.2you.io/version`) and CRD status, all readable with kubectl.
+- **The KubeEdge upgrade** (S9) converts nodes the same way, with a privileged Job per node
+  instead of ssh.
+
+The provisioning API, Tekton and Jenkins stop running edge-node scripts over ssh for upgrades
+and settings. They apply these objects and read their status.
+
+## Stages, in order of work
+
+"Needs" is a hard dependency. S1 is 2k8s-core first: the tunnel and the kubelet path are
+the riskiest unknowns (D4), everything else rides on them, and they can be tested with a
+pass-through edge client before any node joins.
+
+| # | Stage | Requirements | Needs | Change |
+|---|---|---|---|---|
+| S1 | `2k8s-hub`: tunnel server, authentication, HA peer registry, NLB listener; `2k8s-kube-api` in pass-through mode | R1, R2, R10, R11 | — | [`2k8s-hub-tunnel`](../../changes/2k8s-hub-tunnel/) |
+| S2 | Edge join: stock kubelet + containerd through `2k8s-kube-api` | R9, R10 | S1 | [`2k8s-edge-join`](../../changes/2k8s-edge-join/) |
+| S3 | Kubelet API: exec, logs, attach, port-forward, metrics through the egress selector | R3 | S2 | [`2k8s-hub-kubelet-access`](../../changes/2k8s-hub-kubelet-access/) |
+| S4 | Caching proxy: get/list/watch from a disk cache per identity, JSON and protobuf | R4, R6, R10 | S2 | [`2k8s-kube-api-cache`](../../changes/2k8s-kube-api-cache/) |
+| S5 | Discovery and OpenAPI from the cache | R5 | S4 | [`2k8s-kube-api-discovery`](../../changes/2k8s-kube-api-discovery/) |
+| S6 | Site-local endpoint filter | R8 | S4 | [`2k8s-kube-api-site-local`](../../changes/2k8s-kube-api-site-local/) |
+| S7 | 24 hours disconnected: offline tokens, no eviction, offline restart | R7 | S4 | [`2k8s-kube-api-offline`](../../changes/2k8s-kube-api-offline/) |
+| S8 | Node lifecycle through the API: `EdgeNodeUpgrade` and `Site` CRDs, the node agent, kubelet config from a ConfigMap | R13 | S2 | [`2k8s-edge-lifecycle`](../../changes/2k8s-edge-lifecycle/) |
+| S9 | Upgrade from KubeEdge: convert nodes in place through the API, port the acceptance suite, remove KubeEdge | R12 | S3, S5, S6, S7, S8 | [`2k8s-edge-upgrade`](../../changes/2k8s-edge-upgrade/) |
+| S10 | Capacity: simulated edges, 1000 then 10 000 | R10 | S4 (S6, S7 for the full load) | [`2k8s-edge-scale`](../../changes/2k8s-edge-scale/) |
+
+S3, S4 and S8 can run in parallel after S2; S5, S6 and S7 in parallel after S4. S10 runs beside
+S5–S9 and gates growth past 1000 edges, not the upgrade of today's clusters. Until S9, 2k8s-edge
+nodes exist only on dev clusters built from a 2k8s-edge branch.
+
+Why this order:
+
+- **Core first, but with an edge client.** 2k8s-hub alone cannot be tested; the pass-through
+  `2k8s-kube-api` is the smallest edge side that proves R2 (a `kubectl get` through the tunnel).
+- **Join before the kubelet path.** exec and logs need a kubelet that is a node of the cluster.
+- **Cache before discovery, site-local and offline.** All three are behaviours of the cache.
+- **Lifecycle before the KubeEdge upgrade.** The conversion is an `EdgeNodeUpgrade` mode, and
+  converted nodes must already be manageable without ssh.
+- **The upgrade last.** It needs parity with what KubeEdge nodes do today: site-local, offline,
+  exec and logs.
+
+## Open questions
+
+- **Q1** Is "virtual edge" the core-side component (as read here), or simulated edges on core
+  (S10's load generator)?
+- **Q2** A YurtHub spike against MicroK8s before S4 (D1)?
+- **Q3** The tunnel on 443 of the NLB, or a new port beside 10000-10004 (D2)? 443 passes more
+  corporate firewalls; whether the NLB's 443 is free [?].
+- **Q4** Do tenant pods on edge nodes need the API through in-cluster config (`kubernetes.default`)?
+  If so, `2k8s-kube-api` needs the `masterservice` rewrite and a serving certificate the pods'
+  `ca.crt` trusts — a certificate valid as the apiserver on every edge node. Today only platform
+  pods use MetaServer, by explicit address; S4 keeps that.
+- **Q5** Autonomy longer than 24 hours per site (D7 sets 86400 s)?
+- **Q6** Pod-network pods restarted offline (after a reboot): Calico `host-local` IPAM from the
+  node's `podCIDR` would need no API write, but changes the per-site pools; or accept that only
+  hostNetwork pods come back offline.
+- **Q7** Which store serves edge binaries to the node agent (D12): S3 through presigned URLs, or a
+  cache on core served through the tunnel?
