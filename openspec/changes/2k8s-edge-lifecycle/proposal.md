@@ -26,12 +26,15 @@ wrote once.
     `edge-node/node-upgrade`. Its status holds counts and the nodes that failed, not a row per
     node (D8).
   - **CRD `Site`** (`edge.2you.io/v1alpha1`, cluster-scoped, named as the `topology.2you.io/site`
-    value): autonomy seconds and site-local on or off for the site, with a status of
+    value): autonomy seconds, site-local on or off, and the site's pod CIDR range for the site, with a status of
     nodes, Ready nodes and connected tunnels. 2k8s-hub copies its values onto its nodes as
     annotations (`edge.2you.io/autonomy-seconds`, `edge.2you.io/site-local`), which is what the
     edge reads (D10); a node label of the same name overrides it.
   - **ConfigMap `2k8s-edge/kubelet-config`**: the `KubeletConfiguration` every 2k8s-edge node runs,
     with per-node values (cluster DNS, node IP) taken from the Node's labels.
+- **PodCIDRs from the site**: 2k8s-hub sets each new 2k8s-edge node's `spec.podCIDR` from its
+  `Site`'s range (a /26 by default), or from the default edge range for a node in no site, before
+  the kubelet starts pods (D7). It records allocations in the `Site` status.
 - **The upgrade controller in 2k8s-hub** walks an `EdgeNodeUpgrade`. For each node it cordons
   and drains the node, then sets the annotation `edge.2you.io/target-version`. When the node
   reports done, it uncordons the node. On failure it stops that group.

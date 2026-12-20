@@ -41,22 +41,29 @@ first seen offline. A token whose `exp` has passed SHALL get `401`.
 - **THEN** it gets `401`
 
 ### Requirement: A node restarts without the core
-`2k8s-kube-api` SHALL start and serve from its disk cache with no tunnel. Offline, it SHALL answer a
+On 2k8s-edge nodes, Calico CNI SHALL take pod addresses from `host-local` IPAM on the node's
+`spec.podCIDR`. `2k8s-kube-api` SHALL start and serve from its disk cache with no tunnel. Offline, it SHALL answer a
 kubelet TokenRequest with the last token issued for the same pod UID, ServiceAccount and audience
 while that token has more than 1 hour left. The kubelet SHALL then start the node's hostNetwork
-pods from the cache.
+pods from the cache, and every other pod whose image containerd holds, pod network included.
 
 #### Scenario: Reboot during an outage
 - **WHEN** an edge node reboots 20 hours into an outage
-- **THEN** `2k8s-kube-api`, the kubelet and the node's hostNetwork pods (kube-proxy-edge-nftables, calico-node-edge, gobgp) are running again within 5 minutes, with their tokens mounted
+- **THEN** within 5 minutes `2k8s-kube-api`, the kubelet and every pod that ran before are running again with their tokens mounted, pod-network pods with addresses in the node's podCIDR
 
-#### Scenario: Pod-network pod after a reboot offline
-- **WHEN** a pod on the pod network needs a new sandbox while the tunnel is down
-- **THEN** it waits for Calico IPAM until the tunnel is back, and is started then
+#### Scenario: Pod-network pod restarted offline
+- **WHEN** a Deployment pod on the pod network is given a new sandbox while the tunnel is down
+- **THEN** it gets an address from the node's podCIDR with no API write, and serves
+
+#### Scenario: Image not on the node
+- **WHEN** a pod restarted offline has `imagePullPolicy: Always`, or an image containerd does not hold
+- **THEN** it waits in `ImagePullBackOff` until the tunnel is back
 
 ### Requirement: Writes are refused, not queued
 While the tunnel is down, `2k8s-kube-api` SHALL answer every write with `503` and `Retry-After`,
-and SHALL NOT store or replay it later.
+and SHALL NOT store or replay it later. The one exception, made only if Calico CNI needs it, is
+the patch of a pod's `cni.projectcalico.org/podIP` annotation on this node. That patch is answered
+from the cache and sent upstream on reconnect.
 
 #### Scenario: Status after reconnect
 - **WHEN** the tunnel comes back after an outage

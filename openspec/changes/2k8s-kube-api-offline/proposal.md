@@ -28,9 +28,18 @@ minutes.
   `node.kubernetes.io/unreachable` and `node.kubernetes.io/not-ready` `NoExecute` tolerations of
   86400 s to every pod bound to an edge node that has fewer, unless the pod opts out. The length
   per node comes from the label `edge.2you.io/autonomy-seconds` (default 86400).
-- **Not covered**: a pod that needs a new pod-network sandbox offline (after a reboot, or a new
-  pod) still needs Calico IPAM, which writes to the API (KEDEV-875). hostNetwork pods are not
-  affected. Q6 of the reference holds the options.
+- **Pods restart offline, pod network included** (D7, Q6). On 2k8s-edge nodes Calico CNI uses
+  `host-local` IPAM on `Node.spec.podCIDR`, so a new sandbox gets an address with no API write.
+  The edge did this before KEDEV-875. The podCIDR comes from the node's `Site` range (S8), so
+  addresses stay per site. A second DaemonSet, `calico-node-2k8s-edge`, runs on 2k8s-edge nodes
+  with `USE_POD_CIDR`. `calico-node-edge` stays on KubeEdge nodes until S9 is done.
+- **One write allowed offline, if needed**: Calico CNI patches the pod's
+  `cni.projectcalico.org/podIP` annotation. If CNI ADD fails when that patch fails, then while
+  offline `2k8s-kube-api` answers that one patch from the cache, and sends it upstream on reconnect
+  [?: task 1.3].
+- **Images**: pods restart offline only from images containerd holds. Platform pods use
+  `IfNotPresent`. Tenant pods with `Always` are a listed limit (Q8).
+- **Not covered**: new pods cannot be scheduled while offline; the scheduler is on core.
 - **A 24-hour outage test** in the acceptance suite.
 
 ## Capabilities
@@ -47,5 +56,7 @@ None until S9 moves `edge-node/offline-tokens` onto it.
 ## Impact
 
 - `ke/2k8s-edge/kube-api`: JWKS cache, offline token validation, TokenRequest replay, cold start.
+- Calico on 2k8s-edge nodes: `calico-node-2k8s-edge` and its CNI config with `host-local`; the
+  `site-local/cluster-install` pools stay for KubeEdge nodes.
 - `ke/2k8s-edge/hub`: the autonomy controller; RBAC `pods patch` (tolerations only), `nodes get`.
 - Acceptance suite: a 24-hour partition scenario (D6 at 24 h), with and without a reboot.

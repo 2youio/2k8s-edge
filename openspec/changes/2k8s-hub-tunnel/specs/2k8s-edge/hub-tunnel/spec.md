@@ -40,7 +40,7 @@ SHALL NOT be reachable by name from the core.
 An edge→core stream SHALL reach only the kube-apiserver. 2k8s-hub SHALL copy its bytes without
 terminating the TLS inside, so the apiserver authenticates and authorizes the edge client's own
 credentials. 2k8s-hub's ServiceAccount SHALL hold no rights beyond `tokenreviews create`, reading
-EndpointSlices in `2k8s-edge`, and those later stages add by name (reading Nodes in S3).
+EndpointSlices in `2k8s-edge`, patching Node status for `EdgeConnected`, and those later stages add by name (reading Nodes in S3).
 
 #### Scenario: kubectl through the tunnel
 - **WHEN** a client on an edge runs `kubectl --server https://127.0.0.1:10550 get nodes` with a token of a ServiceAccount allowed to list nodes
@@ -73,9 +73,9 @@ tries, and every other edge SHALL keep its tunnel.
 - **WHEN** an edge reconnects to hub B before hub A has noticed its old tunnel is dead
 - **THEN** within 10 s every hub routes to B, and A has closed the old tunnel
 
-#### Scenario: No API writes
-- **WHEN** 1000 edges connect
-- **THEN** 2k8s-hub writes no object to the API
+#### Scenario: No API writes for the registry
+- **WHEN** 1000 edges connect, and then a hub restarts
+- **THEN** 2k8s-hub writes no object for the registry, and writes `EdgeConnected` only for nodes whose state changed for more than 30 s
 
 ### Requirement: Rolling upgrades hand tunnels over gradually
 A 2k8s-hub that is asked to stop SHALL fail its NLB health check at once, and SHALL close its
@@ -103,3 +103,18 @@ node's holder for more than a minute.
 #### Scenario: Edge down
 - **WHEN** an edge node's tunnel is down for 10 minutes
 - **THEN** the alert names the node, and clears when the tunnel is back
+
+### Requirement: Edge nodes carry their connection state
+2k8s-hub SHALL set the Node condition `EdgeConnected` of each edge node. It SHALL be `True` while
+the node's tunnel is up. While the tunnel is down it SHALL be `False`, with reason `Autonomous`
+and the autonomy time left until that runs out, then `AutonomyExpired`. A change SHALL be written
+only after it has held for 30 s. 2k8s-hub SHALL NOT renew an edge node's Lease or set its Ready
+condition.
+
+#### Scenario: Tunnel lost
+- **WHEN** an edge node's tunnel has been down for 1 minute
+- **THEN** its Node shows `EdgeConnected=False`, reason `Autonomous`, and the kubelet's Lease expires as usual
+
+#### Scenario: Hub restart
+- **WHEN** a hub restarts and its edges reconnect to other hubs within 30 s
+- **THEN** no `EdgeConnected` condition is rewritten

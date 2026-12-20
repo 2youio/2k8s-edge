@@ -12,23 +12,24 @@ at 59b4ca82e (2026-12-20).
 
 | # | Requirement | Where it lands |
 |---|---|---|
-| R1 | Virtual edge: a 2k8s-core component on the 2k8s control plane | `2k8s-hub` (S1) |
+| R1 | Virtual edge: a 2k8s-core component on the 2k8s control plane, keeping the edge nodes' status where needed | `2k8s-hub` (S1, D13) |
 | R2 | Edges may sit behind a firewall or NAT and open the connections to 2k8s-core themselves; the control plane never reaches them directly | S1 |
 | R3 | exec, logs, port-forward (and attach, metrics) | S3 |
 | R4 | A caching kube API proxy on the edge | `2k8s-kube-api` (S4) |
 | R5 | The edge proxy serves API discovery | S5 |
 | R6 | The edge proxy serves JSON and protobuf | S4 |
-| R7 | The edge proxy keeps the edge working for up to 24 hours disconnected | S7 |
+| R7 | The edge proxy keeps the edge working for up to 24 hours disconnected, pods restarting included | S7 |
 | R8 | The edge proxy supports site-local: a node sees only the endpoints of its own site's nodes | S6 |
 | R9 | containerd as the runtime | S2 (D3) |
 | R10 | Up to 1000 edge nodes per cluster, possibly 10 000 | S1, S4, S10 (D8) |
 | R11 | `2k8s-hub` is highly available | S1 (D9) |
 | R12 | No compatibility with KubeEdge, but an upgrade path from it for existing clusters: nodes upgraded one by one, coexisting with KubeEdge meanwhile | S9 (D11) |
 | R13 | Managed through the Kubernetes control plane: no extra tools, utilities or APIs | S8 (D12) |
+| R14 | Also run on a managed control plane (EKS, GKE) | S11 (D14) |
 
-"Virtual edge" is read here as the core-side half of the edge (cloudcore's place): the component
-on the control plane that edges connect to, and through which the control plane reaches them.
-If it meant simulated edge nodes run from the control plane, those are S10's load generator; Q1.
+"Virtual edge" is the core-side half of the edge (cloudcore's place): the component on the control
+plane that edges connect to, through which the control plane reaches them, and which keeps on
+each edge Node the status only the core can see (Q1, answered 2026-12-20).
 
 ## Names
 
@@ -126,8 +127,8 @@ before the node has one) and then only splices streams: edge→core streams may 
 kube-apiserver endpoint, core→edge streams only the node's own kubelet port. It needs no kube
 API rights to proxy, so nothing on the edge acts with a core component's rights — unlike
 MetaServer writes made as cloudcore today. Its own rights are listed per stage: `tokenreviews`
-(S1), reading Nodes (S3), approving edge serving CSRs (S2), patching pod tolerations (S7), cordon, drain and Node
-annotations and the two CRDs (S8).
+(S1), reading Nodes (S3), the Node condition `EdgeConnected` (S1, D13), approving edge serving CSRs (S2), patching pod
+tolerations (S7), cordon, drain, Node annotations, `spec.podCIDR` and the two CRDs (S8).
 
 Transport: WebSocket over TLS on one NLB port, with yamux streams inside, so an edge behind an
 HTTP proxy that allows only `CONNECT` to 443 can still dial (`HTTPS_PROXY` honoured). Port 443 vs
@@ -200,10 +201,20 @@ unfiltered objects, so a relabelled node takes effect without a re-list.
   edge pods are evicted today during a long outage [?]. 2k8s-hub adds `unreachable` and
   `not-ready` tolerations of 86400 s to pods bound to edge nodes (adding a toleration to a running
   pod is allowed [i]) — OpenYurt's node autonomy, per node by a label.
-- **Restart offline:** `2k8s-kube-api` starts from its disk cache without the tunnel, so kubelet and
-  the hostNetwork DaemonSets restart after a reboot — the gap KEDEV-1080 leaves today. Writes are
-  refused while offline (`503`). A pod-network pod that needs a new sandbox offline still needs
-  Calico IPAM in the cloud (KEDEV-875): Q6.
+- **Restart offline, every pod** (Q6, answered 2026-12-20): `2k8s-kube-api` starts from its disk
+  cache without the tunnel, so the kubelet restarts the node's pods after a reboot (the gap
+  KEDEV-1080 leaves today). A pod on the pod network needs an address for its new sandbox, and
+  Calico IPAM writes to the API for each one, so it fails offline [v: `ke/site-cluster/PROGRESS-AGAINST-DESIGN.md:133-145`,
+  measured once]. 2k8s-edge nodes therefore use `host-local` IPAM on `Node.spec.podCIDR`. That is
+  what the edge used before KEDEV-875, which gave it up on 2026-11-05 for a simpler setup [v: same
+  lines]. 2k8s-hub gives each node its podCIDR from its `Site`'s range, so the per-site ranges of
+  today's per-site pools stay (S7, S8). Calico must still route those ranges over VXLAN
+  [?: `USE_POD_CIDR` with VXLAN, S7's first task]. Writes are still refused offline (`503`), with
+  one listed exception: the pod IP annotation Calico's CNI patches, if CNI ADD fails without it
+  [?: S7 task 1.3].
+- **Images:** a pod restarted offline needs its image in containerd. Platform pods pin images
+  with `IfNotPresent`. A tenant pod with `imagePullPolicy: Always` cannot restart offline: it is
+  listed as a limit, and the pod webhook may set `IfNotPresent` on pods with a digest [?: Q8].
 
 ### D8 — Capacity: no per-edge writes, no cluster-wide watches from edges, resume over re-list
 
@@ -246,7 +257,7 @@ or ConfigMap already carries.
 
 | Need | Where it lives | Why |
 |---|---|---|
-| Site settings and status | **CRD `Site`** (`edge.2you.io/v1alpha1`, cluster-scoped), named as the site label (S8) | autonomy and site-local per site; a per-site summary (nodes, Ready, tunnels) without listing 10 000 Nodes |
+| Site settings and status | **CRD `Site`** (`edge.2you.io/v1alpha1`, cluster-scoped), named as the site label (S8) | autonomy, site-local and the pod CIDR range per site; a per-site summary (nodes, Ready, tunnels) without listing 10 000 Nodes |
 | Edge software upgrades | **CRD `EdgeNodeUpgrade`** (S8) | versions, groups, drain and progress as one object the provisioning API applies and reads |
 | Site membership | node label `topology.2you.io/site`, mirrored to `topology.kubernetes.io/zone` | Calico pools and the EndpointSlice controller read node labels; a CRD would need a controller to copy it there anyway |
 | Per-node overrides (autonomy) | node labels | one value per node, next to the node |
@@ -274,7 +285,9 @@ node. A KubeEdge cluster still gets to 2k8s-edge without a new cluster (S9):
   - every build keeps cloudcore, iptables-manager, the KubeEdge installer paths and NLB ports
     10000-10004;
   - `2k8s-kube-api` listens where MetaServer did (`127.0.0.1:10550`), so the edge DaemonSets keep
-    one pod template;
+    one pod template; the exception is Calico. `calico-node-edge` on KubeEdge nodes keeps Calico
+    IPAM, and a second DaemonSet on 2k8s-edge nodes uses `host-local` (D7). A site's KubeEdge pool
+    and its 2k8s-edge range do not overlap;
   - a 2k8s-hub controller keeps NodeGroups and site and zone labels in step both ways. cloudcore
     filters KubeEdge nodes' endpoints by NodeGroup and `2k8s-kube-api` by zone, so both kinds of
     node in a site see the same endpoints;
@@ -311,6 +324,47 @@ endpoint on 2k8s-hub. Everything is read and changed with the Kubernetes API (S8
 The provisioning API, Tekton and Jenkins stop running edge-node scripts over ssh for upgrades
 and settings. They apply these objects and read their status.
 
+### D13 — 2k8s-hub keeps the edge status only the core can see
+
+The kubelet reports a node's own status through the tunnel, as on any node. 2k8s-hub adds what
+the kubelet cannot know:
+
+- **The Node condition `EdgeConnected`**: `True` while the node's tunnel is up. When it is down,
+  the reason is `Autonomous` with the time left of the node's autonomy, or `AutonomyExpired`
+  after that. It is written only when the state changes and has held for 30 s, so a hub restart
+  does not rewrite 10 000 Nodes (D8).
+- **The `Site` status**: counts of nodes, Ready nodes and connected tunnels (S8).
+
+It does not renew a disconnected node's Lease or keep it Ready. That would make the scheduler
+place new pods on a node that cannot start them; no eviction comes from tolerations instead (D7).
+If S10 shows the kubelets' own Lease writes are too many at 10 000 nodes, the first step is a
+longer lease (D8). Having the hub renew Leases for connected nodes would be the next one.
+
+### D14 — Managed control planes (EKS, GKE): what carries over, what does not
+
+The plan assumes MicroK8s, where we set kube-apiserver and kube-controller-manager flags. On EKS or
+GKE the control plane is the provider's: no flags, no host on it, and no `hostNetwork` pods there.
+Taking each piece in turn [i: from provider docs as remembered, not re-read; S11's first task]:
+
+| Piece | On EKS / GKE |
+|---|---|
+| 2k8s-hub | a DaemonSet or Deployment on worker nodes behind an NLB or a GCP load balancer: unchanged |
+| Tunnel, cache, discovery, site-local, offline, CRDs, APF | unchanged: they use only the API |
+| Kubelet access (D4) | **breaks**: no `--egress-selector-config-file`, no `--kubelet-preferred-address-types`. Needs another path: each edge Node advertises a virtual InternalIP from a range the VPC routes to the hubs, with a hub DNAT-ing it into the node's tunnel. This is cloudcore's DNAT generalised. EKS's control plane reaches the VPC through its ENIs; GKE's through its in-cluster Konnectivity agents |
+| Join (D3) | **changes**: EKS authenticates nodes by IAM (access entries), not bootstrap tokens, and may not sign kubelet client CSRs for outside nodes [?]. GKE has no join for outside nodes. Edges would need an identity the provider accepts, such as IAM Roles Anywhere on EKS, which is what EKS Hybrid Nodes use |
+| Node heartbeats (D8) | the node-monitor grace cannot be raised; a 120 s lease (renewed every 30 s) still fits a 40–50 s grace |
+| Capacity (D8) | the provider's limits replace k8s-dqlite's |
+
+EKS Hybrid Nodes and GKE's own offerings join outside machines too, but need the control plane to
+reach the node and pod networks (VPN or Direct Connect) [i]. That is what R2 rules out, so they
+are not an alternative to 2k8s-edge, only to its join.
+
+So yes, with two pieces made pluggable: the kubelet path (egress selector on MicroK8s, virtual
+node addresses on managed planes) and node identity (kubelet TLS bootstrap on MicroK8s, the
+provider's node identity elsewhere). Keeping D4's design for MicroK8s and adding the virtual
+address path as S11 costs less than moving MicroK8s onto it. The virtual address also changes what
+`InternalIP` means, which `site-local/nodeport-addresses` relies on (Q9).
+
 ## Stages, in order of work
 
 "Needs" is a hard dependency. S1 is 2k8s-core first: the tunnel and the kubelet path are
@@ -329,6 +383,7 @@ pass-through edge client before any node joins.
 | S8 | Node lifecycle through the API: `EdgeNodeUpgrade` and `Site` CRDs, the node agent, kubelet config from a ConfigMap | R13 | S2 | [`2k8s-edge-lifecycle`](../../changes/2k8s-edge-lifecycle/) |
 | S9 | Upgrade from KubeEdge: 2k8s-edge beside KubeEdge, nodes converted one by one through the API, KubeEdge removed after the last | R12 | S3, S5, S6, S7, S8 | [`2k8s-edge-upgrade`](../../changes/2k8s-edge-upgrade/) |
 | S10 | Capacity: simulated edges, 1000 then 10 000 | R10 | S4 (S6, S7 for the full load) | [`2k8s-edge-scale`](../../changes/2k8s-edge-scale/) |
+| S11 | Managed control planes (EKS, GKE): virtual node addresses for kubelet access, the provider's node identity | R14 | S3, S2 | not drafted yet (D14) |
 
 S3, S4 and S8 can run in parallel after S2; S5, S6 and S7 in parallel after S4. S10 runs beside
 S5–S9 and gates growth past 1000 edges, not the upgrade of today's clusters. Until S9, 2k8s-edge
@@ -347,8 +402,7 @@ Why this order:
 
 ## Open questions
 
-- **Q1** Is "virtual edge" the core-side component (as read here), or simulated edges on core
-  (S10's load generator)?
+- **Q1** Answered 2026-12-20: the core-side component, which also keeps node status (D13).
 - **Q2** A YurtHub spike against MicroK8s before S4 (D1)?
 - **Q3** The tunnel on 443 of the NLB, or a new port beside 10000-10004 (D2)? 443 passes more
   corporate firewalls; whether the NLB's 443 is free [?].
@@ -357,8 +411,12 @@ Why this order:
   `ca.crt` trusts — a certificate valid as the apiserver on every edge node. Today only platform
   pods use MetaServer, by explicit address; S4 keeps that.
 - **Q5** Autonomy longer than 24 hours per site (D7 sets 86400 s)?
-- **Q6** Pod-network pods restarted offline (after a reboot): Calico `host-local` IPAM from the
-  node's `podCIDR` would need no API write, but changes the per-site pools; or accept that only
-  hostNetwork pods come back offline.
+- **Q6** Answered 2026-12-20: pods restart offline, pod network included (D7: `host-local` on
+  `podCIDR` from the `Site`'s range).
 - **Q7** Which store serves edge binaries to the node agent (D12): S3 through presigned URLs, or a
   cache on core served through the tunnel?
+- **Q8** Tenant pods with `imagePullPolicy: Always` on edge nodes: should the pod webhook set
+  `IfNotPresent` on pods whose image has a digest, so they restart offline (D7)?
+- **Q9** Managed control planes (D14): which first, EKS or GKE? Is the virtual InternalIP
+  acceptable for NodePorts (`site-local/nodeport-addresses` serves on InternalIP), or do
+  NodePorts move to the `2you.io/public-ip` label alone?

@@ -54,7 +54,7 @@ be applied by the agent within 5 minutes, without a version change.
 
 ### Requirement: Sites are API objects
 A cluster-scoped `Site` SHALL exist per value of `topology.2you.io/site`. Its spec SHALL hold the
-site's autonomy seconds and whether site-local filtering is on, and its status the counts of
+site's autonomy seconds, whether site-local filtering is on and its pod CIDR range, and its status the counts of
 nodes, Ready nodes and connected tunnels. Node labels SHALL override the site's values for that
 node.
 
@@ -65,3 +65,17 @@ node.
 #### Scenario: Autonomy per site
 - **WHEN** a `Site`'s autonomy is set to 172800
 - **THEN** pods bound to its nodes tolerate unreachable for 172800 s, except on nodes whose own label says otherwise
+
+### Requirement: Pod CIDRs come from the node's site
+2k8s-hub SHALL set `spec.podCIDR` of each new 2k8s-edge node from its `Site`'s range, or from the
+default edge range when the node has no site, before any pod-network pod starts on it. Ranges of
+different sites SHALL NOT overlap, and a site's range SHALL NOT overlap its Calico IPAM pool for
+KubeEdge nodes.
+
+#### Scenario: Node joins a site
+- **WHEN** a 2k8s-edge node joins site `berlin` with range `10.65.0.0/20`
+- **THEN** its `spec.podCIDR` is a /26 inside `10.65.0.0/20` not used by another node
+
+#### Scenario: Range full
+- **WHEN** a site's range has no free /26
+- **THEN** the node stays without a podCIDR, and `Site/berlin` reports the range as full

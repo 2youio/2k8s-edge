@@ -14,6 +14,7 @@
 - [ ] 2.5 Peer forwarding of streams to the holder
 - [ ] 2.6 Graceful stop (T4): health check off, tunnels closed over 60 s
 - [ ] 2.7 Metrics and alerts in `ke/prometheus`
+- [ ] 2.9 `EdgeConnected` condition, debounced 30 s, written by the holder
 - [ ] 2.8 Unit tests: authentication, refusal, two claims, peer forwarding, graceful stop (no cluster)
 
 ## 3. 2k8s-kube-api, pass-through

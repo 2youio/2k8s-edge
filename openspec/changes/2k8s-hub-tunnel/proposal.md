@@ -35,6 +35,8 @@ proves it.
 - **NLB**: one more TCP listener to the 2k8s-hub port on every core node, health-checked on
   2k8s-hub's readiness, behind the cluster's edge prefix list as 10000-10004 are when
   `secure_edge` is on.
+- **Node status the core alone sees** (D13): 2k8s-hub sets the Node condition `EdgeConnected`,
+  written only on a change that has held for 30 s.
 - **Metrics and alerts**: tunnels held per hub, connects and disconnects by reason, stream counts,
   bytes, peer forwarding; alert when an edge node's tunnel has been down for 10 minutes, and when
   hubs disagree about a holder for longer than a minute.
@@ -54,7 +56,7 @@ None. KubeEdge nodes are not touched.
 
 - New: `ke/2k8s-edge/{hub,kube-api}` (one Go module), images in ECR, build in `ke/build/build.sh`.
 - Installer: the DaemonSet, its headless Service and RBAC (`tokenreviews create`, read
-  EndpointSlices in `2k8s-edge`), a CA and serving certificate for the NLB name, the NLB listener
+  EndpointSlices in `2k8s-edge`, `nodes/status patch`), a CA and serving certificate for the NLB name, the NLB listener
   and security group rule (`2k8s-create-nlb.sh`, `2k8s-core-install-tekton.sh`),
   `docs/secure-edge.md`.
 - No change for KubeEdge nodes or cloudcore.

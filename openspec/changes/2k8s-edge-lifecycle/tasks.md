@@ -10,6 +10,7 @@
 - [ ] 2.1 Upgrade controller: groups, concurrency, cordon/drain/uncordon, target annotation, status counts and failures
 - [ ] 2.2 `Site` status controller; `Site` objects created for every site label in use
 - [ ] 2.3 Autonomy (S7) reads the `Site` value when the node has no label
+- [ ] 2.4 PodCIDR allocation from `Site` ranges; default edge range for nodes in no site
 
 ## 3. Node agent in 2k8s-kube-api
 
