@@ -23,7 +23,7 @@ at 59b4ca82e (2026-12-20).
 | R9 | containerd as the runtime | S2 (D3) |
 | R10 | Up to 1000 edge nodes per cluster, possibly 10 000 | S1, S4, S10 (D8) |
 | R11 | `2k8s-hub` is highly available | S1 (D9) |
-| R12 | No compatibility with KubeEdge, but an upgrade path from it for existing clusters | S9 (D11) |
+| R12 | No compatibility with KubeEdge, but an upgrade path from it for existing clusters: nodes upgraded one by one, coexisting with KubeEdge meanwhile | S9 (D11) |
 | R13 | Managed through the Kubernetes control plane: no extra tools, utilities or APIs | S8 (D12) |
 
 "Virtual edge" is read here as the core-side half of the edge (cloudcore's place): the component
@@ -258,24 +258,35 @@ Edge clients do not read these CRDs: 2k8s-hub's controllers do, and turn them in
 annotations and pod tolerations. So the CRDs add nothing to the edge caches (and need no
 protobuf). KubeEdge's NodeGroup goes away in S9 (D11).
 
-### D11 — No KubeEdge compatibility, one upgrade path
+### D11 — No KubeEdge compatibility; nodes convert one by one beside KubeEdge
 
-2k8s-edge does not speak KubeEdge's protocols, does not read its CRDs, and does not join KubeEdge
-edge nodes; a build is either KubeEdge or 2k8s-edge. A cluster built with KubeEdge gets to
-2k8s-edge by one upgrade (S9), which converts its edge nodes in place, group by group as the node
-upgrade does today (`openspec/specs/edge-node/node-upgrade`). For the hours of that upgrade the
-cluster is mixed, and only these things serve both kinds of node:
+2k8s-edge does not speak KubeEdge's protocols, does not read its CRDs, and joins no KubeEdge
+node. A KubeEdge cluster still gets to 2k8s-edge without a new cluster (S9):
 
-- cloudcore stays up until the last edge node is converted; a node that is offline during the
-  upgrade stays on KubeEdge until it is back and converted (a rollout-cleanups gate);
-- `2k8s-kube-api` listens where MetaServer did (`127.0.0.1:10550`), so the edge DaemonSets need
-  one pod template for both;
-- 2k8s-hub's direct dial passes kubelet traffic for KubeEdge nodes to the existing DNAT (S3);
-- NodeGroup membership is turned into site labels before the first node converts.
+- **The cluster upgrade only adds 2k8s-edge.** 2k8s-hub, the egress selector and the CRDs are
+  installed beside cloudcore, and no node changes.
+- **Nodes convert one by one, on request.** An `EdgeNodeUpgrade` in conversion mode names one node,
+  a list or a selector. Each node is drained, switched by a Job pinned to it (no ssh, D12), and
+  uncordoned once Ready on 2k8s-edge under the same name and labels. It can be reverted while
+  cloudcore is up.
+- **Mixed for as long as needed**: days or weeks, across later cluster upgrades. While any
+  KubeEdge node remains, the following hold:
+  - every build keeps cloudcore, iptables-manager, the KubeEdge installer paths and NLB ports
+    10000-10004;
+  - `2k8s-kube-api` listens where MetaServer did (`127.0.0.1:10550`), so the edge DaemonSets keep
+    one pod template;
+  - a 2k8s-hub controller keeps NodeGroups and site and zone labels in step both ways. cloudcore
+    filters KubeEdge nodes' endpoints by NodeGroup and `2k8s-kube-api` by zone, so both kinds of
+    node in a site see the same endpoints;
+  - exec, logs and metrics reach KubeEdge nodes through 2k8s-hub's direct dial to the existing
+    DNAT (S3);
+  - KubeEdge nodes keep today's node upgrade; new nodes join as 2k8s-edge.
+- **KubeEdge goes after its last node.** The first install or upgrade with no KubeEdge node removes
+  it from the cluster. Dropping it from the build is a rollout-cleanups task, gated on no KubeEdge
+  node on any cluster.
 
-A converted node keeps its name and labels, is drained before it converts, and can be turned
-back into a KubeEdge node while cloudcore is still up. New nodes joining a cluster on a 2k8s-edge
-build always join as 2k8s-edge.
+The cost is two edge stacks in every build and on the core for the length of the migration, and
+one seam to test: a site with both kinds of node (S9's mixed-site scenario).
 
 ### D12 — Managed through the Kubernetes control plane only
 
@@ -294,8 +305,8 @@ endpoint on 2k8s-hub. Everything is read and changed with the Kubernetes API (S8
   `Site` status, and add autonomy tolerations.
 - **Status** comes from Node conditions (`EdgeSoftwareCurrent`), annotations
   (`edge.2you.io/version`) and CRD status, all readable with kubectl.
-- **The KubeEdge upgrade** (S9) converts nodes the same way, with a privileged Job per node
-  instead of ssh.
+- **The KubeEdge upgrade** (S9) converts nodes the same way, one by one through an
+  `EdgeNodeUpgrade`, with a privileged Job per node instead of ssh.
 
 The provisioning API, Tekton and Jenkins stop running edge-node scripts over ssh for upgrades
 and settings. They apply these objects and read their status.
@@ -316,7 +327,7 @@ pass-through edge client before any node joins.
 | S6 | Site-local endpoint filter | R8 | S4 | [`2k8s-kube-api-site-local`](../../changes/2k8s-kube-api-site-local/) |
 | S7 | 24 hours disconnected: offline tokens, no eviction, offline restart | R7 | S4 | [`2k8s-kube-api-offline`](../../changes/2k8s-kube-api-offline/) |
 | S8 | Node lifecycle through the API: `EdgeNodeUpgrade` and `Site` CRDs, the node agent, kubelet config from a ConfigMap | R13 | S2 | [`2k8s-edge-lifecycle`](../../changes/2k8s-edge-lifecycle/) |
-| S9 | Upgrade from KubeEdge: convert nodes in place through the API, port the acceptance suite, remove KubeEdge | R12 | S3, S5, S6, S7, S8 | [`2k8s-edge-upgrade`](../../changes/2k8s-edge-upgrade/) |
+| S9 | Upgrade from KubeEdge: 2k8s-edge beside KubeEdge, nodes converted one by one through the API, KubeEdge removed after the last | R12 | S3, S5, S6, S7, S8 | [`2k8s-edge-upgrade`](../../changes/2k8s-edge-upgrade/) |
 | S10 | Capacity: simulated edges, 1000 then 10 000 | R10 | S4 (S6, S7 for the full load) | [`2k8s-edge-scale`](../../changes/2k8s-edge-scale/) |
 
 S3, S4 and S8 can run in parallel after S2; S5, S6 and S7 in parallel after S4. S10 runs beside
@@ -331,8 +342,8 @@ Why this order:
 - **Cache before discovery, site-local and offline.** All three are behaviours of the cache.
 - **Lifecycle before the KubeEdge upgrade.** The conversion is an `EdgeNodeUpgrade` mode, and
   converted nodes must already be manageable without ssh.
-- **The upgrade last.** It needs parity with what KubeEdge nodes do today: site-local, offline,
-  exec and logs.
+- **The upgrade last.** Converting a node must not take anything from it: it needs site-local,
+  offline, exec and logs at parity first. Once S9 is in, sites convert at their own pace.
 
 ## Open questions
 

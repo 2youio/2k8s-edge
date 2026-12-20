@@ -4,23 +4,30 @@
 
 - [ ] 1.1 On a dev KubeEdge node: a privileged Job (hostPID, transient systemd unit) can stop edgecore and start kubelet, and its work survives edgecore stopping
 - [ ] 1.2 kubelet re-registering under a KubeEdge Node's name keeps labels and taints; list the KubeEdge-only fields left on the Node
+- [ ] 1.3 cloudcore's `range-nodegroup` filter includes endpoints on a non-KubeEdge NodeGroup member, so a KubeEdge node sees a converted neighbour's endpoints
 
-## 2. Core
+## 2. Coexistence
 
-- [ ] 2.1 NodeGroup → site and zone labels, `Site` objects
-- [ ] 2.2 Conversion mode of the `EdgeNodeUpgrade` controller; the conversion Job and image; revert mode
-- [ ] 2.3 KubeEdge-only DaemonSets select `edge-agent notin (2k8s-edge)`
-- [ ] 2.4 KubeEdge removal behind the gate; the rollout-cleanups task
+- [ ] 2.1 Core install on a KubeEdge cluster: 2k8s-hub, egress selector, CRDs beside cloudcore; no node touched
+- [ ] 2.2 NodeGroup ↔ site and zone sync controller in 2k8s-hub; `Site` objects
+- [ ] 2.3 KubeEdge-only DaemonSets select `edge-agent notin (2k8s-edge)`; edge DaemonSets keep one template
+- [ ] 2.4 New nodes join as 2k8s-edge on a mixed cluster; KubeEdge nodes keep today's node upgrade
 
-## 3. Acceptance suite
+## 3. Conversion
 
-- [ ] 3.1 Port invariants and disruptions to 2k8s-hub; the 24-hour scenario (S7); a mixed-cluster scenario
+- [ ] 3.1 Conversion and revert modes of `EdgeNodeUpgrade` (names, selector, concurrency); the conversion Job and image
+- [ ] 3.2 Provisioning API and console: convert or revert named nodes, show each node's agent
 
-## 4. Specs
+## 4. Removal
 
-- [ ] 4.1 Deltas for `edge-node/*`, `site-local/*`, `kubeedge-acceptance/*` as listed in the proposal
+- [ ] 4.1 Remove KubeEdge on the first install or upgrade with no KubeEdge node; rollout-cleanups tasks for the build job and keadm, gated on no KubeEdge node on any cluster
 
-## 5. Rollout
+## 5. Acceptance suite and specs
 
-- [ ] 5.1 dev, then build: upgrade, convert, one revert, one node kept offline through the upgrade
-- [ ] 5.2 vs-pre, vs-prod on their next release
+- [ ] 5.1 Port invariants and disruptions to 2k8s-hub; the 24-hour scenario (S7); the mixed-site scenario around a conversion and a revert
+- [ ] 5.2 Deltas for `edge-node/*`, `site-local/*`, `kubeedge-acceptance/*` as listed in the proposal
+
+## 6. Rollout
+
+- [ ] 6.1 dev, then build: upgrade, convert one node, a site of mixed nodes for a week, one revert, one node kept offline
+- [ ] 6.2 vs-pre, vs-prod: upgrade with their next release; convert nodes as their owners agree
