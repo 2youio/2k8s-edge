@@ -363,6 +363,13 @@ So:
   supported" [v: EKS hybrid-nodes-overview]. Our EC2 edge hosts therefore cannot be supported
   Hybrid Nodes (Q10); bare metal and OpenShift VMs on premises can. Its only network demand, inbound
   10250 from the control plane, is met by a virtual address the hubs own, not the edge's real one.
+- **EKS costs per edge.** Hybrid Nodes are billed per vCPU-hour from join to removal: $0.020 for
+  the first 576 000 vCPU-hours a month per region, falling in tiers to $0.006, with nodes over 32
+  vCPUs billed as 32. That is about $117 a month for an 8-vCPU edge, and at most about $467 for
+  a large one at the first tier [v: aws.amazon.com/eks/pricing and the 2026-11 pricing change
+  post]. A MicroK8s core has no per-edge fee. A cluster of 1000 8-vCPU edges would be about 5.8
+  million vCPU-hours a month, so at most about $85 000 a month [i: the bounds of the middle tiers
+  not read].
 - **AKS: likely, through flex nodes** (preview). They are AKS's Hybrid Nodes and give edges a
   documented identity. Whether their overlay meets R2 (the node dials out, nothing inbound), or
   whether the virtual-address path is still needed, is the spike's question.
