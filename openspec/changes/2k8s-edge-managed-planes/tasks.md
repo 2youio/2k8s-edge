@@ -7,7 +7,7 @@
 - [ ] 1.2 GKE: a Standard cluster; register a node with no VM (providerID empty, then one naming no instance); 24 hours; which address the Konnectivity agents dial; whether a route to an internal passthrough load balancer reaches the hub
 - [ ] 1.2a GKE: with control-plane node creation (the default from 1.37.2-gke.1606000), can a Node be created for an outside kubelet at all, e.g. by 2k8s-hub's own identity, and does the kubelet then keep it
 - [ ] 1.3 AKS: a flex node behind NAT; how it authenticates (managed identity, Arc, service principal); whether its overlay is dialled from the node and needs nothing inbound (R2); whether exec and logs work without our virtual address; 24 hours untouched; whether its identity works through our tunnel
-- [ ] 1.4 AKS docs: the flex node join and network requirements on Microsoft Learn (the preview posts give no detail)
+- [ ] 1.4 AKS docs: the flex node join and network requirements on Microsoft Learn (the preview posts give no detail), and flex node pricing from the Azure AKS pricing page (no per-node fee found on 2026-12-20)
 - [ ] 1.5 Record results in design.md and the reference; drop providers that fail
 
 ## 2. Common
