@@ -3,6 +3,7 @@
 ## 1. Spikes (each gates its provider)
 
 - [ ] 1.1 EKS: a test cluster with a `HYBRID_LINUX` access entry and a remote node network; a kubelet behind NAT, reached at a virtual address routed to a test hub; 24 hours untouched
+- [ ] 1.1a EKS, EC2 host as a Hybrid Node (Q10): an EC2 edge host in another VPC, joined the same way as 1.1. Record whether it joins, whether anything reacts to it being on EC2 (instance metadata, EKS add-ons' placement by compute type), whether it is billed the hybrid fee, and whether it stays Ready and untouched for 24 hours. Then decide Q10 from the result
 - [ ] 1.2 GKE: a Standard cluster; register a node with no VM (providerID empty, then one naming no instance); 24 hours; which address the Konnectivity agents dial; whether a route to an internal passthrough load balancer reaches the hub
 - [ ] 1.3 AKS: as 1.2, with a UDR to an internal load balancer frontend
 - [ ] 1.4 AKS docs: any way to add outside nodes; how its control plane reaches nodes

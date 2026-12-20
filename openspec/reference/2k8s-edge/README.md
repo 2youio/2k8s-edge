@@ -431,4 +431,4 @@ Why this order:
 - **Q10** EC2 edge hosts on an EKS control plane (D14): AWS does not support them as Hybrid
   Nodes. Run them as ordinary EKS nodes, with `2k8s-kube-api` for cache and site-local but the
   provider's join; run them as Hybrid Nodes unsupported, which AWS still bills; or keep EC2 edges
-  on MicroK8s clusters only?
+  on MicroK8s clusters only? S11's EKS spike (task 1.1a) tries an EC2 host as a Hybrid Node first.
