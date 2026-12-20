@@ -20,6 +20,11 @@ Cross-stage decisions are in `openspec/reference/2k8s-edge/README.md` (D14 for t
   `--kubelet-certificate-authority` is set
   (<https://kubernetes.io/docs/concepts/architecture/control-plane-node-communication/>).
   ValidatingAdmissionPolicy is stable since 1.30.
+- EKS Hybrid Nodes placement and lifecycle:
+  <https://docs.aws.amazon.com/eks/latest/userguide/hybrid-nodes-overview.html> (not supported on
+  cloud infrastructure, EC2 included);
+  <https://docs.aws.amazon.com/eks/latest/userguide/hybrid-nodes-concepts-kubernetes.html> ("there
+  is no CCM for hybrid nodes", providerID `eks-hybrid:///…`).
 - Not yet read: AKS (task 1.4), and which address GKE's Konnectivity agents dial.
 
 ## M1 — Virtual addresses, not real ones

@@ -353,11 +353,15 @@ its hosts. What carries over and what does not (sources in S11's design.md, read
 | 2k8s-hub | worker nodes behind an NLB | worker nodes behind a GCP LB | worker nodes behind an Azure LB |
 | Kubelet access (D4 needs apiserver flags) | virtual node address routed by VPC route tables; the control plane reaches the VPC through its ENIs [v: EKS Hybrid Nodes networking] | virtual address; the control plane reaches nodes over Konnectivity [v: GKE cluster trust]; the route to the hubs [?] | virtual address; the path [?] |
 | Node identity (S2 needs bootstrap tokens and the CSR signer) | Hybrid Nodes: IAM Roles Anywhere, `HYBRID_LINUX` access entry, `system:node:<name>` [v: EKS docs] | none documented for outside machines [v: not in GKE docs] → 2k8s-hub impersonates the node | none known [?] → as GKE |
-| Provider deletes Nodes with no VM | Hybrid Nodes are expected to have none [i] | the gate [?] | the gate [?] |
+| Provider deletes Nodes with no VM | no: "there is no CCM for hybrid nodes"; their providerID is `eks-hybrid:///…` [v: EKS hybrid-nodes-concepts-kubernetes] | the gate [?] | the gate [?] |
 
 So:
 
-- **EKS: yes.** It has a documented identity for outside nodes. Its only network demand, inbound
+- **EKS: yes, for on-premises and edge hosts.** It has a documented identity for outside nodes.
+  AWS supports Hybrid Nodes only on your own bare metal or VMs: "Running EKS Hybrid Nodes on cloud
+  infrastructure, including AWS Regions, AWS Local Zones, AWS Outposts, or in other clouds, is not
+  supported" [v: EKS hybrid-nodes-overview]. Our EC2 edge hosts therefore cannot be supported
+  Hybrid Nodes (Q10); bare metal and OpenShift VMs on premises can. Its only network demand, inbound
   10250 from the control plane, is met by a virtual address the hubs own, not the edge's real one.
 - **GKE and AKS: possible, not supported by the provider.**
   - They need two things the provider does not document: the hub as an impersonating proxy for
@@ -424,3 +428,7 @@ Why this order:
 - **Q9** Managed control planes (D14): EKS first as planned? Is the virtual InternalIP
   acceptable for NodePorts (`site-local/nodeport-addresses` serves on InternalIP), or do
   NodePorts move to the `2you.io/public-ip` label alone?
+- **Q10** EC2 edge hosts on an EKS control plane (D14): AWS does not support them as Hybrid
+  Nodes. Run them as ordinary EKS nodes, with `2k8s-kube-api` for cache and site-local but the
+  provider's join; run them as Hybrid Nodes unsupported, which AWS still bills; or keep EC2 edges
+  on MicroK8s clusters only?

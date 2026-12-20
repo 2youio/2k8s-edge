@@ -18,7 +18,10 @@ Kubernetes API and carry over.
 
 What the providers offer (checked 2026-12-20, URLs in design.md):
 
-- **EKS** joins outside machines as Hybrid Nodes. They get IAM credentials from SSM or IAM Roles
+- **EKS** joins outside machines as Hybrid Nodes, on your own bare metal or VMs only: AWS does
+  not support them on EC2, Local Zones, Outposts or other clouds (Q10 of the reference for our
+  EC2 edges). There is no cloud controller for them, so nothing deletes a Node for having no EC2
+  instance. They get IAM credentials from SSM or IAM Roles
   Anywhere, and an access entry of type `HYBRID_LINUX` maps them to `system:node:<session>`. The
   control plane reaches kubelets through its ENIs in the cluster VPC, so VPC route tables apply.
   It needs inbound 10250 from the EKS ENIs to the remote node CIDR, which R2 rules out for a real
