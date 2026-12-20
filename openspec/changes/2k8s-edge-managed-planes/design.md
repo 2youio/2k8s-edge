@@ -94,3 +94,25 @@ AWS's own path (`nodeadm`, the SSM agent or `aws_signing_helper`, a VPN or Direc
 routable node networks) is replaced end to end. Only the identity and the billing stay AWS's.
 Webhooks served by pods on edge nodes cannot be reached by the EKS control plane, because edge
 pod networks are not routed [i: Hybrid Nodes docs say the same for non-routable pod networks].
+
+## M6 — AKS flex nodes
+
+Flex nodes are AKS's counterpart to EKS Hybrid Nodes: machines you run join an AKS cluster as
+worker nodes, while Azure runs the control plane. They have been in public preview since
+2026-09-22 (Azure portal support since November 2026).
+
+| | What the announcements say [v: AKS blog, portal post] | Not found yet |
+|---|---|---|
+| Where | other Azure regions, on premises, edge; user-managed VMs or servers | other clouds, EC2 |
+| Identity | managed identity, Azure Arc or a service principal | which Kubernetes user and groups the node gets |
+| Network | the node joins the API server "over an encrypted overlay network" | its technology, who dials whom, inbound ports, routable node or pod networks |
+| Ownership | "you retain responsibility for the underlying hosts, their security, and network connectivity" | — |
+| Price | no flex node fee on the AKS pricing page, per a secondary source [i]; the cluster fee applies (Standard $0.10/h, Premium $0.60/h) | an official per-node or per-vCPU fee; whether GA adds one |
+| Offline, limits, CNI | — | behaviour while disconnected, node count limits, CNI and kube-proxy |
+
+They began as `Azure/aks-flex`, archived in June 2026 in favour of `Azure/AKSFlexNode` (not read).
+
+What 2k8s-edge takes from them is the node identity, as with EKS (M5). If the overlay is dialled from
+the node and needs nothing inbound, it may also carry kubelet traffic without our virtual address
+(R2); the spike (task 1.3) decides. They give no caching proxy, site-local filtering or 24-hour
+offline operation, so `2k8s-kube-api` stays.

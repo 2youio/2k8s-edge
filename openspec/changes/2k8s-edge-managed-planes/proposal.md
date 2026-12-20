@@ -28,7 +28,7 @@ What the providers offer (checked 2026-12-20, URLs in design.md):
   edge address but not for a virtual one.
 - **GKE** documents no way to add machines outside its node pools to a Standard cluster. Its
   control plane reaches nodes over a Konnectivity tunnel.
-- **AKS** has flex nodes, in public preview since 2026-09-22. They are machines on premises, at
+- **AKS** has flex nodes (design.md M6), in public preview since 2026-09-22. They are machines on premises, at
   the edge or in other Azure regions, joined with managed identity, Azure Arc or a service
   principal, "over an encrypted overlay network". The docs don't say who dials whom.
 - **GKE**, from 1.37.2-gke.1606000, creates Nodes from the control plane by default, and "an
@@ -63,8 +63,10 @@ What the providers offer (checked 2026-12-20, URLs in design.md):
     these Nodes, and the cluster's remote node network setting, which names the virtual range. No
     AWS component runs on the edge or in the cluster for them. Edges registered this way are billed
     the Hybrid Nodes fee.
-  - **AKS: the flex node identity**, if the spike shows it works for a node behind NAT through
-    our tunnel; else as GKE.
+  - **AKS: the flex node identity** (M6), if the spike shows it works for a node behind NAT
+    through our tunnel; else as GKE. If the flex node overlay is dialled from the node and needs
+    nothing inbound, kubelet traffic may use it instead of our virtual address. Flex nodes have
+    no published fee yet: the price is checked in task 1.4.
   - **GKE (and AKS if flex nodes don't fit): the hub as node-identity proxy.** The edge's kubelet presents a client
     certificate of a 2k8s-edge CA to 2k8s-hub. The hub terminates that TLS and forwards the request
     with `Impersonate-User: system:node:<name>` and `Impersonate-Group: system:nodes`. The Node
