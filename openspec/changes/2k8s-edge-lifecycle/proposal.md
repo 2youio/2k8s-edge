@@ -50,6 +50,48 @@ wrote once.
 - **Status** comes from Node conditions, the `Site` status and `EdgeNodeUpgrade` status, all
   readable with kubectl.
 
+### CRD sketches
+
+Illustrative only: field names are not settled; task 1.1 writes the schema.
+
+```yaml
+apiVersion: edge.2you.io/v1alpha1
+kind: Site
+metadata:
+  name: plant-a               # the topology.2you.io/site value
+spec:
+  autonomySeconds: 86400      # how long pods stay through a disconnect
+  siteLocal: true             # filter endpoints to this site's nodes
+  podCIDR: 10.200.0.0/20      # each node gets a /26 from here by default
+status:
+  nodes: 42
+  readyNodes: 41
+  connectedTunnels: 41
+  podCIDRAllocations: ...     # which ranges are given to which nodes
+```
+
+```yaml
+apiVersion: edge.2you.io/v1alpha1
+kind: EdgeNodeUpgrade
+metadata:
+  name: build-2027-01
+spec:
+  versions:
+    kubelet: v1.34.x
+    kubeApi: 0.9.0            # 2k8s-kube-api
+  groups:                     # walked in order
+  - selector: {matchLabels: {topology.2you.io/site: plant-a}}
+    concurrency: 1
+  - selector: {matchLabels: {upgrade-wave: "2"}}
+    concurrency: 5
+  drainTimeout: 10m
+  # S9 adds a conversion mode that names nodes to move from KubeEdge
+status:
+  upgraded: 40
+  pending: 2
+  failed: [edge-0012]         # counts and failures, not one row per node
+```
+
 ## Capabilities
 
 ### New Capabilities
