@@ -79,7 +79,7 @@ spec:
   versions:
     kubelet: v1.34.x
     kubeApi: 0.9.0            # 2k8s-kube-api
-  groups:                     # walked in order
+  groups:                     # in parallel; concurrency nodes at a time inside each
   - selector: {matchLabels: {topology.2you.io/site: plant-a}}
     concurrency: 1
   - selector: {matchLabels: {upgrade-wave: "2"}}
