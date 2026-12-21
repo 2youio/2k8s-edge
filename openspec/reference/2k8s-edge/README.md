@@ -26,6 +26,7 @@ at 59b4ca82e (2026-12-20).
 | R12 | No compatibility with KubeEdge, but an upgrade path from it for existing clusters: nodes upgraded one by one, coexisting with KubeEdge meanwhile | S9 (D11) |
 | R13 | Managed through the Kubernetes control plane: no extra tools, utilities or APIs | S8 (D12) |
 | R14 | Also run on a managed control plane (EKS, GKE, AKS) | S11 (D14) |
+| R15 | Edge upgrades keep the rolling 2k8s upgrade's behaviour and API (`edge-node/node-upgrade`, the cluster's `upgrade` settings, pool and host upgrades, results by host); some of it may be a change on the 2k8s side | S8, S9 |
 
 "Virtual edge" is the core-side half of the edge (cloudcore's place): the component on the control
 plane that edges connect to, through which the control plane reaches them, and which keeps on
@@ -397,7 +398,7 @@ pass-through edge client before any node joins.
 | S5 | Discovery and OpenAPI from the cache | R5 | S4 | [`2k8s-kube-api-discovery`](../../changes/2k8s-kube-api-discovery/) |
 | S6 | Site-local endpoint filter | R8 | S4 | [`2k8s-kube-api-site-local`](../../changes/2k8s-kube-api-site-local/) |
 | S7 | 24 hours disconnected: offline tokens, no eviction, offline restart | R7 | S4 | [`2k8s-kube-api-offline`](../../changes/2k8s-kube-api-offline/) |
-| S8 | Node lifecycle through the API: `EdgeNodeUpgrade` and `Site` CRDs, the node agent, kubelet config from a ConfigMap | R13 | S2 | [`2k8s-edge-lifecycle`](../../changes/2k8s-edge-lifecycle/) |
+| S8 | Node lifecycle through the API: `EdgeNodeUpgrade` and `Site` CRDs, the node agent, kubelet config from a ConfigMap; the rolling 2k8s upgrade drives `EdgeNodeUpgrade` | R13, R15 | S2 | [`2k8s-edge-lifecycle`](../../changes/2k8s-edge-lifecycle/) |
 | S9 | Upgrade from KubeEdge: 2k8s-edge beside KubeEdge, nodes converted one by one through the API, KubeEdge removed after the last | R12 | S3, S5, S6, S7, S8 | [`2k8s-edge-upgrade`](../../changes/2k8s-edge-upgrade/) |
 | S10 | Capacity: simulated edges, 1000 then 10 000 | R10 | S4 (S6, S7 for the full load) | [`2k8s-edge-scale`](../../changes/2k8s-edge-scale/) |
 | S11 | Managed control planes: virtual node addresses for kubelet access; EKS Hybrid Nodes identity; GKE and AKS through an impersonating hub, each after its spike | R14 | S2, S3, S7 | [`2k8s-edge-managed-planes`](../../changes/2k8s-edge-managed-planes/) |

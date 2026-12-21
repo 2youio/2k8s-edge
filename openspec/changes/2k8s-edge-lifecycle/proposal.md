@@ -46,9 +46,33 @@ wrote once.
   without a version change. This closes the `edge-node/kubectl-managed` exception for
   `clusterDNS`.
 - **The provisioning API and Tekton** upgrade edge software by applying an `EdgeNodeUpgrade` and
-  reading its status, not by running the installer over ssh on each node.
+  reading its status, not by running the installer over ssh on each node. The rolling 2k8s
+  upgrade keeps its behaviour and API (R15); see below.
 - **Status** comes from Node conditions, the `Site` status and `EdgeNodeUpgrade` status, all
   readable with kubectl.
+
+### The rolling 2k8s upgrade on top of `EdgeNodeUpgrade` (R15)
+
+What `main` does today [v: `openspec/specs/edge-node/node-upgrade/spec.md`; on `origin/main`:
+the cluster's `upgrade` settings (`node_groups`, `drain_timeout`), the `upgrade-hosts` run,
+`/webhook/nodes`, `2you.io/upgrade-cordon` in `upgrade-edge-node`, `2you.io/version` set by
+`2k8s-edge-node-install.sh`], and where each piece goes. "2k8s side" means the provisioning API
+and Tekton, not 2k8s-edge.
+
+| Behaviour on `main` | With 2k8s-edge | Side |
+|---|---|---|
+| Groups from the cluster's `node_groups`, in parallel; one node at a time inside a group; the first failure stops its group | `spec.groups` from `node_groups`; `concurrency` 1 unless set. The API gets no concurrency field now | 2k8s-edge; the field is 2k8s side, later |
+| Nodes no selector picks form a last group; overlapping selectors: the first wins; an invalid or repeated selector fails the upgrade before any node | the same rules in the upgrade controller; an invalid list sets condition `Invalid` and touches no node | 2k8s-edge |
+| Pool and host upgrades (`upgrade-hosts`) name nodes; groups only partition the nodes given | `spec.nodes`: when set, only those nodes, split by the groups | 2k8s-edge |
+| Drain before a Ready node, `drain_timeout`; a pod no controller owns fails the node; the cordon is the upgrade's through `2you.io/upgrade-cordon`; an operator's cordon stays; uncordon after success or failure | the same rules and the same annotation in the upgrade controller | 2k8s-edge |
+| A not-Ready node is upgraded without a drain, which repairs a stuck node | a not-Ready node **with a tunnel** is upgraded without a drain: the agent runs under systemd, apart from the kubelet | 2k8s-edge |
+| (the same, for a node with no tunnel) | stays `pending` in the status. Its repair is the node installer over ssh, as today, where the host is reachable; an edge behind NAT is no more reachable by ssh today | 2k8s side: `upgrade-hosts` falls back to the installer for a node with no tunnel [?: or the run reports it failed] |
+| The node's build in the label `2you.io/version`, read by the API | 2k8s-hub sets `2you.io/version` when the node reports the target; the agent cannot, as NodeRestriction keeps a node off other labels | 2k8s-edge |
+| `upgrade-cluster`: MicroK8s first, then the edges | after the core step a task creates an `EdgeNodeUpgrade` named after the run and waits for its condition `Complete` | 2k8s side |
+| Run timeout and cancellation; `finally` uncordons | the run's `finally` sets `spec.stop: true`: no node starts, the node in progress ends and is uncordoned as on `main` | 2k8s side sets it; 2k8s-edge honours it |
+| Results by host to `/webhook/nodes` | a task reads the status (failed, pending) and each named node's `2you.io/version`, and writes `nodes/<host id>.json` as today; no row per node in the CRD (D8) | 2k8s side |
+| One upgrade run per cluster at a time (`409`) | kept by the API; the controller also refuses a second active `EdgeNodeUpgrade` touching the same node | both |
+| During S9, KubeEdge and 2k8s-edge nodes in one cluster | the run splits the nodes: KubeEdge ones go through `upgrade-edge-node` as today, 2k8s-edge ones through `EdgeNodeUpgrade` | 2k8s side |
 
 ### CRD sketches
 
@@ -84,12 +108,16 @@ spec:
     concurrency: 1
   - selector: {matchLabels: {upgrade-wave: "2"}}
     concurrency: 5
+  nodes: []                   # pool/host upgrades name nodes; empty = all edge nodes
   drainTimeout: 10m
+  stop: false                 # set by the run's finally on cancel or timeout
   # S9 adds a conversion mode that names nodes to move from KubeEdge
 status:
+  conditions: []              # Invalid, Complete
   upgraded: 40
-  pending: 2
-  failed: [edge-0012]         # counts and failures, not one row per node
+  pending: [edge-0031]        # no tunnel
+  failed:                     # counts and failures, not one row per node
+  - {node: edge-0012, reason: "drain: pod default/debug has no controller"}
 ```
 
 ## Capabilities

@@ -3,7 +3,8 @@
 ### Requirement: The host is touched once
 After the node installer has bootstrapped an edge node (containerd, first binaries, bootstrap
 token, hub CA), every later change to its 2k8s-edge software or settings SHALL be made through
-Kubernetes objects, with no ssh, node-side tool or rerun of the installer.
+Kubernetes objects, with no ssh, node-side tool or rerun of the installer, except the repair of a
+node that has no tunnel.
 
 #### Scenario: Upgrade without ssh
 - **WHEN** an operator upgrades the edge software of a cluster
@@ -79,3 +80,67 @@ KubeEdge nodes.
 #### Scenario: Range full
 - **WHEN** a site's range has no free /26
 - **THEN** the node stays without a podCIDR, and `Site/berlin` reports the range as full
+
+### Requirement: The rolling 2k8s upgrade drives EdgeNodeUpgrade
+The cluster, pool and host upgrade runs SHALL upgrade 2k8s-edge nodes through an
+`EdgeNodeUpgrade` built from the cluster's `node_groups` and `drain_timeout`, and SHALL keep the
+group, drain and cordon rules of `edge-node/node-upgrade`. A run that names nodes SHALL upgrade
+only those nodes.
+
+#### Scenario: Pool upgrade
+- **WHEN** a pool upgrade names two nodes and the cluster has three groups
+- **THEN** the `EdgeNodeUpgrade` upgrades those two nodes only, each in its group
+
+#### Scenario: Invalid groups
+- **WHEN** a group's selector is not a valid label selector
+- **THEN** the `EdgeNodeUpgrade` gets condition `Invalid` naming it, and no node is cordoned
+
+#### Scenario: Operator's cordon
+- **WHEN** an operator cordoned a node before the run
+- **THEN** it is upgraded and stays cordoned
+
+#### Scenario: A node no group selects
+- **WHEN** a node matches none of the cluster's selectors
+- **THEN** it is upgraded in a last group with the other unselected nodes
+
+#### Scenario: A pod without a controller
+- **WHEN** a Ready node runs a pod no controller owns
+- **THEN** the node is not upgraded, fails with a reason naming the pod, and is not left cordoned by the upgrade
+
+### Requirement: Upgraded nodes carry the build label
+When a node reports the target versions, 2k8s-hub SHALL set its label `2you.io/version` to the
+build of the `EdgeNodeUpgrade`, so that the provisioning API reads it as for other nodes.
+
+#### Scenario: Version in the API
+- **WHEN** a 2k8s-edge node has been upgraded
+- **THEN** its host's `attachment.version` in the API is the new build
+
+### Requirement: Stuck nodes are upgraded without a drain
+A node that is not Ready but has a tunnel SHALL be cordoned, not drained, and upgraded. A node
+with no tunnel SHALL be listed as pending and SHALL NOT be counted as upgraded.
+
+#### Scenario: Kubelet down
+- **WHEN** a node's kubelet has stopped and its tunnel is up
+- **THEN** it is upgraded without a drain and uncordoned when it reports Ready on the target
+
+### Requirement: Runs report each host and can stop the upgrade
+The upgrade run SHALL report each host it targets as succeeded or failed to `/webhook/nodes`,
+from the `EdgeNodeUpgrade` status and the nodes' `2you.io/version`: a pending node is failed with
+a reason saying it had no tunnel. When the run is cancelled or times out, its `finally` SHALL set
+`spec.stop`; 2k8s-hub SHALL then start no node and SHALL uncordon the node in progress when it ends.
+
+#### Scenario: Results by host
+- **WHEN** a run upgrades three nodes, one of which fails and one of which has no tunnel
+- **THEN** its results list one host succeeded and two failed, each with its reason
+
+#### Scenario: Cancelled run
+- **WHEN** a run is cancelled while a node is draining
+- **THEN** no further node is cordoned, and the draining node ends uncordoned
+
+### Requirement: Mixed clusters upgrade both kinds of node
+While a cluster has KubeEdge and 2k8s-edge nodes (S9), an upgrade run SHALL upgrade its KubeEdge
+nodes as before and its 2k8s-edge nodes through an `EdgeNodeUpgrade`, with the same groups.
+
+#### Scenario: Half-converted cluster
+- **WHEN** a cluster upgrade runs with ten KubeEdge and ten 2k8s-edge nodes
+- **THEN** all twenty are upgraded, and each host is reported once
