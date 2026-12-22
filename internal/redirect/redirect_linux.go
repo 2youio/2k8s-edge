@@ -14,8 +14,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// tableName is the nftables table that holds the rule.
-const tableName = "2k8s-hub"
+// tableName is the nftables table that holds the rule. nft takes no name that starts with a digit.
+const tableName = "edge-hub"
 
 // Run keeps the redirect in this network namespace until ctx ends; ready is called once it is
 // there. It needs NET_ADMIN. The kernel removes the rule with this process, however that ends.
