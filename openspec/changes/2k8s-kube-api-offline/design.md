@@ -25,15 +25,17 @@ of the connection:
   a provider's settings can shorten the second (S11, M7).
 - **The node's clock** decides all of them. One that drifts offline moves every date.
 
-After the first row's date the node's pods run on. Whether `2k8s-kube-api` may go on accepting the
-expired certificate from the kubelet on its own host, so that pods can still be restarted, is task
-2.6 [?].
+After the first row's date the node's pods run on, but they are not restarted or changed. Accepting the
+expired certificate locally would not help: the kubelet stops presenting it [v: client-go's certificate
+manager]. The node comes back when `join.sh` runs again with a new bootstrap token; its cache and its
+Node are kept.
 
 ## O2 — Nothing of ours may be shorter
 
 Anything of 2k8s-edge that ages would become a hidden limit, so while the tunnel is down nothing is
 dropped by age: cached objects, discovery documents, stored tokens and keys. The serving certificate
-of `2k8s-kube-api` is valid for a year and renewed monthly, which leaves 11 months at the least.
+of `2k8s-kube-api` is valid for 10 years and renewed after 70 to 90% of that, which leaves a year at the least; it is good
+for 127.0.0.1 only.
 
 ## O3 — No eviction by default, and its price
 

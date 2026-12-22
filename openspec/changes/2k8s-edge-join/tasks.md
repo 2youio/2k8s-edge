@@ -7,7 +7,7 @@
 
 ## 2. Core side
 
-- [ ] 2.1 Bootstrap RBAC and CSR approval: `system:bootstrappers` create CSRs, auto-approve new client CSRs from bootstrappers and renewals from nodes; serving CSRs of 2k8s-edge nodes approved by a small controller in 2k8s-hub that checks the node's name and addresses
+- [ ] 2.1 Bootstrap RBAC and CSR approval: `system:bootstrappers:2k8s-edge` create CSRs, auto-approve new client CSRs from bootstrappers and renewals from nodes; serving CSRs of 2k8s-edge nodes approved by a small controller in 2k8s-hub that checks the node's name and addresses
 - [ ] 2.2 Bootstrap token creation per join in the edge-node Tekton task (1 h TTL, off xtrace)
 
 ## 3. Edge installer

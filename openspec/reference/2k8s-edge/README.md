@@ -213,7 +213,7 @@ what expires on the node, counted from the loss of the connection:
 | Kubelet client certificate | a year (`--cluster-signing-duration` [v: v1.34.2, `signer/config/v1alpha1/defaults.go`]), renewed after 70 to 90% of it [v: client-go `certificate_manager.go`] | 36 days |
 | Default ServiceAccount token | a year by `exp` [v: `claims.go`], renewed about hourly | a year |
 | Token with its own lifetime or audience | its own | its own |
-| Serving certificate of `2k8s-kube-api` | ours: a year, renewed monthly | 11 months |
+| Serving certificate of `2k8s-kube-api` | ours, for 127.0.0.1 only: 10 years, renewed after 70 to 90% of it | a year |
 | Secrets and certificates of applications | theirs, such as 90 days | theirs |
 
 - The kubelet's certificate is the shortest one we do not control. After it expires the node's pods run
