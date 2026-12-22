@@ -6,8 +6,10 @@ import (
 	"testing"
 
 	admissionv1 "k8s.io/api/admissionregistration/v1"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apiserver/pkg/admission"
 	"k8s.io/apiserver/pkg/admission/plugin/cel"
@@ -37,6 +39,17 @@ func Load(t *testing.T, name string) func(as string, obj, param runtime.Object, 
 	}
 	if p == nil {
 		t.Fatalf("no policy %s", name)
+	}
+	in := labels.Everything()
+	if s := p.Spec.MatchConstraints.NamespaceSelector; s != nil {
+		var err error
+		if in, err = metav1.LabelSelectorAsSelector(s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The apiserver looks for the parameter before the matchConditions, and refuses without it.
+	if p.Spec.ParamKind != nil && in.Empty() {
+		t.Fatalf("without its parameter, policy %s refuses everyone's objects in all namespaces", name)
 	}
 	c, err := cel.NewCompositedCompiler(environment.MustBaseEnvSet(environment.DefaultCompatibilityVersion()))
 	if err != nil {
@@ -79,6 +92,9 @@ func Load(t *testing.T, name string) func(as string, obj, param runtime.Object, 
 		}
 		resource, _ := meta.UnsafeGuessKindToResource(kind)
 		m := some.(metav1.Object)
+		if ns := m.GetNamespace(); ns != "" && !in.Matches(labels.Set{corev1.LabelMetadataName: ns}) {
+			return "" // not for this policy
+		}
 		attr := &admission.VersionedAttributes{VersionedKind: kind, VersionedObject: admission.NewLazyObject(obj), VersionedOldObject: admission.NewLazyObject(before), Attributes: admission.NewAttributesRecord(
 			obj, before, kind, m.GetNamespace(), m.GetName(), resource, "", op, options, false, &user.DefaultInfo{Name: as})}
 		req := cel.CreateAdmissionRequest(attr.Attributes, metav1.GroupVersionResource(resource), metav1.GroupVersionKind(kind))

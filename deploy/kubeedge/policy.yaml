@@ -10,6 +10,10 @@ spec:
     apiVersion: v1
     kind: ConfigMap
   matchConstraints:
+    # Without convert-settings this refuses the Jobs of everyone, whatever matchConditions say: so
+    # only here. 2k8s-hub has no right to make Jobs in other namespaces.
+    namespaceSelector:
+      matchLabels: {kubernetes.io/metadata.name: 2k8s-edge}
     resourceRules:
       - apiGroups: [batch]
         apiVersions: [v1]
