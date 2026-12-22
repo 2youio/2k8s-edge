@@ -36,8 +36,6 @@ const (
 const (
 	conditionWorkers = 8
 	conditionTimeout = 30 * time.Second
-
-	maxAutonomySeconds = 100 * 365 * 24 * 3600 // keeps Durations from overflowing
 )
 
 // role is what a hub is to a node.
@@ -210,8 +208,12 @@ func wanted(n *corev1.Node, role role) (c corev1.NodeCondition, again time.Durat
 	if cur := edgeCondition(n); cur.Status == c.Status {
 		c.LastTransitionTime = cur.LastTransitionTime
 	}
-	autonomy := min(nodes.AutonomySeconds(n), maxAutonomySeconds)
-	expiry := c.LastTransitionTime.Add(time.Duration(autonomy) * time.Second)
+	limit := nodes.AutonomySeconds(n)
+	if limit == nil {
+		c.Reason, c.Message = ReasonAutonomous, "The tunnel is down; autonomy has no limit"
+		return c, 0
+	}
+	expiry := c.LastTransitionTime.Add(time.Duration(*limit) * time.Second)
 	left := time.Until(expiry)
 	if left <= 0 {
 		return c, 0

@@ -194,7 +194,7 @@ func TestReconcileSkips(t *testing.T) {
 
 func TestReconcileExpiredOutage(t *testing.T) {
 	old := metav1.NewTime(time.Now().Add(-48 * time.Hour).Truncate(time.Second))
-	c := fake.NewClientset(node("edge-1", corev1.NodeCondition{Type: ConditionEdgeConnected,
+	c := fake.NewClientset(autonomous("edge-1", "86400", corev1.NodeCondition{Type: ConditionEdgeConnected,
 		Status: corev1.ConditionFalse, Reason: ReasonAutonomous, LastTransitionTime: old}))
 	w := stubWriter(t, c, roleUnheld, &ConditionWriter{})
 	for range 2 { // the second finds it expired already
@@ -210,7 +210,7 @@ func TestReconcileExpiredOutage(t *testing.T) {
 
 func TestReconcileAutonomousNotRewritten(t *testing.T) {
 	ctx := context.Background()
-	c := fake.NewClientset(node("edge-1"))
+	c := fake.NewClientset(autonomous("edge-1", "86400"))
 	w := stubWriter(t, c, roleUnheld, &ConditionWriter{})
 	if _, err := w.reconcile(ctx, "edge-1"); err != nil {
 		t.Fatal(err)
@@ -283,6 +283,22 @@ func TestDebounceRestartsOnEachChange(t *testing.T) {
 		t.Fatal("reconciled before the state held")
 	}
 	eventually(t, func() bool { return patches(c) == 1 })
+}
+
+func TestAutonomyWithoutALimit(t *testing.T) {
+	year := metav1.NewTime(time.Now().Add(-365 * 24 * time.Hour).Truncate(time.Second))
+	c := fake.NewClientset(node("edge-1", corev1.NodeCondition{Type: ConditionEdgeConnected, Status: corev1.ConditionFalse,
+		Reason: ReasonAutonomyExpired, LastTransitionTime: year})) // of a limit since removed
+	w := stubWriter(t, c, roleUnheld, &ConditionWriter{})
+	for range 2 {
+		if again, err := w.reconcile(context.Background(), "edge-1"); err != nil || again != 0 {
+			t.Fatal(again, err)
+		}
+	}
+	cond := edgeConnected(c, "edge-1")
+	if cond.Reason != ReasonAutonomous || strings.Contains(cond.Message, "left") || !cond.LastTransitionTime.Equal(&year) || patches(c) != 1 {
+		t.Fatalf("%+v, %d patches", cond, patches(c))
+	}
 }
 
 func TestAutonomyIsTheNodes(t *testing.T) {

@@ -151,11 +151,11 @@ func TestSettings(t *testing.T) {
 		}
 		return &n
 	}
-	if n := get("plain"); nodes.AutonomySeconds(n) != 172800 || n.Annotations[edgev1.AnnotationSiteLocal] != "true" {
+	if n := get("plain"); *nodes.AutonomySeconds(n) != 172800 || n.Annotations[edgev1.AnnotationSiteLocal] != "true" {
 		t.Fatalf("plain: %v", n.Annotations)
 	}
-	if n := get("labelled"); nodes.AutonomySeconds(n) != 3600 {
-		t.Fatalf("the node's own label must win: %d", nodes.AutonomySeconds(n))
+	if n := get("labelled"); *nodes.AutonomySeconds(n) != 3600 {
+		t.Fatalf("the node's own label must win: %d", *nodes.AutonomySeconds(n))
 	}
 	if n := get("kubeedge"); len(n.Annotations) != 0 {
 		t.Fatalf("not a 2k8s-edge node: %v", n.Annotations)
@@ -167,7 +167,7 @@ func TestSettings(t *testing.T) {
 	if err := c.Update(t.Context(), s); err != nil {
 		t.Fatal(err)
 	}
-	if n := get("plain"); n.Annotations[edgev1.AnnotationSiteLocal] != "" || nodes.AutonomySeconds(n) != 172800 {
+	if n := get("plain"); n.Annotations[edgev1.AnnotationSiteLocal] != "" || *nodes.AutonomySeconds(n) != 172800 {
 		t.Fatalf("plain: %v", n.Annotations)
 	}
 	n := get("plain")

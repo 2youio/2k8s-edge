@@ -8,18 +8,18 @@ import (
 	edgev1 "github.com/2youio/2k8s-edge/api/edge/v1alpha1"
 )
 
-// DefaultAutonomySeconds is a node's autonomy when neither it nor its Site gives one.
-const DefaultAutonomySeconds int64 = 86400
+// Autonomy is a limit of v seconds, or of 100 years: a time.Duration of more could overflow.
+func Autonomy(v int64) *int64 { return new(min(v, 100*365*86400)) }
 
 // AutonomySeconds returns how long the node's pods tolerate a lost tunnel: the node's
-// label, else the Site value 2k8s-hub copied to its annotation, else the default.
-func AutonomySeconds(n *corev1.Node) int64 {
+// label, else the Site value 2k8s-hub copied to its annotation; nil is without a limit.
+func AutonomySeconds(n *corev1.Node) *int64 {
 	for _, s := range []string{n.Labels[edgev1.AnnotationAutonomySeconds], n.Annotations[edgev1.AnnotationAutonomySeconds]} {
 		if v, err := strconv.ParseInt(s, 10, 64); err == nil && v >= 0 {
-			return v
+			return Autonomy(v)
 		}
 	}
-	return DefaultAutonomySeconds
+	return nil
 }
 
 // SiteLocal returns whether endpoints are filtered to the node's site: the node's label,

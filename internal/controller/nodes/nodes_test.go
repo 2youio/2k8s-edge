@@ -5,6 +5,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 
 	edgev1 "github.com/2youio/2k8s-edge/api/edge/v1alpha1"
 )
@@ -19,13 +20,15 @@ func TestAutonomySeconds(t *testing.T) {
 		name  string
 		label string
 		site  string
-		want  int64
+		want  int64 // -1 is no limit
 	}{
-		{"default", "", "", 86400},
+		{"default", "", "", -1},
+		{"bad label and no site", "1h", "", -1},
 		{"site value", "", "172800", 172800},
 		{"label overrides site", "3600", "172800", 3600},
 		{"zero label", "0", "172800", 0},
 		{"bad label falls back to site", "1h", "172800", 172800},
+		{"more than a Duration holds", "9000000000000000000", "", 3153600000},
 		{"negative label falls back to site", "-1", "172800", 172800},
 	} {
 		n := node(map[string]string{}, map[string]string{})
@@ -35,7 +38,7 @@ func TestAutonomySeconds(t *testing.T) {
 		if tc.site != "" {
 			n.Annotations[k] = tc.site
 		}
-		if got := AutonomySeconds(n); got != tc.want {
+		if got := ptr.Deref(AutonomySeconds(n), -1); got != tc.want {
 			t.Errorf("%s: %d, want %d", tc.name, got, tc.want)
 		}
 	}

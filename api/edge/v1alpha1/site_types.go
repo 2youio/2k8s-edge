@@ -21,7 +21,8 @@ const (
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.podCIDR) || (has(self.podCIDR) && self.podCIDR == oldSelf.podCIDR)",message="podCIDR cannot be changed once set"
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.podCIDR) || (has(self.nodeCIDRMaskSize) == has(oldSelf.nodeCIDRMaskSize) && (!has(self.nodeCIDRMaskSize) || self.nodeCIDRMaskSize == oldSelf.nodeCIDRMaskSize))",message="nodeCIDRMaskSize cannot be changed once podCIDR is set"
 type SiteSpec struct {
-	// AutonomySeconds is how long pods on the site's nodes tolerate a lost tunnel.
+	// AutonomySeconds is how long pods on the site's nodes tolerate a lost tunnel. Without it
+	// there is no limit.
 	// +kubebuilder:validation:Minimum=0
 	// +optional
 	AutonomySeconds *int64 `json:"autonomySeconds,omitempty"`
