@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -31,6 +32,8 @@ type client struct {
 
 func (c *client) kubelet() bool { return c.token == "" }
 
+func (c *client) expired(now time.Time) bool { return !c.expiry.IsZero() && !now.Before(c.expiry) }
+
 var errUnauthenticated = apierrors.NewUnauthorized("no bearer token or kubelet client certificate")
 
 // authenticate resolves a request's client: the kubelet by its verified client
@@ -39,7 +42,9 @@ func (c *Cache) authenticate(r *http.Request) (*client, error) {
 	if r.TLS != nil && len(r.TLS.VerifiedChains) > 0 && c.cfg.KubeletName != nil {
 		cn := r.TLS.PeerCertificates[0].Subject.CommonName
 		if name, err := c.cfg.KubeletName(); err == nil && cn == name {
-			return &client{id: Identity(cn), known: true}, nil
+			cl := &client{id: Identity(cn), known: true}
+			c.remember(cl)
+			return cl, nil
 		}
 	}
 	auth, token, _ := strings.Cut(r.Header.Get("Authorization"), " ")
@@ -50,14 +55,16 @@ func (c *Cache) authenticate(r *http.Request) (*client, error) {
 	sum := sha256.Sum256([]byte(token))
 	cl := &client{token: token, tokenHash: hex.EncodeToString(sum[:])}
 	cl.id, cl.expiry = tokenIdentity(token, cl.tokenHash)
-	if !cl.expiry.IsZero() && !c.now().Before(cl.expiry) {
+	if cl.expired(c.now()) {
 		return cl, nil
 	}
-	rec, found, err := c.cfg.Store.token(cl.tokenHash)
-	if err != nil {
-		return nil, err
+	if cl.known = c.remembered(cl); !cl.known {
+		rec, found, err := c.cfg.Store.token(cl.tokenHash)
+		if err != nil {
+			return nil, err
+		}
+		cl.known = found && rec.Identity == string(cl.id)
 	}
-	cl.known = found && rec.Identity == string(cl.id)
 	if cl.known {
 		c.remember(cl)
 	}
@@ -70,47 +77,86 @@ func (c *Cache) accepted(cl *client) {
 		return
 	}
 	cl.known = true
-	if err := c.cfg.Store.putToken(cl.tokenHash, tokenRecord{Identity: string(cl.id), Expiry: cl.expiry}, c.now()); err != nil {
+	if err := c.cfg.Store.putToken(cl.tokenHash, tokenRecord{Identity: string(cl.id), Expiry: cl.expiry}); err != nil {
 		c.cfg.Logf("cache: recording token of %s: %v", cl.id, err)
 	}
 	c.remember(cl)
 }
 
-// refused forgets a token the apiserver no longer accepts, as a deleted pod's.
+// refused forgets credentials the apiserver no longer accepts, as a deleted
+// pod's token.
 func (c *Cache) refused(cl *client) {
-	if cl.kubelet() || !cl.known {
+	if !cl.known {
 		return
 	}
-	if err := c.cfg.Store.dropToken(cl.tokenHash); err != nil {
-		c.cfg.Logf("cache: forgetting token of %s: %v", cl.id, err)
-	}
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	if cur := c.creds[cl.id]; cur != nil && cur.tokenHash == cl.tokenHash {
-		delete(c.creds, cl.id)
+	c.creds[cl.id] = slices.DeleteFunc(c.creds[cl.id], cl.same)
+	c.mu.Unlock()
+	if !cl.kubelet() {
+		if err := c.cfg.Store.dropToken(cl.tokenHash); err != nil {
+			c.cfg.Logf("cache: forgetting token of %s: %v", cl.id, err)
+		}
 	}
 }
 
-// remember keeps cl's token as its identity's upstream credential.
+func (c *client) same(o *client) bool { return c.tokenHash == o.tokenHash }
+
+// maxCredentials bounds the accepted credentials kept per identity.
+const maxCredentials = 16
+
+// remember makes cl its identity's first choice for upstream watches: the
+// credential used last is the likeliest to be a live pod's.
 func (c *Cache) remember(cl *client) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if prev, ok := c.creds[cl.id]; !ok || prev.kubelet() || !cl.expiry.Before(prev.expiry) {
-		c.creds[cl.id] = cl
-	}
+	creds := slices.Insert(slices.DeleteFunc(c.creds[cl.id], cl.same), 0, cl)
+	c.creds[cl.id] = creds[:min(len(creds), maxCredentials)]
 }
 
-// credential returns the latest accepted credential of id.
+func (c *Cache) remembered(cl *client) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.ContainsFunc(c.creds[cl.id], cl.same)
+}
+
+// credential returns the accepted credential of id used last, nil if none is left.
 func (c *Cache) credential(id Identity) *client {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.creds[id]
+	for _, cl := range c.creds[id] {
+		if !cl.expired(c.now()) {
+			return cl
+		}
+	}
+	return nil
 }
 
-// tokenIdentity reads a JWT's claims without verifying them; they are trusted
-// only once the apiserver has accepted the token. Other tokens are their hash.
+// opaquePrefix starts the identities that are a single token.
+const opaquePrefix = "token:"
+
+// pruneCredentials forgets expired tokens, and what is kept for the identities
+// gone with them.
+func (c *Cache) pruneCredentials(now time.Time, gone []Identity) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for id, creds := range c.creds {
+		creds = slices.DeleteFunc(creds, func(cl *client) bool { return cl.expired(now) })
+		if c.creds[id] = creds; len(creds) == 0 {
+			delete(c.creds, id)
+		}
+	}
+	for k := range c.sels {
+		if slices.Contains(gone, k.id) {
+			delete(c.sels, k)
+		}
+	}
+}
+
+// tokenIdentity reads a ServiceAccount JWT's claims unverified; they are trusted
+// only once the apiserver has accepted the token. Other tokens are their hash:
+// what they may read can depend on more than their subject.
 func tokenIdentity(token, hash string) (Identity, time.Time) {
-	opaque := Identity("token:" + hash)
+	opaque := Identity(opaquePrefix + hash)
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 {
 		return opaque, time.Time{}
@@ -120,11 +166,10 @@ func tokenIdentity(token, hash string) (Identity, time.Time) {
 		return opaque, time.Time{}
 	}
 	var claims struct {
-		Iss string `json:"iss"`
 		Sub string `json:"sub"`
 		Exp int64  `json:"exp"`
 	}
-	if json.Unmarshal(payload, &claims) != nil || claims.Sub == "" {
+	if json.Unmarshal(payload, &claims) != nil {
 		return opaque, time.Time{}
 	}
 	var exp time.Time
@@ -134,7 +179,7 @@ func tokenIdentity(token, hash string) (Identity, time.Time) {
 	if strings.HasPrefix(claims.Sub, "system:serviceaccount:") {
 		return Identity(claims.Sub), exp
 	}
-	return Identity("jwt:" + claims.Iss + "#" + claims.Sub), exp
+	return opaque, exp
 }
 
 // CommonName returns the subject of the certificate load returns: with the

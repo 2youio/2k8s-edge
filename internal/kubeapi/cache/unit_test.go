@@ -1,21 +1,18 @@
 package cache
 
 import (
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
-	"crypto/x509"
-	"crypto/x509/pkix"
-	"encoding/pem"
-	"math/big"
+	"bytes"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
 	edgetunnel "github.com/2youio/2k8s-edge/internal/tunnel"
+	"github.com/2youio/2k8s-edge/internal/tunnel/tunneltest"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -244,12 +241,12 @@ func TestStoreReplaceApplyAndReopen(t *testing.T) {
 	}
 	m := selMeta{Selector: selector{Version: "v1", Resource: "pods"}, RV: 10, APIVersion: "v1", Kind: "PodList"}
 	key := m.Selector.key()
-	ch, _, err := s.replace("id", key, m, []storedObject{stored(t, "a", "1"), stored(t, "b", "2")}, false)
+	ch, _, err := s.replace("id", key, m, []storedObject{stored(t, "a", "1"), stored(t, "b", "2")}, 0, time.Now())
 	if err != nil || len(ch) != 2 {
 		t.Fatalf("first replace: %v %v", err, ch)
 	}
 	m.RV = 20
-	ch, _, err = s.replace("id", key, m, []storedObject{stored(t, "b", "3"), stored(t, "c", "4")}, false)
+	ch, _, err = s.replace("id", key, m, []storedObject{stored(t, "b", "3"), stored(t, "c", "4")}, 0, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -260,7 +257,7 @@ func TestStoreReplaceApplyAndReopen(t *testing.T) {
 	if types["a/a"] != watch.Deleted || types["a/b"] != watch.Modified || types["a/c"] != watch.Added || len(types) != 3 {
 		t.Fatalf("diff %v", types)
 	}
-	if _, replaced, err := s.replace("id", key, m, nil, false); err != nil || replaced {
+	if _, replaced, err := s.replace("id", key, m, nil, 0, time.Now()); err != nil || replaced {
 		t.Fatalf("set replaced by one as old: %v", err)
 	}
 	m.RV = 21
@@ -270,13 +267,13 @@ func TestStoreReplaceApplyAndReopen(t *testing.T) {
 	if err := s.setMeta("id", key, selMeta{Selector: m.Selector, RV: 25, APIVersion: "v1", Kind: "PodList"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.putToken("h", tokenRecord{Identity: "x", Expiry: time.Now().Add(time.Hour)}, time.Now()); err != nil {
+	if err := s.putToken("h", tokenRecord{Identity: "x", Expiry: time.Now().Add(time.Hour)}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.putToken("old", tokenRecord{Identity: "y", Expiry: time.Now().Add(-time.Hour)}, time.Now().Add(-2*time.Hour)); err != nil {
+	if err := s.putToken("old", tokenRecord{Identity: "y", Expiry: time.Now().Add(-time.Hour)}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.putToken("new", tokenRecord{Identity: "z"}, time.Now()); err != nil {
+	if _, err := s.pruneTokens(time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	s.Close()
@@ -325,13 +322,44 @@ func TestStoreReplaceApplyAndReopen(t *testing.T) {
 	}
 }
 
+func TestOpenDamagedStore(t *testing.T) {
+	for name, data := range map[string][]byte{"garbage": bytes.Repeat([]byte("x"), 1<<16), "truncated": []byte("x")} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "c.db")
+			if err := os.WriteFile(path, data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			s, err := OpenStore(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			if got, err := os.ReadFile(path + ".damaged"); err != nil || !bytes.Equal(got, data) {
+				t.Fatalf("damaged file not kept: %v", err)
+			}
+		})
+	}
+	if _, err := OpenStore(filepath.Join(t.TempDir(), "missing", "c.db")); err == nil {
+		t.Fatal("opened in a missing directory")
+	}
+}
+
+func TestWatchTimeout(t *testing.T) {
+	if d := watchTimeout(&request{timeout: time.Second}); d != time.Second {
+		t.Fatal(d)
+	}
+	if d := watchTimeout(&request{}); d < 30*time.Minute || d >= time.Hour {
+		t.Fatal(d)
+	}
+}
+
 func TestTokenIdentity(t *testing.T) {
 	exp := time.Now().Add(time.Hour).Unix()
 	id, e := tokenIdentity(jwt(map[string]any{"sub": "system:serviceaccount:a:b", "exp": exp}), "h")
 	if id != "system:serviceaccount:a:b" || e.Unix() != exp {
 		t.Fatal(id, e)
 	}
-	if id, _ := tokenIdentity(jwt(map[string]any{"iss": "oidc", "sub": "joe"}), "h"); id != "jwt:oidc#joe" {
+	if id, _ := tokenIdentity(jwt(map[string]any{"iss": "oidc", "sub": "joe"}), "h"); id != "token:h" {
 		t.Fatal(id)
 	}
 	if id, e := tokenIdentity("abcdef.0123456789abcdef", "h"); id != "token:h" || !e.IsZero() {
@@ -342,126 +370,136 @@ func TestTokenIdentity(t *testing.T) {
 	}
 }
 
-func writeCert(t *testing.T, path, cn string, mod time.Time) {
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: cn},
-		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour)}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	kder, err := x509.MarshalECPrivateKey(key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	data := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
-	data = append(data, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: kder})...)
-	if err := os.WriteFile(path, data, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chtimes(path, mod, mod); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestKubeletNameFollowsRotation(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "kubelet-client-current.pem")
+	dir, ca := t.TempDir(), tunneltest.NewCA(t, "ca")
+	const file = "kubelet-client-current.pem"
+	path := filepath.Join(dir, file)
 	name := CommonName(edgetunnel.KeyPairLoader(path, path))
 	if _, err := name(); err == nil {
 		t.Fatal("missing file read")
 	}
-	for i, want := range []string{"system:node:a", "system:node:b"} {
-		writeCert(t, path, want, time.Now().Add(time.Duration(i-2)*time.Minute))
-		if cn, err := name(); err != nil || cn != want {
+	for i, node := range []string{"a", "b"} {
+		cert := ca.Issue(t, tunneltest.NodeLeaf(node))
+		tunneltest.Write(t, dir, file, append(cert.CertPEM, cert.KeyPEM...))
+		mod := time.Now().Add(time.Duration(i-2) * time.Minute)
+		if err := os.Chtimes(path, mod, mod); err != nil {
+			t.Fatal(err)
+		}
+		if cn, err := name(); err != nil || cn != "system:node:"+node {
 			t.Fatal(cn, err)
 		}
 	}
 }
 
-func TestPruneGets(t *testing.T) {
-	s, err := OpenStore(filepath.Join(t.TempDir(), "c.db"))
-	if err != nil {
-		t.Fatal(err)
+func TestCredentialsLastUsedFirst(t *testing.T) {
+	c := &Cache{cfg: Config{Now: time.Now}, creds: map[Identity][]*client{}}
+	soon := time.Now().Add(50 * time.Millisecond)
+	for i := range maxCredentials + 5 {
+		c.remember(&client{id: "x", token: "t", tokenHash: strconv.Itoa(i)})
 	}
-	defer s.Close()
-	now := time.Now()
-	put := func(sel selector, at time.Time) {
-		t.Helper()
-		m := newMeta(sel, schema.GroupVersionKind{Version: "v1", Kind: "Pod"}, 5, at)
-		if _, _, err := s.replace("id", sel.key(), m, []storedObject{stored(t, "a", "5")}, false); err != nil {
-			t.Fatal(err)
-		}
+	if n := len(c.creds["x"]); n != maxCredentials {
+		t.Fatalf("%d credentials kept", n)
 	}
-	get := func(name string) selector {
-		return selector{Get: true, Version: "v1", Resource: "pods", Namespace: "a", Name: name}
+	c.remember(&client{id: "x", token: "t", tokenHash: "10"})
+	c.remember(&client{id: "x", token: "t", tokenHash: "short", expiry: soon})
+	c.remember(&client{id: "y", token: "t", tokenHash: "short", expiry: soon})
+	if cl := c.credential("x"); cl.tokenHash != "short" {
+		t.Fatal(cl.tokenHash)
 	}
-	old := now.Add(-40 * 24 * time.Hour)
-	put(get("old"), old)
-	put(get("renewed"), old)
-	put(get("renewed"), now)
-	put(selector{Version: "v1", Resource: "pods"}, old)
-	if err := s.pruneGets(now.Add(-30 * 24 * time.Hour)); err != nil {
-		t.Fatal(err)
+	time.Sleep(time.Until(soon))
+	if cl := c.credential("x"); cl.tokenHash != "10" {
+		t.Fatal(cl.tokenHash)
 	}
-	ms, err := s.metas("id")
-	if err != nil || len(ms) != 2 || ms[0].Selector.Name != "renewed" || ms[1].Selector.Get {
-		t.Fatalf("left: %v %+v", err, ms)
+	c.pruneCredentials(time.Now(), nil)
+	if len(c.creds["y"]) != 0 || c.remembered(&client{id: "x", tokenHash: "short"}) || c.credential("y") != nil {
+		t.Fatal("expired credential kept")
 	}
 }
 
-func TestReplaceHistory(t *testing.T) {
-	e := newEnv(t)
+func TestBuiltinResources(t *testing.T) {
+	for r, want := range map[schema.GroupVersionResource]bool{
+		{Version: "v1", Resource: "endpoints"}:                                   true,
+		{Version: "v1", Resource: "pods"}:                                        true,
+		{Group: "discovery.k8s.io", Version: "v1", Resource: "endpointslices"}:   true,
+		{Group: "networking.k8s.io", Version: "v1", Resource: "networkpolicies"}: true,
+		{Group: "networking.k8s.io", Version: "v1", Resource: "ingressclasses"}:  true,
+		{Group: "coordination.k8s.io", Version: "v1", Resource: "leases"}:        true,
+		{Version: "v1", Resource: "newthings"}:                                   false,
+		{Group: "metrics.k8s.io", Version: "v1beta1", Resource: "nodes"}:         false,
+	} {
+		if builtinResources[r] != want {
+			t.Errorf("%v: %v", r, !want)
+		}
+	}
+}
+
+func cm(name, rv string) runtime.Object {
+	c := configMap("a", name, nil)
+	c.ResourceVersion = rv
+	return c
+}
+
+// offlineSelection is a selection whose upstream watch only retries.
+func offlineSelection(e *env) *selection {
+	e.t.Helper()
+	e.tun.set(true)
+	e.cache.remember(&client{id: "id", token: "t", tokenHash: "h"})
 	s, err := e.cache.selection("id", selector{Version: "v1", Resource: "configmaps"})
 	if err != nil {
-		t.Fatal(err)
+		e.t.Fatal(err)
 	}
-	gvk := schema.GroupVersionKind{Version: "v1", Kind: "ConfigMapList"}
-	set := func(rv uint64, force bool, objs ...string) {
+	return s
+}
+
+var configMapList = schema.GroupVersionKind{Version: "v1", Kind: "ConfigMapList"}
+
+func TestReplaceHistory(t *testing.T) {
+	e := newEnv(t)
+	s := offlineSelection(e)
+	set := func(rv, base uint64, objs ...runtime.Object) {
 		t.Helper()
-		var items []runtime.Object
-		for i := 0; i < len(objs); i += 2 {
-			c := configMap("a", objs[i], nil)
-			c.ResourceVersion = objs[i+1]
-			items = append(items, c)
-		}
-		if err := s.replace(gvk, items, rv, force); err != nil {
+		if err := s.replace(configMapList, objs, rv, base); err != nil {
 			t.Fatal(err)
 		}
 	}
-	set(100, false, "x", "50", "gone", "60", "y", "70")
+	set(100, 0, cm("x", "50"), cm("gone", "60"), cm("y", "70"))
 	// The first fill is no history: older watches must re-list.
-	if _, _, err := s.subscribe("5", false, false); !apierrors.IsResourceExpired(err) {
+	if _, _, err := s.subscribe(5, false, false); !apierrors.IsResourceExpired(err) {
 		t.Fatalf("watch from before the first fill: %v", err)
 	}
-	set(200, false, "x", "200", "y", "150")
-	_, first, err := s.subscribe("100", false, false)
+	set(200, 100, cm("x", "200"), cm("y", "150"))
+	w, first, err := s.subscribe(100, false, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var got []string
 	for _, ev := range first {
-		got = append(got, string(ev.typ)+" "+ev.obj.(*corev1.ConfigMap).Name)
+		o := ev.obj.(*corev1.ConfigMap)
+		got = append(got, string(ev.typ)+" "+o.Name+" "+o.ResourceVersion)
 	}
-	if want := []string{"DELETED gone", "MODIFIED y", "MODIFIED x"}; !slices.Equal(got, want) {
+	if want := []string{"DELETED gone 100", "MODIFIED y 150", "MODIFIED x 200"}; !slices.Equal(got, want) {
 		t.Fatalf("differences %v, want %v", got, want)
 	}
-	// Only a forced list takes the set back, and it starts a new history.
-	set(80, false, "z", "80")
-	if m, _, _ := s.state(); m.RV != 200 {
-		t.Fatalf("older list applied: %d", m.RV)
+	// An older list is late, or possibly stale, unless it was a consistent read
+	// and the set has not moved since: then history went back.
+	for _, base := range []uint64{0, 100} {
+		set(80, base, cm("z", "80"))
+		if m, _ := s.state(); m.RV != 200 {
+			t.Fatalf("older list applied: %d", m.RV)
+		}
 	}
-	set(80, true, "z", "80")
-	if m, _, _ := s.state(); m.RV != 80 {
-		t.Fatalf("forced list ignored: %d", m.RV)
+	set(80, 200, cm("z", "80"), cm("x", "200"))
+	if m, _ := s.state(); m.RV != 80 {
+		t.Fatalf("history not replaced: %d", m.RV)
 	}
-	if _, _, err := s.subscribe("79", false, false); !apierrors.IsResourceExpired(err) {
-		t.Fatalf("history kept over a restore: %v", err)
+	if ev := <-w.ch; ev.typ != watch.Error || ev.status.Code != http.StatusGone {
+		t.Fatalf("local watch goes on: %+v", ev)
 	}
-	if _, _, err := s.subscribe("abc", false, false); !apierrors.IsBadRequest(err) {
-		t.Fatalf("bad resourceVersion: %v", err)
+	if _, _, err := s.subscribe(79, false, false); !apierrors.IsResourceExpired(err) {
+		t.Fatalf("history kept: %v", err)
+	}
+	if objs, _ := e.store.objects("id", s.key); len(objs) != 2 {
+		t.Fatalf("%d objects", len(objs))
 	}
 }
 
@@ -499,23 +537,9 @@ func TestCoversAndMatches(t *testing.T) {
 
 func TestSelectionHistoryAndSlowWatchers(t *testing.T) {
 	e := newEnv(t, func(c *Config) { c.History = 3; c.WatcherBuffer = 1 })
-	s, err := e.cache.selection("id", selector{Version: "v1", Resource: "configmaps"})
-	if err != nil {
+	s := offlineSelection(e)
+	if err := s.replace(configMapList, []runtime.Object{cm("x", "5")}, 10, 0); err != nil {
 		t.Fatal(err)
-	}
-	cm := func(name, rv string) runtime.Object {
-		c := configMap("a", name, nil)
-		c.ResourceVersion = rv
-		return c
-	}
-	if err := s.replace(schema.GroupVersionKind{Version: "v1", Kind: "ConfigMapList"}, []runtime.Object{cm("x", "5")}, 10, false); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.replace(schema.GroupVersionKind{Version: "v1", Kind: "ConfigMapList"}, nil, 9, false); err != nil {
-		t.Fatal(err)
-	}
-	if objs, _ := e.store.objects("id", s.key); len(objs) != 1 {
-		t.Fatal("older list replaced a newer set")
 	}
 	for i, rv := range []string{"11", "12", "13", "14"} {
 		if err := s.apply(watch.Modified, cm("x", rv)); err != nil {
@@ -525,19 +549,16 @@ func TestSelectionHistoryAndSlowWatchers(t *testing.T) {
 	if err := s.apply(watch.Modified, cm("x", "12")); err != nil {
 		t.Fatal(err)
 	}
-	if m, _, _ := s.state(); m.RV != 14 {
+	if m, _ := s.state(); m.RV != 14 {
 		t.Fatalf("stale event applied: %d", m.RV)
 	}
-	if _, _, err := s.subscribe("10", false, false); err == nil {
+	if _, _, err := s.subscribe(10, false, false); err == nil {
 		t.Fatal("resumed from before the history")
 	}
-	if _, _, err := s.subscribe("15", false, false); err == nil {
+	if _, _, err := s.subscribe(15, false, false); err == nil {
 		t.Fatal("resumed from the future")
 	}
-	if _, _, err := s.subscribe("x", false, false); err == nil {
-		t.Fatal("bad resourceVersion accepted")
-	}
-	w, first, err := s.subscribe("12", true, false)
+	w, first, err := s.subscribe(12, true, false)
 	if err != nil || len(first) != 2 {
 		t.Fatalf("resume: %v %d", err, len(first))
 	}

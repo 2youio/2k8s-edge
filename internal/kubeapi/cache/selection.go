@@ -33,6 +33,7 @@ type event struct {
 type watcher struct {
 	ch        chan event
 	bookmarks bool
+	kind      schema.GroupVersionKind // of the items
 }
 
 // selection is one identity's selection in memory: the event history local
@@ -44,9 +45,7 @@ type selection struct {
 	key string
 
 	mu   sync.Mutex
-	meta selMeta
-	// stored is set once the store holds a set for the selection.
-	stored bool
+	meta selMeta // of the stored set, zero when there is none
 	// ring holds applied events with rv > floor, oldest first.
 	ring     []event
 	floor    uint64
@@ -69,16 +68,26 @@ func (c *Cache) selection(id Identity, s selector) (*selection, error) {
 	if sel, ok := c.sels[k]; ok {
 		return sel, nil
 	}
-	m, found, err := c.cfg.Store.meta(string(id), k.key)
+	m, _, err := c.cfg.Store.meta(string(id), k.key)
 	if err != nil {
 		return nil, err
 	}
-	if !found {
-		m = selMeta{Selector: s}
-	}
-	sel := &selection{c: c, id: id, sel: s, key: k.key, meta: m, stored: found, floor: m.RV, watchers: map[*watcher]struct{}{}}
+	sel := &selection{c: c, id: id, sel: s, key: k.key, meta: m, floor: m.RV, watchers: map[*watcher]struct{}{}}
 	c.sels[k] = sel
 	return sel, nil
+}
+
+// state is id's selection for s as selection.state, creating nothing.
+func (c *Cache) state(id Identity, s selector) (m selMeta, live bool, err error) {
+	c.mu.Lock()
+	sel := c.sels[selKey{id, s.key()}]
+	c.mu.Unlock()
+	if sel != nil {
+		m, live = sel.state()
+		return m, live, nil
+	}
+	m, _, err = c.cfg.Store.meta(string(id), s.key())
+	return m, false, err
 }
 
 func parseRV(s string) (uint64, error) {
@@ -111,8 +120,8 @@ func toStored(obj runtime.Object) (storedObject, error) {
 }
 
 // replace makes items, current at rv, the selection's set and sends watchers
-// the differences. Unless forced it keeps a set that is as new already.
-func (s *selection) replace(gvk schema.GroupVersionKind, items []runtime.Object, rv uint64, force bool) error {
+// the differences, if rv supersedes the set (see supersededBy for base).
+func (s *selection) replace(gvk schema.GroupVersionKind, items []runtime.Object, rv, base uint64) error {
 	objs := make([]storedObject, 0, len(items))
 	byKey := make(map[string]runtime.Object, len(items))
 	for _, it := range items {
@@ -123,22 +132,31 @@ func (s *selection) replace(gvk schema.GroupVersionKind, items []runtime.Object,
 		objs = append(objs, o)
 		byKey[o.Key] = it
 	}
-	m := newMeta(s.sel, gvk, rv, s.c.now())
+	m := newMeta(s.sel, gvk, rv)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	changes, replaced, err := s.c.cfg.Store.replace(string(s.id), s.key, m, objs, force)
+	changes, replaced, err := s.c.cfg.Store.replace(string(s.id), s.key, m, objs, base, s.c.now())
 	if err != nil || !replaced {
 		return err
 	}
-	first, back := !s.stored, rv < s.meta.RV
-	s.meta, s.stored = m, true
-	if first || back {
+	prev := s.meta
+	s.meta = m
+	if !prev.stored() || rv < prev.RV {
 		// No history leads up to this set.
 		s.ring, s.floor = nil, rv
-	}
-	if first {
+		s.endWatches(apierrors.NewResourceExpired("the apiserver's history was replaced"))
 		return nil
 	}
+	// A client cut half way resumes from its last object's resourceVersion, so
+	// they ascend to rv, deletes at the previous set's.
+	objRV := func(ch change) uint64 {
+		if ch.Type == watch.Deleted {
+			return prev.RV
+		}
+		n, _ := parseRV(ch.Obj.RV)
+		return n
+	}
+	slices.SortStableFunc(changes, func(a, b change) int { return cmp.Compare(objRV(a), objRV(b)) })
 	events := make([]event, 0, len(changes))
 	for _, ch := range changes {
 		ev := event{typ: ch.Type, obj: byKey[ch.Obj.Key], rv: rv}
@@ -146,25 +164,18 @@ func (s *selection) replace(gvk schema.GroupVersionKind, items []runtime.Object,
 			if ev.obj, err = decode(ch.Obj.Data); err != nil {
 				return err
 			}
+			acc, err := meta.Accessor(ev.obj)
+			if err != nil {
+				return err
+			}
+			acc.SetResourceVersion(strconv.FormatUint(prev.RV, 10))
 		}
 		events = append(events, ev)
 	}
-	// A client cut half way resumes from its last object's resourceVersion:
-	// the highest goes last, so that it gets again what it missed.
-	slices.SortStableFunc(events, func(a, b event) int { return cmp.Compare(resumeRV(a), resumeRV(b)) })
 	for _, ev := range events {
 		s.publish(ev)
 	}
 	return nil
-}
-
-// resumeRV orders the events of one replace: deletes, then by resourceVersion.
-func resumeRV(ev event) uint64 {
-	if ev.typ == watch.Deleted {
-		return 0
-	}
-	rv, _ := objectRV(ev.obj)
-	return rv
 }
 
 // apply stores one upstream event newer than the set and sends it to watchers.
@@ -179,7 +190,7 @@ func (s *selection) apply(typ watch.EventType, obj runtime.Object) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.stored || rv <= s.meta.RV {
+	if !s.meta.stored() || rv <= s.meta.RV {
 		return nil
 	}
 	m := s.meta
@@ -196,7 +207,7 @@ func (s *selection) apply(typ watch.EventType, obj runtime.Object) error {
 func (s *selection) bookmark(rv uint64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.stored || rv <= s.meta.RV {
+	if !s.meta.stored() || rv <= s.meta.RV {
 		return nil
 	}
 	m := s.meta
@@ -251,35 +262,30 @@ func (s *selection) stopIfIdle() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.linger = nil
-	if len(s.watchers) == 0 && s.cancel != nil {
+	if len(s.watchers) == 0 {
+		s.stopUpstream()
+	}
+}
+
+// stopUpstream stops the upstream watch. s.mu is held.
+func (s *selection) stopUpstream() {
+	if s.cancel != nil {
 		s.cancel()
 		s.cancel = nil
 	}
 }
 
-// errTooNew means a watch asked for a resourceVersion newer than the set.
-type errTooNew struct{ want, have uint64 }
-
-func (e errTooNew) Error() string {
-	return fmt.Sprintf("resourceVersion %d is newer than the cache's %d", e.want, e.have)
-}
-
-// subscribe adds a watcher from resourceVersion rv and returns the events it
-// must get before live ones: the whole set for "", "0" or with initial.
-func (s *selection) subscribe(rv string, bookmarks, initial bool) (*watcher, []event, error) {
-	var from uint64
-	if rv != "" {
-		var err error
-		if from, err = parseRV(rv); err != nil {
-			return nil, nil, apierrors.NewBadRequest("invalid resourceVersion: " + err.Error())
-		}
-	}
+// subscribe adds a watcher from resourceVersion from and returns the events it
+// must get before live ones: the whole set for 0 or with initial.
+func (s *selection) subscribe(from uint64, bookmarks, initial bool) (*watcher, []event, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var first []event
 	switch {
-	case !s.stored || from > s.meta.RV:
-		return nil, nil, errTooNew{want: from, have: s.meta.RV}
+	case !s.meta.stored():
+		return nil, nil, apierrors.NewResourceExpired("the cached set is gone")
+	case from > s.meta.RV:
+		return nil, nil, apierrors.NewResourceExpired(fmt.Sprintf("resourceVersion %d is newer than the cache's %d", from, s.meta.RV))
 	case from == 0 || initial:
 		objs, err := s.c.cfg.Store.objects(string(s.id), s.key)
 		if err != nil {
@@ -304,7 +310,7 @@ func (s *selection) subscribe(rv string, bookmarks, initial bool) (*watcher, []e
 			}
 		}
 	}
-	w := &watcher{ch: make(chan event, s.c.cfg.WatcherBuffer), bookmarks: bookmarks}
+	w := &watcher{ch: make(chan event, s.c.cfg.WatcherBuffer), bookmarks: bookmarks, kind: itemGVK(s.meta.gvk())}
 	s.watchers[w] = struct{}{}
 	if s.linger != nil {
 		s.linger.Stop()
@@ -324,34 +330,53 @@ func (s *selection) unsubscribe(w *watcher) {
 	s.remove(w)
 }
 
-// refuse ends the local watches and the upstream one when the apiserver
-// refuses the identity; if it is forbidden the selection, the set goes too.
-func (s *selection) refuse(err error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+// endWatches ends every local watch with err. s.mu is held.
+func (s *selection) endWatches(err error) {
 	for w := range s.watchers {
-		select {
-		case w.ch <- event{typ: watch.Error, status: statusObject(err)}:
-		default:
-		}
+		s.send(w, event{typ: watch.Error, status: statusObject(err)})
 		s.remove(w)
-	}
-	if s.cancel != nil {
-		s.cancel()
-		s.cancel = nil
-	}
-	if apierrors.IsForbidden(err) {
-		s.meta, s.stored, s.ring, s.floor = selMeta{Selector: s.sel}, false, nil, 0
-		if derr := s.c.cfg.Store.drop(string(s.id), s.key); derr != nil {
-			s.c.cfg.Logf("cache: dropping %s for %s: %v", s.sel.path(), s.id, derr)
-		}
 	}
 }
 
-// state returns the set's meta, whether it is stored and whether an upstream
-// watch keeps it current.
-func (s *selection) state() (m selMeta, stored, live bool) {
+// refuse ends the upstream watch and the local ones with err.
+func (s *selection) refuse(err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.meta, s.stored, s.cancel != nil
+	s.stopUpstream()
+	s.endWatches(err)
+}
+
+// forbid is refuse for an identity that may not read the selection any more:
+// the stored set goes too.
+func (s *selection) forbid(err error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.stopUpstream()
+	s.endWatches(err)
+	s.reset()
+	return s.c.cfg.Store.drop(string(s.id), s.key)
+}
+
+// dropUnused drops the set if it was not used since cutoff.
+func (s *selection) dropUnused(cutoff time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.cancel != nil {
+		return nil
+	}
+	dropped, err := s.c.cfg.Store.dropUnused(string(s.id), s.key, cutoff)
+	if dropped {
+		s.reset()
+	}
+	return err
+}
+
+// reset forgets the set in memory. s.mu is held.
+func (s *selection) reset() { s.meta, s.ring, s.floor = selMeta{}, nil, 0 }
+
+// state returns the set's meta and whether an upstream watch keeps it current.
+func (s *selection) state() (m selMeta, live bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.meta, s.cancel != nil
 }

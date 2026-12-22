@@ -43,7 +43,15 @@ func init() {
 		}
 	}
 	codecs = serializer.NewCodecFactory(scheme)
+	for gvk := range clientgoscheme.Scheme.AllKnownTypes() {
+		plural, _ := meta.UnsafeGuessKindToResource(gvk)
+		builtinResources[plural] = true
+	}
 }
+
+// builtinResources are the resources whose kind is in client-go's scheme. For
+// any other the cache asks JSON: it could not decode their protobuf.
+var builtinResources = map[schema.GroupVersionResource]bool{}
 
 // builtin reports whether gvk is a type of client-go's scheme, stored in protobuf.
 func builtin(gvk schema.GroupVersionKind) bool {

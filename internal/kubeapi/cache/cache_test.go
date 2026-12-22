@@ -7,9 +7,12 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -199,7 +202,7 @@ func TestIdentitiesNeverShare(t *testing.T) {
 	e.api.denyFor("system:serviceaccount:kube-system:b", "list", "/v1/configmaps")
 	e.api.denyFor("system:serviceaccount:kube-system:b", "watch", "/v1/configmaps")
 	e.api.put(configMap("kube-system", "secret-ish", nil))
-	path := "/api/v1/namespaces/kube-system/configmaps"
+	path := configMaps
 	e.expect(http.StatusOK, a, path)
 	resp, _ := e.get(b, path, mediaJSON)
 	if resp.StatusCode != http.StatusForbidden {
@@ -230,15 +233,13 @@ func TestIdentitiesNeverShare(t *testing.T) {
 
 func TestRotatedTokenWatchesWithoutRelist(t *testing.T) {
 	e := newEnv(t)
-	path := "/api/v1/namespaces/kube-system/configmaps"
+	path := configMaps
 	e.api.put(configMap("kube-system", "one", nil))
-	e.watch(e.token("kube-system:a"), path+"?watch=1").next(2 * time.Second)
+	e.watch(e.token("kube-system:a"), path+"?watch=1").next()
 	// Another token of the same ServiceAccount.
 	tok := jwt(map[string]any{"sub": "system:serviceaccount:kube-system:a", "jti": "2"})
-	e.api.mu.Lock()
-	e.api.users[tok] = "system:serviceaccount:kube-system:a"
-	e.api.mu.Unlock()
-	e.watch(tok, path+"?watch=1").next(2 * time.Second)
+	e.accept(tok, userA)
+	e.watch(tok, path+"?watch=1").next()
 	full := 0
 	for _, r := range e.api.requests(http.MethodGet, path) {
 		if r.query == "" {
@@ -254,10 +255,10 @@ func TestRestartWhileOffline(t *testing.T) {
 	e := newEnv(t)
 	tok := e.token("kube-system:a")
 	e.api.put(configMap("kube-system", "one", nil))
-	path := "/api/v1/namespaces/kube-system/configmaps"
+	path := configMaps
 	e.expect(http.StatusOK, tok, path)
 	w := e.watch(tok, path+"?watch=1&resourceVersion=0")
-	w.next(2 * time.Second)
+	w.next()
 	e.tun.set(true)
 	e.restart()
 	resp, body := e.get(tok, path, mediaJSON)
@@ -265,7 +266,7 @@ func TestRestartWhileOffline(t *testing.T) {
 		t.Fatalf("after restart: %d %s", resp.StatusCode, body)
 	}
 	w = e.watch(tok, path+"?watch=1")
-	if ev := w.next(2 * time.Second); ev.Type != "ADDED" || eventMeta(t, ev).Name != "one" {
+	if ev := w.next(); ev.Type != "ADDED" || eventMeta(t, ev).Name != "one" {
 		t.Fatalf("watch after restart: %+v", ev)
 	}
 }
@@ -376,7 +377,7 @@ func TestTenWatchersOneUpstreamWatch(t *testing.T) {
 	var ws []*localWatch
 	for range 10 {
 		w := e.watch(tok, "/api/v1/services?watch=1")
-		if ev := w.next(2 * time.Second); ev.Type != "ADDED" {
+		if ev := w.next(); ev.Type != "ADDED" {
 			t.Fatalf("initial: %+v", ev)
 		}
 		ws = append(ws, w)
@@ -390,7 +391,7 @@ func TestTenWatchersOneUpstreamWatch(t *testing.T) {
 	start := time.Now()
 	e.api.put(&corev1.Service{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Service"}, ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "s1"}})
 	for _, w := range ws {
-		if ev := w.next(2 * time.Second); ev.Type != "ADDED" || eventMeta(t, ev).Name != "s1" {
+		if ev := w.next(); ev.Type != "ADDED" || eventMeta(t, ev).Name != "s1" {
 			t.Fatalf("event: %+v", ev)
 		}
 	}
@@ -410,10 +411,10 @@ func TestTenWatchersOneUpstreamWatch(t *testing.T) {
 func TestShortOutageResumesWithoutList(t *testing.T) {
 	e := newEnv(t)
 	tok := e.token("kube-system:a")
-	path := "/api/v1/namespaces/kube-system/configmaps"
+	path := configMaps
 	e.api.put(configMap("kube-system", "one", nil))
 	w := e.watch(tok, path+"?watch=1")
-	w.next(2 * time.Second)
+	w.next()
 	e.waitWatches(1)
 	lists := e.api.lists(path)
 	e.tun.set(true)
@@ -421,10 +422,10 @@ func TestShortOutageResumesWithoutList(t *testing.T) {
 	e.api.put(configMap("kube-system", "two", nil))
 	w.expectNone(100 * time.Millisecond)
 	e.tun.set(false)
-	if ev := w.next(2 * time.Second); ev.Type != "MODIFIED" || eventMeta(t, ev).Name != "one" {
+	if ev := w.next(); ev.Type != "MODIFIED" || eventMeta(t, ev).Name != "one" {
 		t.Fatalf("missed modify: %+v", ev)
 	}
-	if ev := w.next(2 * time.Second); ev.Type != "ADDED" || eventMeta(t, ev).Name != "two" {
+	if ev := w.next(); ev.Type != "ADDED" || eventMeta(t, ev).Name != "two" {
 		t.Fatalf("missed add: %+v", ev)
 	}
 	if n := e.api.lists(path); n != lists {
@@ -441,14 +442,14 @@ func testDeleteWhileOffline(t *testing.T, goneAsEvent bool) {
 	e.api.put(pod("default", "stays", "edge-0001", nil))
 	e.expect(http.StatusOK, tok, path+"/gone")
 	w := e.watch(tok, path+"?watch=1")
-	w.next(2 * time.Second)
-	w.next(2 * time.Second)
+	w.next()
+	w.next()
 	e.waitWatches(1)
 	e.tun.set(true)
 	e.api.remove(gone)
 	e.api.compact()
 	e.tun.set(false)
-	ev := w.next(2 * time.Second)
+	ev := w.next()
 	if ev.Type != "DELETED" || eventMeta(t, ev).Name != "gone" {
 		t.Fatalf("want DELETED gone, got %+v", ev)
 	}
@@ -467,7 +468,7 @@ func TestDeleteWhileOfflineErrorEvent(t *testing.T) { testDeleteWhileOffline(t, 
 func TestLocalWatchFromOldResourceVersionIsGone(t *testing.T) {
 	e := newEnv(t, func(c *Config) { c.History = 2 })
 	tok := e.token("kube-system:a")
-	path := "/api/v1/namespaces/kube-system/configmaps"
+	path := configMaps
 	e.api.put(configMap("kube-system", "c", nil))
 	resp, body := e.get(tok, path, mediaJSON)
 	var l corev1.ConfigMapList
@@ -477,12 +478,12 @@ func TestLocalWatchFromOldResourceVersionIsGone(t *testing.T) {
 	w := e.watch(tok, path+"?watch=1&resourceVersion="+l.ResourceVersion)
 	for i := range 4 {
 		e.api.put(configMap("kube-system", "c", map[string]string{"i": strconv.Itoa(i)}))
-		w.next(2 * time.Second)
+		w.next()
 	}
 	// Within the history: resumes.
 	recent := strconv.Itoa(mustAtoi(t, l.ResourceVersion) + 3)
 	w2 := e.watch(tok, path+"?watch=1&resourceVersion="+recent)
-	if ev := w2.next(2 * time.Second); ev.Type != "MODIFIED" {
+	if ev := w2.next(); ev.Type != "MODIFIED" {
 		t.Fatalf("resume: %+v", ev)
 	}
 	old := e.watch(tok, path+"?watch=1&resourceVersion="+l.ResourceVersion)
@@ -529,23 +530,23 @@ func mustAtoi(t *testing.T, s string) int {
 func TestBookmarksAndInitialEvents(t *testing.T) {
 	e := newEnv(t)
 	tok := e.token("kube-system:a")
-	path := "/api/v1/namespaces/kube-system/configmaps"
+	path := configMaps
 	e.api.put(configMap("kube-system", "a", nil))
 	e.api.put(configMap("kube-system", "b", nil))
 	w := e.watch(tok, path+"?watch=1&allowWatchBookmarks=true&sendInitialEvents=true&resourceVersionMatch=NotOlderThan")
 	for _, name := range []string{"a", "b"} {
-		if ev := w.next(2 * time.Second); ev.Type != "ADDED" || eventMeta(t, ev).Name != name {
+		if ev := w.next(); ev.Type != "ADDED" || eventMeta(t, ev).Name != name {
 			t.Fatalf("initial %s: %+v", name, ev)
 		}
 	}
-	ev := w.next(2 * time.Second)
-	if m := eventMeta(t, ev); ev.Type != "BOOKMARK" || m.Annotations[initialEventsAnnotation] != "true" {
+	ev := w.next()
+	if m := eventMeta(t, ev); ev.Type != "BOOKMARK" || m.Annotations[metav1.InitialEventsAnnotationKey] != "true" {
 		t.Fatalf("initial-events-end: %+v", ev)
 	}
 	e.waitWatches(1)
 	plain := e.watch(tok, path+"?watch=1&resourceVersion="+eventMeta(t, ev).ResourceVersion)
 	e.api.bookmark()
-	ev = w.next(2 * time.Second)
+	ev = w.next()
 	if ev.Type != "BOOKMARK" || !bytes.Contains(ev.Object.Raw, []byte(`"kind":"ConfigMap"`)) {
 		t.Fatalf("bookmark: %+v %s", ev, ev.Object.Raw)
 	}
@@ -596,17 +597,17 @@ func TestProtobufWatchStream(t *testing.T) {
 func TestWatchEndsWhenAuthorizationRevoked(t *testing.T) {
 	e := newEnv(t)
 	tok := e.token("kube-system:a")
-	path := "/api/v1/namespaces/kube-system/configmaps"
+	path := configMaps
 	e.api.put(configMap("kube-system", "a", nil))
 	w := e.watch(tok, path+"?watch=1")
-	w.next(2 * time.Second)
+	w.next()
 	e.waitWatches(1)
 	e.api.denyFor("system:serviceaccount:kube-system:a", "watch", "/v1/configmaps")
 	e.api.compact()
 	e.tun.set(true)
 	e.tun.set(false)
 	e.api.denyFor("system:serviceaccount:kube-system:a", "list", "/v1/configmaps")
-	ev := w.next(3 * time.Second)
+	ev := w.next()
 	if ev.Type != "ERROR" || !bytes.Contains(ev.Object.Raw, []byte(`"code":403`)) {
 		t.Fatalf("want 403 ERROR, got %s %s", ev.Type, ev.Object.Raw)
 	}
@@ -615,10 +616,10 @@ func TestWatchEndsWhenAuthorizationRevoked(t *testing.T) {
 func TestWatchNewerThanCacheRelists(t *testing.T) {
 	e := newEnv(t)
 	tok := e.token("kube-system:a")
-	path := "/api/v1/namespaces/kube-system/configmaps"
+	path := configMaps
 	e.api.put(configMap("kube-system", "a", nil))
 	w := e.watch(tok, path+"?watch=1")
-	w.next(2 * time.Second)
+	w.next()
 	// The apiserver's RV moves on through another resource; a client that saw it watches from there.
 	last := e.api.put(pod("default", "p", "edge-0001", nil))
 	rv := last.(*corev1.Pod).ResourceVersion
@@ -627,7 +628,7 @@ func TestWatchNewerThanCacheRelists(t *testing.T) {
 		t.Fatalf("newer resourceVersion: %d", w2.resp.StatusCode)
 	}
 	e.api.put(configMap("kube-system", "b", nil))
-	if ev := w2.next(2 * time.Second); eventMeta(t, ev).Name != "b" {
+	if ev := w2.next(); eventMeta(t, ev).Name != "b" {
 		t.Fatalf("event: %+v", ev)
 	}
 }
@@ -666,7 +667,7 @@ func TestFilterSeam(t *testing.T) {
 	})
 	tok := e.token("kube-system:a")
 	e.api.put(configMap("kube-system", "one", map[string]string{"raw": "yes"}))
-	path := "/api/v1/namespaces/kube-system/configmaps"
+	path := configMaps
 	check := func(what string, body []byte) {
 		t.Helper()
 		if !bytes.Contains(body, []byte(`"for":"system:serviceaccount:kube-system:a configmaps"`)) || bytes.Contains(body, []byte("raw")) {
@@ -675,7 +676,7 @@ func TestFilterSeam(t *testing.T) {
 	}
 	check("list", e.expect(http.StatusOK, tok, path))
 	check("get", e.expect(http.StatusOK, tok, path+"/one"))
-	check("watch", e.watch(tok, path+"?watch=1").next(2*time.Second).Object.Raw)
+	check("watch", e.watch(tok, path+"?watch=1").next().Object.Raw)
 	// The cache itself holds unfiltered objects.
 	objs, err := e.store.objects("system:serviceaccount:kube-system:a", selector{Version: "v1", Resource: "configmaps", Namespace: "kube-system"}.key())
 	if err != nil || len(objs) != 1 || !bytes.Contains(objs[0].Data, []byte("raw")) {
@@ -724,7 +725,7 @@ func TestOfflineSignal(t *testing.T) {
 	e := newEnv(t, func(c *Config) { c.Offline = func() bool { return offline } })
 	tok := e.token("kube-system:a")
 	e.api.put(configMap("kube-system", "one", nil))
-	path := "/api/v1/namespaces/kube-system/configmaps"
+	path := configMaps
 	e.expect(http.StatusOK, tok, path)
 	offline = true
 	n := len(e.api.requests(http.MethodGet, "/"))
@@ -762,14 +763,14 @@ func TestBlockedTunnelIsOffline(t *testing.T) {
 	})
 	tok := e.token("kube-system:a")
 	e.api.put(configMap("kube-system", "one", nil))
-	path := "/api/v1/namespaces/kube-system/configmaps"
+	path := configMaps
 	e.expect(http.StatusOK, tok, path)
 	// The limit is on the answer's start, not on a watch's life.
 	w := e.watch(tok, path+"?watch=1")
-	w.next(2 * time.Second)
+	w.next()
 	time.Sleep(100 * time.Millisecond)
 	e.api.put(configMap("kube-system", "two", nil))
-	w.next(2 * time.Second)
+	w.next()
 	if n := e.api.watchTotal.Load(); n != 1 {
 		t.Fatalf("%d upstream watches", n)
 	}
@@ -781,34 +782,33 @@ func TestInitialEventsFromResourceVersion(t *testing.T) {
 	e := newEnv(t)
 	tok := e.token("kube-system:a")
 	e.api.put(configMap("kube-system", "one", nil))
-	path := "/api/v1/namespaces/kube-system/configmaps"
+	path := configMaps
 	var l corev1.ConfigMapList
 	if err := json.Unmarshal(e.expect(http.StatusOK, tok, path), &l); err != nil {
 		t.Fatal(err)
 	}
 	q := "?watch=1&sendInitialEvents=true&resourceVersionMatch=NotOlderThan&resourceVersion=" + l.ResourceVersion
 	w := e.watch(tok, path+q+"&allowWatchBookmarks=true")
-	if ev := w.next(2 * time.Second); ev.Type != "ADDED" {
+	if ev := w.next(); ev.Type != "ADDED" {
 		t.Fatalf("initial: %+v", ev)
 	}
-	if ev := w.next(2 * time.Second); eventMeta(t, ev).Annotations[metav1.InitialEventsAnnotationKey] != "true" {
+	if ev := w.next(); eventMeta(t, ev).Annotations[metav1.InitialEventsAnnotationKey] != "true" {
 		t.Fatalf("initial events end: %+v", ev)
 	}
 	w = e.watch(tok, path+q)
-	w.next(2 * time.Second)
+	w.next()
 	w.expectNone(100 * time.Millisecond)
 }
 
 func TestRevokedAccess(t *testing.T) {
-	const user = "system:serviceaccount:kube-system:a"
 	e := newEnv(t)
 	tok := e.token("kube-system:a")
 	e.api.put(configMap("kube-system", "one", nil))
-	path := "/api/v1/namespaces/kube-system/configmaps"
+	path := configMaps
 	e.expect(http.StatusOK, tok, path)
 	e.expect(http.StatusOK, tok, path+"/one")
-	e.api.denyFor(user, "list", "/v1/configmaps")
-	e.api.denyFor(user, "get", "/v1/configmaps")
+	e.api.denyFor(userA, "list", "/v1/configmaps")
+	e.api.denyFor(userA, "get", "/v1/configmaps")
 	// The set is stored, but no upstream watch vouches for it.
 	if w := e.watch(tok, path+"?watch=1"); w.resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("watch: %d", w.resp.StatusCode)
@@ -821,70 +821,279 @@ func TestRevokedAccess(t *testing.T) {
 }
 
 func TestRefusedTokenIsForgotten(t *testing.T) {
-	t.Run("by the upstream watch", func(t *testing.T) { testRefusedToken(t, false) })
-	t.Run("by its own request", func(t *testing.T) { testRefusedToken(t, true) })
-}
-
-func testRefusedToken(t *testing.T, deadAsks bool) {
-	const user = "system:serviceaccount:kube-system:a"
-	e := newEnv(t)
-	live := e.token("kube-system:a")
-	// A second pod's token, the latest of the ServiceAccount.
-	dead := jwt(map[string]any{"sub": user, "exp": time.Now().Add(2 * time.Hour).Unix()})
-	accept := func(tok, user string) {
-		e.api.mu.Lock()
-		defer e.api.mu.Unlock()
-		e.api.users[tok] = user
+	for name, deadAsks := range map[string]bool{"by the upstream watch": false, "by its own request": true} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			live := e.token("kube-system:a")
+			// A second pod's token, used last.
+			dead := jwt(map[string]any{"sub": userA, "exp": time.Now().Add(2 * time.Hour).Unix()})
+			e.accept(dead, userA)
+			e.api.put(configMap("kube-system", "one", nil))
+			w := e.watch(live, configMaps+"?watch=1")
+			w.next()
+			e.waitWatches(1)
+			e.expect(http.StatusOK, dead, configMaps)
+			e.accept(dead, "") // its pod is deleted
+			if deadAsks {
+				e.expect(http.StatusUnauthorized, dead, configMaps)
+			}
+			e.tun.set(true)
+			e.tun.set(false)
+			// The live pod's token takes over; its watch goes on.
+			e.waitWatches(1)
+			e.api.put(configMap("kube-system", "two", nil))
+			if ev := w.next(); eventMeta(t, ev).Name != "two" {
+				t.Fatalf("event: %+v", ev)
+			}
+			// With no token left the local watches end.
+			e.accept(live, "")
+			e.tun.set(true)
+			e.tun.set(false)
+			if ev := w.next(); ev.Type != "ERROR" || !bytes.Contains(ev.Object.Raw, []byte(`"code":401`)) {
+				t.Fatalf("want 401 ERROR, got %s %s", ev.Type, ev.Object.Raw)
+			}
+			e.tun.set(true)
+			e.expect(http.StatusServiceUnavailable, dead, configMaps)
+			e.expect(http.StatusServiceUnavailable, live, configMaps)
+		})
 	}
-	accept(dead, user)
-	e.api.put(configMap("kube-system", "one", nil))
-	path := "/api/v1/namespaces/kube-system/configmaps"
-	w := e.watch(live, path+"?watch=1")
-	w.next(2 * time.Second)
-	e.waitWatches(1)
-	e.expect(http.StatusOK, dead, path)
-	accept(dead, "") // its pod is deleted
-	if deadAsks {
-		e.expect(http.StatusUnauthorized, dead, path)
-	}
-	e.tun.set(true)
-	e.tun.set(false)
-	if ev := w.next(2 * time.Second); ev.Type != "ERROR" || !bytes.Contains(ev.Object.Raw, []byte(`"code":401`)) {
-		t.Fatalf("want 401 ERROR, got %s %s", ev.Type, ev.Object.Raw)
-	}
-	// The live pod reconnects and its token takes over.
-	w = e.watch(live, path+"?watch=1")
-	w.next(2 * time.Second)
-	e.waitWatches(1)
-	e.api.put(configMap("kube-system", "two", nil))
-	if ev := w.next(2 * time.Second); eventMeta(t, ev).Name != "two" {
-		t.Fatalf("event: %+v", ev)
-	}
-	e.tun.set(true)
-	e.expect(http.StatusServiceUnavailable, dead, path)
-	e.expect(http.StatusOK, live, path)
 }
 
 func TestRestoredClusterReplacesNewerSet(t *testing.T) {
+	for name, watching := range map[string]bool{"seen by the upstream watch": true, "seen by reads": false} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			tok := e.token("kube-system:a")
+			for i := range 5 {
+				e.api.put(configMap("kube-system", "lost", map[string]string{"i": strconv.Itoa(i)}))
+				e.api.put(configMap("kube-system", "kept", map[string]string{"i": strconv.Itoa(i)}))
+			}
+			e.expect(http.StatusOK, tok, configMaps)
+			e.expect(http.StatusOK, tok, configMaps+"/kept")
+			var w *localWatch
+			if watching {
+				w = e.watch(tok, configMaps+"?watch=1")
+				w.next()
+				w.next()
+				e.waitWatches(1)
+			}
+			e.tun.set(true)
+			e.api.restore(50)
+			e.api.put(configMap("kube-system", "kept", map[string]string{"i": "restored"}))
+			e.tun.set(false)
+			if watching {
+				if ev := w.next(); ev.Type != "ERROR" || !bytes.Contains(ev.Object.Raw, []byte(`"code":410`)) {
+					t.Fatalf("want 410 ERROR, got %s %s", ev.Type, ev.Object.Raw)
+				}
+			} else {
+				e.expect(http.StatusOK, tok, configMaps)
+			}
+			e.expect(http.StatusOK, tok, configMaps+"/kept")
+			e.tun.set(true)
+			list := e.expect(http.StatusOK, tok, configMaps)
+			if bytes.Contains(list, []byte("lost")) || !bytes.Contains(list, []byte("restored")) {
+				t.Fatalf("offline list: %s", list)
+			}
+			if get := e.expect(http.StatusOK, tok, configMaps+"/kept"); !bytes.Contains(get, []byte("restored")) {
+				t.Fatalf("offline get: %s", get)
+			}
+		})
+	}
+}
+
+func TestPrune(t *testing.T) {
+	var ahead atomic.Int64
+	e := newEnv(t, func(c *Config) {
+		c.Retention = 10 * time.Hour
+		c.Now = func() time.Time { return time.Now().Add(time.Duration(ahead.Load())) }
+	})
+	tok := jwt(map[string]any{"sub": userA})
+	e.accept(tok, userA)
+	for _, n := range []string{"one", "two"} {
+		e.api.put(configMap("kube-system", n, nil))
+		e.expect(http.StatusOK, tok, configMaps+"/"+n)
+	}
+	e.expect(http.StatusOK, tok, configMaps)
+	e.expect(http.StatusOK, tok, "/api/v1/namespaces/default/pods")
+	e.expect(http.StatusOK, e.token("kube-system:b"), configMaps)
+	w := e.watch(tok, "/api/v1/namespaces/default/pods?watch=1")
+
+	ahead.Store(int64(6 * time.Hour))
+	e.expect(http.StatusOK, tok, configMaps+"/two") // renewed
+	e.cache.prune(e.cache.ctx)
+	if ms, _ := e.store.metas(userA); len(ms) != 4 {
+		t.Fatalf("pruned early: %+v", ms)
+	}
+	ahead.Store(int64(12 * time.Hour))
+	e.cache.prune(e.cache.ctx)
+	var left []string
+	ms, err := e.store.metas(userA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range ms {
+		left = append(left, m.Selector.path())
+	}
+	if want := []string{configMaps + "/two", "/api/v1/namespaces/default/pods"}; !slices.Equal(left, want) {
+		t.Fatalf("left %v, want %v", left, want)
+	}
+	if ms, _ := e.store.metas("system:serviceaccount:kube-system:b"); len(ms) != 0 {
+		t.Fatalf("left of b: %+v", ms)
+	}
+	// A pruned selection fills again.
+	e.watch(tok, configMaps+"?watch=1").next()
+	e.api.put(pod("default", "p", "n", nil))
+	w.next()
+}
+
+func TestTimedOutReadSparesTheNext(t *testing.T) {
+	var blocked atomic.Bool
+	var tries atomic.Int64
+	e := newEnv(t, func(c *Config) {
+		c.UpstreamTimeout = 400 * time.Millisecond
+		next := c.Transport
+		c.Transport = roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+			if blocked.Load() {
+				tries.Add(1)
+				<-r.Context().Done()
+				return nil, r.Context().Err()
+			}
+			return next.RoundTrip(r)
+		})
+	})
+	tok := e.token("kube-system:a")
+	e.api.put(configMap("kube-system", "one", nil))
+	e.expect(http.StatusOK, tok, configMaps)
+	blocked.Store(true)
+	e.expect(http.StatusOK, tok, configMaps)
+	e.expect(http.StatusOK, tok, configMaps)
+	if n := tries.Load(); n != 1 {
+		t.Fatalf("%d tries", n)
+	}
+	blocked.Store(false)
+	lists := e.api.lists(configMaps)
+	time.Sleep(250 * time.Millisecond)
+	e.expect(http.StatusOK, tok, configMaps)
+	if e.api.lists(configMaps) != lists+1 {
+		t.Fatal("not tried again")
+	}
+}
+
+func TestStalledBodyIsOffline(t *testing.T) {
+	var stall atomic.Bool
+	e := newEnv(t, func(c *Config) {
+		c.UpstreamTimeout = 50 * time.Millisecond
+		next := c.Transport
+		c.Transport = roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+			resp, err := next.RoundTrip(r)
+			if err == nil && stall.Load() {
+				resp.Body = &stalledBody{resp.Body, r.Context()}
+			}
+			return resp, err
+		})
+	})
+	tok := e.token("kube-system:a")
+	e.expect(http.StatusOK, tok, configMaps)
+	stall.Store(true)
+	e.expect(http.StatusOK, tok, configMaps)
+}
+
+type stalledBody struct {
+	io.ReadCloser
+	ctx context.Context
+}
+
+func (b *stalledBody) Read([]byte) (int, error) {
+	<-b.ctx.Done()
+	return 0, b.ctx.Err()
+}
+
+func TestWatchOfMostRecentRelists(t *testing.T) {
 	e := newEnv(t)
 	tok := e.token("kube-system:a")
-	path := "/api/v1/namespaces/kube-system/configmaps"
-	for i := range 5 {
-		e.api.put(configMap("kube-system", "lost", map[string]string{"i": strconv.Itoa(i)}))
+	gone := e.api.put(configMap("kube-system", "gone", nil))
+	e.expect(http.StatusOK, tok, configMaps)
+	e.api.remove(gone)
+	e.api.put(configMap("kube-system", "new", nil))
+	w := e.watch(tok, configMaps+"?watch=1&sendInitialEvents=true&resourceVersionMatch=NotOlderThan&allowWatchBookmarks=true")
+	if ev := w.next(); ev.Type != "ADDED" || eventMeta(t, ev).Name != "new" {
+		t.Fatalf("initial: %+v", ev)
 	}
-	w := e.watch(tok, path+"?watch=1")
-	w.next(2 * time.Second)
-	e.waitWatches(1)
+	if ev := w.next(); ev.Type != "BOOKMARK" {
+		t.Fatalf("initial events end: %+v", ev)
+	}
+}
+
+func TestWatchForbiddenListAllowed(t *testing.T) {
+	e := newEnv(t)
+	tok := e.token("kube-system:a")
+	e.api.put(configMap("kube-system", "one", nil))
+	e.api.denyFor(userA, "watch", "/v1/configmaps")
+	e.expect(http.StatusOK, tok, configMaps)
+	w := e.watch(tok, configMaps+"?watch=1&resourceVersion=0")
+	w.next()
+	if ev := w.next(); ev.Type != "ERROR" || !bytes.Contains(ev.Object.Raw, []byte(`"code":403`)) {
+		t.Fatalf("want 403 ERROR, got %s %s", ev.Type, ev.Object.Raw)
+	}
 	e.tun.set(true)
-	e.api.restore(50)
-	e.api.put(configMap("kube-system", "kept", nil))
-	e.tun.set(false)
-	got := map[string]string{}
-	for range 2 {
-		ev := w.next(2 * time.Second)
-		got[eventMeta(t, ev).Name] = ev.Type
+	e.expect(http.StatusOK, tok, configMaps)
+}
+
+func TestBackend401KeepsToken(t *testing.T) {
+	e := newEnv(t, func(c *Config) {
+		next := c.Transport
+		c.Transport = roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+			if strings.HasSuffix(r.URL.Path, "/proxy/") {
+				return &http.Response{StatusCode: http.StatusUnauthorized, Header: http.Header{}, Body: http.NoBody, Request: r}, nil
+			}
+			return next.RoundTrip(r)
+		})
+	})
+	tok := e.token("kube-system:a")
+	e.expect(http.StatusOK, tok, configMaps)
+	e.expect(http.StatusUnauthorized, tok, "/api/v1/namespaces/x/services/y/proxy/")
+	e.tun.set(true)
+	e.expect(http.StatusOK, tok, configMaps)
+}
+
+func TestRefusedClientsLeaveNothing(t *testing.T) {
+	e := newEnv(t)
+	for i := range 5 {
+		tok := jwt(map[string]any{"sub": "system:serviceaccount:x:" + strconv.Itoa(i)})
+		if w := e.watch(tok, configMaps+"?watch=1"); w.resp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("watch: %d", w.resp.StatusCode)
+		}
+		e.expect(http.StatusUnauthorized, tok, configMaps)
 	}
-	if got["lost"] != "DELETED" || got["kept"] != "ADDED" {
-		t.Fatalf("after restore: %v", got)
+	e.api.denyFor(userA, "list", "/v1/configmaps")
+	e.expect(http.StatusForbidden, e.token("kube-system:a"), configMaps)
+	e.cache.mu.Lock()
+	defer e.cache.mu.Unlock()
+	if len(e.cache.sels) != 0 {
+		t.Fatalf("%d selections left", len(e.cache.sels))
+	}
+}
+
+func TestExpiredOpaqueTokenTakesItsData(t *testing.T) {
+	var ahead atomic.Int64
+	e := newEnv(t, func(c *Config) {
+		c.Now = func() time.Time { return time.Now().Add(time.Duration(ahead.Load())) }
+	})
+	tok := jwt(map[string]any{"iss": "oidc", "sub": "joe", "exp": time.Now().Add(time.Hour).Unix()})
+	e.accept(tok, "joe")
+	sa := jwt(map[string]any{"sub": userA, "exp": time.Now().Add(time.Hour).Unix()})
+	e.accept(sa, userA)
+	e.expect(http.StatusOK, tok, configMaps)
+	e.expect(http.StatusOK, sa, configMaps)
+	ahead.Store(int64(2 * time.Hour))
+	e.cache.prune(e.cache.ctx)
+	left, err := e.store.unused(time.Now().Add(100 * time.Hour))
+	if err != nil || len(left) != 1 || left[0].id != userA {
+		t.Fatalf("left %v %+v", err, left)
+	}
+	e.cache.mu.Lock()
+	defer e.cache.mu.Unlock()
+	if len(e.cache.sels) != 1 {
+		t.Fatalf("%d selections in memory", len(e.cache.sels))
 	}
 }

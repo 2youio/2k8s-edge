@@ -13,10 +13,12 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/util/wait"
 )
 
 const userAgent = "2k8s-kube-api"
@@ -54,10 +56,10 @@ type Config struct {
 	// MinBackoff and MaxBackoff bound the upstream watch's retry delay.
 	MinBackoff, MaxBackoff time.Duration
 	// UpstreamTimeout is how long a cacheable request waits for the apiserver's
-	// answer to begin before the cache answers as offline.
+	// answer to begin or go on before the cache answers as offline.
 	UpstreamTimeout time.Duration
-	// GetRetention is how long an object got by name stays stored unrefreshed.
-	GetRetention time.Duration
+	// Retention is how long a get, list or watch nobody repeats stays stored.
+	Retention time.Duration
 	// RetryAfter is the Retry-After of 503 answers.
 	RetryAfter time.Duration
 	Logf       func(format string, args ...any)
@@ -73,8 +75,12 @@ type Cache struct {
 	stop context.CancelFunc
 	wg   sync.WaitGroup
 
+	// slowUntil is until when (Unix ns) reads are answered as offline without
+	// trying, after one timed out. Upstream watches still try.
+	slowUntil atomic.Int64
+
 	mu    sync.Mutex
-	creds map[Identity]*client
+	creds map[Identity][]*client // accepted, last used first
 	sels  map[selKey]*selection
 }
 
@@ -92,7 +98,7 @@ func New(cfg Config) (*Cache, error) {
 	cfg.MinBackoff = cmp.Or(cfg.MinBackoff, 500*time.Millisecond)
 	cfg.MaxBackoff = cmp.Or(cfg.MaxBackoff, 30*time.Second)
 	cfg.UpstreamTimeout = cmp.Or(cfg.UpstreamTimeout, 10*time.Second)
-	cfg.GetRetention = cmp.Or(cfg.GetRetention, 30*24*time.Hour)
+	cfg.Retention = cmp.Or(cfg.Retention, 30*24*time.Hour)
 	cfg.RetryAfter = cmp.Or(cfg.RetryAfter, 5*time.Second)
 	if cfg.Logf == nil {
 		cfg.Logf = log.Printf
@@ -102,25 +108,39 @@ func New(cfg Config) (*Cache, error) {
 	}
 	c := &Cache{
 		cfg:   cfg,
-		creds: map[Identity]*client{}, sels: map[selKey]*selection{},
+		creds: map[Identity][]*client{}, sels: map[selKey]*selection{},
 	}
 	c.ctx, c.stop = context.WithCancel(context.Background())
 	c.proxy = c.newProxy()
-	c.wg.Go(c.pruneLoop)
+	c.wg.Go(func() { wait.UntilWithContext(c.ctx, c.prune, time.Hour) })
 	return c, nil
 }
 
-// pruneLoop drops the gets nobody repeated within GetRetention.
-func (c *Cache) pruneLoop() {
-	for {
-		if err := c.cfg.Store.pruneGets(c.now().Add(-c.cfg.GetRetention)); err != nil {
-			c.cfg.Logf("cache: pruning gets: %v", err)
+// prune drops expired tokens and what nobody asked for within Retention.
+func (c *Cache) prune(context.Context) {
+	now := c.now()
+	gone, err := c.cfg.Store.pruneTokens(now)
+	if err != nil {
+		c.cfg.Logf("cache: pruning tokens: %v", err)
+	}
+	c.pruneCredentials(now, gone)
+	if c.offline() {
+		return // it could not be fetched again
+	}
+	cutoff := now.Add(-c.cfg.Retention)
+	unused, err := c.cfg.Store.unused(cutoff)
+	for _, u := range unused {
+		if u.sel.Get {
+			_, err = c.cfg.Store.dropUnused(string(u.id), u.sel.key(), cutoff)
+		} else if s, serr := c.selection(u.id, u.sel); serr == nil {
+			err = s.dropUnused(cutoff)
 		}
-		select {
-		case <-c.ctx.Done():
-			return
-		case <-time.After(time.Hour):
+		if err != nil {
+			break
 		}
+	}
+	if err != nil {
+		c.cfg.Logf("cache: pruning: %v", err)
 	}
 }
 
@@ -170,8 +190,8 @@ type roundTripperFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripperFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
-// send sends r upstream with cl's own credentials, and records whether the
-// apiserver accepts them.
+// send sends r upstream with cl's own credentials, and records that the
+// apiserver accepts them. A 401 may be of a server it proxies to.
 func (c *Cache) send(cl *client, r *http.Request) (*http.Response, error) {
 	rt := c.cfg.Transport
 	if cl.kubelet() {
@@ -181,14 +201,15 @@ func (c *Cache) send(cl *client, r *http.Request) (*http.Response, error) {
 		r.Header.Set("Authorization", "Bearer "+cl.token)
 	}
 	resp, err := rt.RoundTrip(r)
-	switch {
-	case err != nil:
-	case resp.StatusCode/100 == 2:
-		c.accepted(cl)
-	case resp.StatusCode == http.StatusUnauthorized:
-		c.refused(cl)
+	if err != nil {
+		return nil, err
 	}
-	return resp, err
+	c.slowUntil.Store(0)
+	// The apiserver authenticates before it authorizes or looks anything up.
+	if code := resp.StatusCode; code/100 == 2 || code == http.StatusForbidden || code == http.StatusNotFound {
+		c.accepted(cl)
+	}
+	return resp, nil
 }
 
 // newProxy passes requests through as sent, with the client's own credentials.

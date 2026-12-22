@@ -62,50 +62,105 @@ func (s selector) query() url.Values {
 	return q
 }
 
-// upstream gets sel with cl's credentials. Failing to reach the apiserver
-// within UpstreamTimeout is errOffline, answers other than 200 API errors.
-func (c *Cache) upstream(ctx context.Context, cl *client, sel selector, q url.Values) (*http.Response, error) {
+// upstream gets sel with cl's credentials. Failing to reach the apiserver in
+// time is errOffline, answers other than 200 API errors. In the background,
+// with no client waiting, it is more patient: requests may queue there.
+func (c *Cache) upstream(ctx context.Context, cl *client, sel selector, q url.Values, background bool) (*http.Response, error) {
 	if c.offline() {
 		return nil, errOffline{errors.New("tunnel down")}
 	}
-	ctx, cancel := context.WithCancel(ctx)
+	if !background && time.Now().UnixNano() < c.slowUntil.Load() {
+		return nil, errOffline{errors.New("timed out a moment ago")}
+	}
 	u := c.cfg.Server.JoinPath(sel.path())
 	u.RawQuery = q.Encode()
+	ctx, cancel := context.WithCancel(ctx)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
 		cancel()
 		return nil, err
 	}
-	accept := storageAccept
-	if !scheme.IsVersionRegistered(sel.gvr().GroupVersion()) {
-		accept = mediaJSON // an aggregated API may have a protobuf unknown here
+	req.Header.Set("Accept", mediaJSON)
+	if builtinResources[sel.gvr()] {
+		req.Header.Set("Accept", storageAccept)
 	}
-	req.Header.Set("Accept", accept)
 	req.Header.Set("User-Agent", userAgent)
-	timer := time.AfterFunc(c.cfg.UpstreamTimeout, cancel)
+	patience := c.cfg.UpstreamTimeout
+	if background {
+		patience *= 6
+	}
+	timer := time.AfterFunc(patience, func() {
+		if !background {
+			c.slowUntil.Store(time.Now().Add(c.cfg.UpstreamTimeout / 2).UnixNano())
+		}
+		cancel()
+	})
 	resp, err := c.send(cl, req)
-	timer.Stop()
 	if err != nil {
+		timer.Stop()
 		cancel()
 		return nil, errOffline{err}
 	}
-	resp.Body = cancelBody{resp.Body, cancel}
+	resp.Body = &timedBody{ReadCloser: resp.Body, timer: timer, patience: patience, cancel: cancel}
 	if resp.StatusCode != http.StatusOK {
 		defer resp.Body.Close()
+		if resp.StatusCode == http.StatusUnauthorized {
+			c.refused(cl)
+		}
 		return nil, statusError(resp)
 	}
 	return resp, nil
 }
 
-// cancelBody releases its request's context when closed.
-type cancelBody struct {
+// timedBody cancels its request when a read brings nothing for patience.
+type timedBody struct {
 	io.ReadCloser
-	cancel context.CancelFunc
+	timer    *time.Timer
+	patience time.Duration // 0: no limit
+	cancel   context.CancelFunc
 }
 
-func (b cancelBody) Close() error {
+// unlimit lifts the limit, for a watch: it may have nothing to say for long.
+func (b *timedBody) unlimit() {
+	b.timer.Stop()
+	b.patience = 0
+}
+
+func (b *timedBody) Read(p []byte) (int, error) {
+	if b.patience > 0 {
+		b.timer.Reset(b.patience)
+	}
+	return b.ReadCloser.Read(p)
+}
+
+func (b *timedBody) Close() error {
+	b.timer.Stop()
 	defer b.cancel()
 	return b.ReadCloser.Close()
+}
+
+// refusedRead drops what is stored for sel when the apiserver's err says that
+// id may not read it any more, or that the object is gone.
+func (c *Cache) refusedRead(id Identity, sel selector, err error) {
+	if !apierrors.IsForbidden(err) && !(sel.Get && apierrors.IsNotFound(err)) {
+		return
+	}
+	derr := func() error {
+		if sel.Get {
+			return c.cfg.Store.drop(string(id), sel.key())
+		}
+		if m, _, err := c.state(id, sel); err != nil || !m.stored() {
+			return err
+		}
+		s, serr := c.selection(id, sel)
+		if serr != nil {
+			return serr
+		}
+		return s.forbid(err)
+	}()
+	if derr != nil {
+		c.cfg.Logf("cache: dropping %s of %s: %v", sel.path(), id, derr)
+	}
 }
 
 // statusError turns a non-200 answer into an API error.
@@ -121,9 +176,10 @@ func statusError(resp *http.Response) error {
 }
 
 // fetch gets and decodes an upstream answer.
-func (c *Cache) fetch(ctx context.Context, cl *client, sel selector, q url.Values) (runtime.Object, error) {
-	resp, err := c.upstream(ctx, cl, sel, q)
+func (c *Cache) fetch(ctx context.Context, cl *client, sel selector, q url.Values, background bool) (runtime.Object, error) {
+	resp, err := c.upstream(ctx, cl, sel, q, background)
 	if err != nil {
+		c.refusedRead(cl.id, sel, err)
 		return nil, err
 	}
 	defer resp.Body.Close()
@@ -134,18 +190,26 @@ func (c *Cache) fetch(ctx context.Context, cl *client, sel selector, q url.Value
 	return decode(data)
 }
 
-// relist lists a list selection upstream and replaces its stored set, when
-// forced even by one with an older resourceVersion.
-func (c *Cache) relist(ctx context.Context, cl *client, s *selection, force bool) error {
-	obj, err := c.fetch(ctx, cl, s.sel, s.sel.query())
+// authorize asks the apiserver whether cl may list sel.
+func (c *Cache) authorize(ctx context.Context, cl *client, sel selector, background bool) error {
+	q := sel.query()
+	q.Set("limit", "1")
+	_, err := c.fetch(ctx, cl, sel, q, background)
+	return err
+}
+
+// relist lists a list selection in the background and replaces its stored set.
+func (c *Cache) relist(ctx context.Context, cl *client, s *selection) error {
+	m, _ := s.state()
+	obj, err := c.fetch(ctx, cl, s.sel, s.sel.query(), true)
 	if err != nil {
 		return err
 	}
-	return c.storeList(s, obj, force)
+	return c.storeList(s, obj, m.RV)
 }
 
-// storeList replaces s's set with a list answer.
-func (c *Cache) storeList(s *selection, list runtime.Object, force bool) error {
+// storeList replaces s's set with a list answer (see supersededBy for base).
+func (c *Cache) storeList(s *selection, list runtime.Object, base uint64) error {
 	items, rvs, err := listItems(list)
 	if err != nil {
 		return err
@@ -154,7 +218,7 @@ func (c *Cache) storeList(s *selection, list runtime.Object, force bool) error {
 	if err != nil {
 		return fmt.Errorf("list resourceVersion %q: %w", rvs, err)
 	}
-	return s.replace(list.GetObjectKind().GroupVersionKind(), items, rv, force)
+	return s.replace(list.GetObjectKind().GroupVersionKind(), items, rv, base)
 }
 
 // reflect keeps s current from one upstream watch until ctx ends: it resumes
@@ -169,7 +233,7 @@ func (c *Cache) reflect(ctx context.Context, s *selection) {
 		}
 		if err != nil {
 			c.cfg.Logf("cache: watch %s for %s: %v", s.sel.path(), s.id, err)
-			if apierrors.IsForbidden(err) || apierrors.IsUnauthorized(err) {
+			if apierrors.IsForbidden(err) || (apierrors.IsUnauthorized(err) && c.credential(s.id) == nil) {
 				s.refuse(err)
 				return
 			}
@@ -197,24 +261,29 @@ func (c *Cache) reflectOnce(ctx context.Context, s *selection) error {
 	if apierrors.IsGone(err) || apierrors.IsResourceExpired(err) ||
 		apierrors.HasStatusCause(err, metav1.CauseTypeResourceVersionTooLarge) {
 		c.cfg.Logf("cache: %s for %s: %v; re-listing", s.sel.path(), s.id, err)
-		return c.relist(ctx, cl, s, true)
+		return c.relist(ctx, cl, s)
+	}
+	if apierrors.IsForbidden(err) {
+		// Of the watch only, or of the set too, which then goes.
+		_ = c.authorize(ctx, cl, s.sel, true)
 	}
 	return err
 }
 
 // watchUpstream applies one upstream watch stream to s until it ends.
 func (c *Cache) watchUpstream(ctx context.Context, cl *client, s *selection) error {
-	m, _, _ := s.state()
+	m, _ := s.state()
 	q := s.sel.query()
 	q.Set("watch", "true")
 	q.Set("allowWatchBookmarks", "true")
 	q.Set("resourceVersion", strconv.FormatUint(m.RV, 10))
 	q.Set("timeoutSeconds", strconv.Itoa(300+rand.N(300)))
-	resp, err := c.upstream(ctx, cl, s.sel, q)
+	resp, err := c.upstream(ctx, cl, s.sel, q, true)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
+	resp.Body.(*timedBody).unlimit()
 	mt, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 	if err != nil {
 		return err

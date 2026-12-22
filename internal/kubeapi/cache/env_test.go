@@ -17,7 +17,11 @@ import (
 	"k8s.io/client-go/rest"
 )
 
-const kubeletUser = "system:node:edge-0001"
+const (
+	kubeletUser = "system:node:edge-0001"
+	userA       = "system:serviceaccount:kube-system:a"
+	configMaps  = "/api/v1/namespaces/kube-system/configmaps"
+)
 
 // env is a fake apiserver behind a cuttable tunnel, and a Cache in front of it.
 type env struct {
@@ -89,10 +93,15 @@ func (e *env) restart() {
 func (e *env) token(sa string) string {
 	tok := jwt(map[string]any{"iss": "https://kubernetes.default.svc", "sub": "system:serviceaccount:" + sa,
 		"exp": time.Now().Add(time.Hour).Unix()})
-	e.api.mu.Lock()
-	e.api.users[tok] = "system:serviceaccount:" + sa
-	e.api.mu.Unlock()
+	e.accept(tok, "system:serviceaccount:"+sa)
 	return tok
+}
+
+// accept makes tok a token of user at the fake apiserver, "" to refuse it.
+func (e *env) accept(tok, user string) {
+	e.api.mu.Lock()
+	defer e.api.mu.Unlock()
+	e.api.users[tok] = user
 }
 
 func jwt(claims map[string]any) string {
@@ -195,8 +204,8 @@ func (e *env) watch(token, path string) *localWatch {
 	return w
 }
 
-// next returns the next event, failing after timeout.
-func (w *localWatch) next(timeout time.Duration) metav1.WatchEvent {
+// next returns the next event.
+func (w *localWatch) next() metav1.WatchEvent {
 	w.t.Helper()
 	select {
 	case ev, ok := <-w.events:
@@ -204,7 +213,7 @@ func (w *localWatch) next(timeout time.Duration) metav1.WatchEvent {
 			w.t.Fatal("watch ended")
 		}
 		return ev
-	case <-time.After(timeout):
+	case <-time.After(3 * time.Second):
 		w.t.Fatal("no watch event")
 	}
 	return metav1.WatchEvent{}

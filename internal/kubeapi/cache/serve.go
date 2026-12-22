@@ -2,7 +2,6 @@ package cache
 
 import (
 	"cmp"
-	"errors"
 	"net/http"
 	"slices"
 	"strconv"
@@ -15,6 +14,7 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/apimachinery/pkg/watch"
 )
 
@@ -28,10 +28,19 @@ func (c *Cache) serveRead(w http.ResponseWriter, r *http.Request, cl *client, re
 			q.Set(k, v)
 		}
 	}
-	answer, err := c.fetch(r.Context(), cl, sel, q)
+	var base uint64
+	if q.Get("resourceVersion") == "" {
+		m, _, err := c.cfg.Store.meta(string(cl.id), sel.key())
+		if err != nil {
+			writeStatus(w, r, err)
+			return
+		}
+		base = m.RV
+	}
+	answer, err := c.fetch(r.Context(), cl, sel, q, false)
 	switch {
 	case err == nil:
-		if serr := c.storeRead(cl.id, sel, answer); serr != nil {
+		if serr := c.storeRead(cl.id, sel, answer, base); serr != nil {
 			c.cfg.Logf("cache: storing %s for %s: %v", sel.path(), cl.id, serr)
 		}
 		if req.verb == verbList {
@@ -44,11 +53,6 @@ func (c *Cache) serveRead(w http.ResponseWriter, r *http.Request, cl *client, re
 			answer, err = c.objectAnswer(cl, req, answer)
 		}
 	case !isOffline(err):
-		if cl.known && (apierrors.IsForbidden(err) || (sel.Get && apierrors.IsNotFound(err))) {
-			if derr := c.dropRead(cl.id, sel, err); derr != nil {
-				c.cfg.Logf("cache: dropping %s: %v", sel.path(), derr)
-			}
-		}
 	case !cl.known:
 		err = c.unavailable()
 	case sel.Get:
@@ -57,6 +61,7 @@ func (c *Cache) serveRead(w http.ResponseWriter, r *http.Request, cl *client, re
 		answer, err = c.storedList(cl, req)
 	}
 	if err == nil {
+		c.touch(cl.id, sel)
 		err = writeEncoded(w, req.target, req.verb, http.StatusOK, answer)
 	}
 	if err != nil {
@@ -64,37 +69,33 @@ func (c *Cache) serveRead(w http.ResponseWriter, r *http.Request, cl *client, re
 	}
 }
 
-// dropRead removes what is stored for sel after the apiserver's refusal err.
-func (c *Cache) dropRead(id Identity, sel selector, err error) error {
-	if sel.Get {
-		return c.cfg.Store.drop(string(id), sel.key())
+// touch keeps sel from being pruned.
+func (c *Cache) touch(id Identity, sel selector) {
+	if err := c.cfg.Store.touch(string(id), sel.key(), c.now(), c.cfg.Retention/10); err != nil {
+		c.cfg.Logf("cache: %s of %s: %v", sel.path(), id, err)
 	}
-	s, serr := c.selection(id, sel)
-	if serr == nil {
-		s.refuse(err)
-	}
-	return serr
 }
 
-// storeRead stores an online answer under the client's identity.
-func (c *Cache) storeRead(id Identity, sel selector, obj runtime.Object) error {
+// storeRead stores an online answer under the client's identity (see
+// supersededBy for base).
+func (c *Cache) storeRead(id Identity, sel selector, obj runtime.Object, base uint64) error {
 	if !sel.Get {
 		s, err := c.selection(id, sel)
 		if err != nil {
 			return err
 		}
-		return c.storeList(s, obj, false)
+		return c.storeList(s, obj, base)
 	}
 	rv, err := objectRV(obj)
-	if err != nil {
+	if err != nil || rv == base {
 		return err
 	}
 	o, err := toStored(obj)
 	if err != nil {
 		return err
 	}
-	m := newMeta(sel, obj.GetObjectKind().GroupVersionKind(), rv, c.now())
-	_, _, err = c.cfg.Store.replace(string(id), sel.key(), m, []storedObject{o}, false)
+	m := newMeta(sel, obj.GetObjectKind().GroupVersionKind(), rv)
+	_, _, err = c.cfg.Store.replace(string(id), sel.key(), m, []storedObject{o}, base, c.now())
 	return err
 }
 
@@ -268,8 +269,7 @@ func (c *Cache) serveWatch(w http.ResponseWriter, r *http.Request, cl *client, r
 		return
 	}
 	defer s.unsubscribe(wch)
-	m, _, _ := s.state()
-	itemKind := itemGVK(m.gvk())
+	c.touch(cl.id, s.sel)
 	info, _ := serializerFor(req.target.mediaType)
 	fw := info.StreamSerializer.Framer.NewFrameWriter(w)
 	rc := http.NewResponseController(w)
@@ -277,7 +277,7 @@ func (c *Cache) serveWatch(w http.ResponseWriter, r *http.Request, cl *client, r
 	w.WriteHeader(http.StatusOK)
 	_ = rc.Flush()
 	send := func(ev event) error {
-		obj, err := c.watchObject(cl, req, itemKind, ev)
+		obj, err := c.watchObject(cl, req, wch.kind, ev)
 		if err != nil {
 			return err
 		}
@@ -296,10 +296,7 @@ func (c *Cache) serveWatch(w http.ResponseWriter, r *http.Request, cl *client, r
 			return
 		}
 	}
-	var timeout <-chan time.Time
-	if req.timeout > 0 {
-		timeout = time.After(req.timeout)
-	}
+	timeout := time.After(watchTimeout(req))
 	for {
 		select {
 		case <-r.Context().Done():
@@ -322,46 +319,46 @@ func (c *Cache) serveWatch(w http.ResponseWriter, r *http.Request, cl *client, r
 	}
 }
 
-// openWatch authorizes req, fills its selection and subscribes to it.
-func (c *Cache) openWatch(r *http.Request, cl *client, req *request) (*selection, *watcher, []event, error) {
-	s, err := c.selection(cl.id, req.selector())
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	if _, stored, live := s.state(); !stored {
-		err = c.relist(r.Context(), cl, s, false)
-	} else if !cl.known || !live {
-		// The set is there; the apiserver only has to authorize the client.
-		q := s.sel.query()
-		q.Set("limit", "1")
-		_, err = c.fetch(r.Context(), cl, s.sel, q)
-		if cl.known && isOffline(err) {
-			err = nil
-		}
-	}
-	if err != nil {
-		if apierrors.IsForbidden(err) {
-			s.refuse(err)
-		}
-		return nil, nil, nil, err
-	}
-	c.remember(cl)
-	wch, first, err := s.subscribe(req.rv, req.bookmarks, req.initial)
-	var tooNew errTooNew
-	if errors.As(err, &tooNew) {
-		// The client saw a newer resourceVersion elsewhere: catch up by a list.
-		if c.relist(r.Context(), cl, s, false) == nil {
-			wch, first, err = s.subscribe(req.rv, req.bookmarks, req.initial)
-		}
-		if errors.As(err, &tooNew) {
-			err = apierrors.NewResourceExpired(err.Error())
-		}
-	}
-	return s, wch, first, err
+// watchTimeout is the client's limit, else the apiserver's own default: the
+// client is authorized again when it comes back.
+func watchTimeout(req *request) time.Duration {
+	return cmp.Or(req.timeout, wait.Jitter(30*time.Minute, 1))
 }
 
-// initialEventsAnnotation marks the bookmark that ends sendInitialEvents.
-const initialEventsAnnotation = metav1.InitialEventsAnnotationKey
+// openWatch authorizes req, fills its selection and subscribes to it.
+func (c *Cache) openWatch(r *http.Request, cl *client, req *request) (*selection, *watcher, []event, error) {
+	var from uint64
+	if req.rv != "" {
+		var err error
+		if from, err = parseRV(req.rv); err != nil {
+			return nil, nil, nil, apierrors.NewBadRequest("invalid resourceVersion: " + err.Error())
+		}
+	}
+	sel := req.selector()
+	m, live, err := c.state(cl.id, sel)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	// The client is authorized by the answer it needs, before anything is kept
+	// for it. Without a resourceVersion it wants the most recent set.
+	if !m.stored() || from > m.RV || (!live && req.rv == "") {
+		var list runtime.Object
+		if list, err = c.fetch(r.Context(), cl, sel, sel.query(), false); err == nil {
+			err = c.storeRead(cl.id, sel, list, m.RV)
+		}
+	} else if !cl.known || !live {
+		err = c.authorize(r.Context(), cl, sel, false)
+	}
+	if err != nil && !(isOffline(err) && cl.known && m.stored()) {
+		return nil, nil, nil, err
+	}
+	s, err := c.selection(cl.id, sel)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	wch, first, err := s.subscribe(from, req.bookmarks, req.initial)
+	return s, wch, first, err
+}
 
 // watchObject is the object of a local watch event in the client's form.
 func (c *Cache) watchObject(cl *client, req *request, itemKind schema.GroupVersionKind, ev event) (runtime.Object, error) {
@@ -376,7 +373,7 @@ func (c *Cache) watchObject(cl *client, req *request, itemKind schema.GroupVersi
 		}
 		acc.SetResourceVersion(strconv.FormatUint(ev.rv, 10))
 		if ev.initialEnd {
-			acc.SetAnnotations(map[string]string{initialEventsAnnotation: "true"})
+			acc.SetAnnotations(map[string]string{metav1.InitialEventsAnnotationKey: "true"})
 		}
 		if gv := req.target.metaGV; gv != nil {
 			return partial(obj, *gv)
