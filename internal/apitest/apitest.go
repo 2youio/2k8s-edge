@@ -485,6 +485,11 @@ func patched(old *unstructured.Unstructured, typ types.PatchType, patch []byte) 
 	switch typ {
 	case types.MergePatchType:
 		doc, err = jsonpatch.MergePatch(doc, patch)
+	case types.JSONPatchType:
+		var p jsonpatch.Patch
+		if p, err = jsonpatch.DecodePatch(patch); err == nil {
+			doc, err = p.Apply(doc)
+		}
 	case types.StrategicMergePatchType:
 		var typed runtime.Object
 		if typed, err = scheme.New(old.GroupVersionKind()); err == nil {

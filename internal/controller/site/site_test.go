@@ -15,6 +15,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 
 	edgev1 "github.com/2youio/2k8s-edge/api/edge/v1alpha1"
@@ -86,6 +87,22 @@ func TestSiteStatus(t *testing.T) {
 	reconcileStatus(t, r, "berlin")
 	if got := getSite(t, c, "berlin").Status.ConnectedTunnels; got != 2 {
 		t.Fatalf("tunnels %d", got)
+	}
+}
+
+// The CRD requires the counts, which a merge patch of a new status leaves out when they are 0.
+func TestSiteStatusHasItsZeros(t *testing.T) {
+	var sent []byte
+	c := interceptor.NewClient(newClient(siteObj("new", edgev1.SiteSpec{}), node("a", "new", false)).(client.WithWatch), interceptor.Funcs{
+		SubResourcePatch: func(ctx context.Context, c client.Client, sub string, o client.Object, p client.Patch, opts ...client.SubResourcePatchOption) error {
+			sent, _ = p.Data(o)
+			return c.SubResource(sub).Patch(ctx, o, p, opts...)
+		}})
+	reconcileStatus(t, &StatusReconciler{Client: c, Tunnels: controllertest.Down{"a": true}, Reserved: noneReserved}, "new")
+	for _, field := range []string{"readyNodes", "connectedTunnels"} {
+		if !strings.Contains(string(sent), `"`+field+`":0`) {
+			t.Errorf("no %s in %s", field, sent)
+		}
 	}
 }
 

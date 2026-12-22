@@ -4,6 +4,7 @@ package site
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"strings"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
@@ -76,9 +78,12 @@ func (r *StatusReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		return ctrl.Result{}, err
 	}
 	if !equality.Semantic.DeepEqual(s.Status, st) {
-		orig := s.DeepCopy()
-		s.Status = st
-		if err := r.Client.Status().Patch(ctx, &s, client.MergeFrom(orig)); err != nil {
+		// Whole: a merge patch leaves out counts that are 0, and the CRD requires them.
+		patch, err := json.Marshal([]any{map[string]any{"op": "add", "path": "/status", "value": st}})
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if err := r.Client.Status().Patch(ctx, &s, client.RawPatch(types.JSONPatchType, patch)); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
