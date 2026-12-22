@@ -1,5 +1,6 @@
 # shellcheck shell=sh disable=SC2154 # the variables are run.sh's
-# Read by run.sh --with upgrade: gives edge-1 a new 2k8s-kube-api, and then one that does not start.
+# Read by run.sh --with upgrade: gives edge-1 a new 2k8s-kube-api, then one that does not start, and
+# then host steps.
 
 # shellcheck source=/dev/null
 . "$here/releases.sh"
@@ -63,5 +64,88 @@ upgrade broken "$broken"
 completes broken NodesFailed
 echo "it failed: $(failure_of broken)"
 case $(failure_of broken) in *RolledBack*) ;; *) fail "broken failed for another reason" ;; esac
+same_containers
+
+kubectl apply -f dist/2k8s-edge-host-step.yaml
+# host_step <revision> <script> makes the PodTemplate.
+host_step() {
+    kubectl apply -f - <<END
+apiVersion: v1
+kind: PodTemplate
+metadata: {name: host-step, namespace: 2k8s-edge-host, labels: {edge.2you.io/host-step: "$1"}}
+template:
+  spec:
+    restartPolicy: Never
+    automountServiceAccountToken: false
+    nodeSelector: {capability.2you.io/edge-agent: 2k8s-edge}
+    containers:
+      - name: step
+        image: docker.io/curlimages/curl:8.24.0 # it is there already
+        command: [sh, -c, "$2"]
+        terminationMessagePolicy: FallbackToLogsOnError
+        securityContext: {privileged: true, runAsUser: 0}
+        env:
+          - {name: REVISION, valueFrom: {fieldRef: {fieldPath: "metadata.annotations['edge.2you.io/host-step']"}}}
+          - {name: DEADLINE, valueFrom: {fieldRef: {fieldPath: "metadata.annotations['edge.2you.io/deadline']"}}}
+        volumeMounts: [{name: run, mountPath: /host}]
+    volumes: [{name: run, hostPath: {path: /run}}]
+END
+}
+# step_upgrade <name> <build> <2k8s-kube-api version> <revision> <without a drain: true|false>
+step_upgrade() {
+    kubectl apply -f - <<END
+apiVersion: edge.2you.io/v1alpha1
+kind: EdgeNodeUpgrade
+metadata: {name: $1}
+spec:
+  build: $2
+  versions: {kubelet: $kubelet_version, kubeApi: $3}
+  nodes: [edge-1]
+  drainTimeout: 3m
+  nodeTimeout: 5m
+  hostStep: {revision: "$4", withoutDrain: $5}
+END
+}
+had_step() { [ "$(node '.metadata.labels.edge\.2you\.io\.node-restriction\.kubernetes\.io/host-step')" = "$1" ]; }
+step_runs() { on_edge cat /run/host-step-test; }
+
+step "a host step alone"
+# shellcheck disable=SC2016 # for the shell of the step
+host_step r1 'echo "$REVISION" >>/host/host-step-test && [ "$DEADLINE" -gt "$(date +%s)" ]'
+containers >"$work/before"
+step_upgrade step-1 good "$good" r1 true
+completes step-1 Succeeded
+had_step r1 || fail "edge-1 has no label of the step"
+[ "$(step_runs)" = r1 ] || fail "the step has run otherwise: $(step_runs)"
+same_containers
+
+step "what 2k8s-hub may run as a host step"
+as_hub=--as=system:serviceaccount:2k8s-edge:2k8s-hub
+job=$(kubectl -n 2k8s-edge-host get jobs -o 'jsonpath={.items[0].metadata.name}')
+# changed <jq program> has the apiserver judge the hub's Job with a change, as if the hub made it.
+changed() {
+    kubectl -n 2k8s-edge-host get job "$job" -o json | jq "{apiVersion, kind, metadata: {name: \"x\", namespace: .metadata.namespace}, spec} |
+        del(.spec.selector, .spec.template.metadata.labels[\"controller-uid\", \"job-name\", \"batch.kubernetes.io/controller-uid\", \"batch.kubernetes.io/job-name\"]) | $1" |
+        kubectl create --dry-run=server "$as_hub" -f - 2>&1
+}
+changed . || fail "the hub's own Job is refused"
+for change in '.spec.template.spec.containers[0].image = "x"' '.spec.template.spec.hostPID = true' '.spec.completionMode = "Indexed"'; do
+    if refused=$(changed "$change"); then fail "2k8s-hub may have $change"; fi
+    case $refused in *2k8s-hub-host-steps*) ;; *) fail "$change is refused for another reason: $refused" ;; esac
+done
+if kubectl -n 2k8s-edge-host create configmap x --dry-run=server "$as_hub"; then fail "2k8s-hub may create ConfigMaps for the host step"; fi
+
+step "the same step again"
+step_upgrade step-2 good "$good" r1 true
+completes step-2 Succeeded
+[ "$(step_runs)" = r1 ] || fail "the step has run again: $(step_runs)"
+
+step "a host step that fails"
+host_step r2 'echo "no such table" && exit 3'
+step_upgrade step-3 broken "$broken" r2 false
+completes step-3 NodesFailed
+echo "it failed: $(failure_of step-3)"
+case $(failure_of step-3) in "host step: no such table") ;; *) fail "step-3 failed for another reason" ;; esac
+had_step r1 || fail "edge-1 has the label of a step that has failed"
 same_containers
 echo "=== passed: upgrades of a node"

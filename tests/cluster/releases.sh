@@ -68,6 +68,7 @@ failure_of() { kubectl get edgenodeupgrade "$1" -o 'jsonpath={.status.failed[0].
 
 collect_more() {
     save upgrades kubectl get edgenodeupgrades,jobs,nodes,configmaps -n 2k8s-edge -o yaml
+    save host-steps kubectl get podtemplates,jobs,pods -n 2k8s-edge-host -o yaml
     save releases docker logs "$releases"
     save "$edge-convert" on_edge sh -c 'cd /var/lib/2k8s-edge-convert && ls -lR . && tail -n +1 log result'
     save "$edge-containerd" on_edge containerd config dump

@@ -31,8 +31,8 @@ paused, so packets vanish as on a broken link.
 
 | | |
 |---|---|
-| `upgrade` | an `EdgeNodeUpgrade` to a new `2k8s-kube-api`, and one to a version that does not start, which must roll back; no container may change |
-| `kubeedge` | the edge node joins KubeEdge with `keadm`, with the cgroup driver `cgroupfs` and a podCIDR of kube-controller-manager's, which its site's range does not have; one conversion fails on a wrong checksum, one succeeds, then a revert and another conversion |
+| `upgrade` | an `EdgeNodeUpgrade` to a new `2k8s-kube-api`, and one to a version that does not start, which must roll back; no container may change. Then host steps: one alone, the same again, one that fails, and Jobs that `2k8s-hub` may not make |
+| `kubeedge` | the edge node joins KubeEdge with `keadm`, with the cgroup driver `cgroupfs` and a podCIDR of kube-controller-manager's, which its site's range does not have; one conversion fails on a wrong checksum, one succeeds, then a revert and another conversion. No pod may stay `Terminating`, and the policies for the hub's Jobs may not refuse those of others |
 
 Both get their binaries from a container that serves them as a release would, and need `openssl`; `kubeedge` also
 needs `curl`, and runs `keadm` on this host too.
@@ -40,4 +40,4 @@ needs `curl`, and runs `keadm` on this host too.
 When something fails, the logs of the hub, the control plane and the edge's host are in
 `dist/cluster-logs` or `$LOGS`. In CI (`.github/workflows/cluster.yaml`) they are an artifact of the run.
 One more job there runs the profile `quick` of [the conformance tests](../conformance/README.md) on the
-edge node. The job of `--with kubeedge` may fail without failing the run.
+edge node.

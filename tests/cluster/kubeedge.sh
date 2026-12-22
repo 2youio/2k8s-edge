@@ -98,8 +98,26 @@ kubectl patch site site-1 --type=merge -p '{"spec": {"podCIDR": "10.201.0.0/24"}
 count() { [ "$(kubectl -n 2k8s-edge get configmap kubeedge-nodes -o 'jsonpath={.data.count}')" = "$1" ]; }
 wait_for 60 count 1
 
+step "the policies for the hub's Jobs"
+as_hub=--as=system:serviceaccount:2k8s-edge:2k8s-hub
+# only_there <namespace>: without its parameter a policy refuses the hub's Jobs there, and nobody's elsewhere.
+only_there() {
+    no_parameter() { kubectl -n "$1" create job x --image=x --dry-run=server "$as_hub" 2>&1 | grep -q 'no params found'; }
+    wait_for 60 no_parameter "$1" # until then the policy is not in force
+    kubectl -n default create job x --image=x --dry-run=server || fail "without its parameter, the policy of $1 refuses the Jobs of others"
+}
+only_there 2k8s-edge # there is no convert-settings yet
+kubectl apply -f dist/2k8s-edge-host-step.yaml
+only_there 2k8s-edge-host # nor a PodTemplate
+
 step "applications on KubeEdge"
 kubectl apply -f "$here/kubeedge-workload.yaml"
+none_terminating() {
+    ending=$(kubectl get pods -A --field-selector spec.nodeName=edge-1 -o json |
+        jq -r '.items[] | select(.metadata.deletionTimestamp) | "\(.metadata.namespace)/\(.metadata.name)"') || return 1
+    echo "$ending"
+    [ -z "$ending" ]
+}
 # is_node <kubelet version, a pattern> <what runs> <what does not>
 is_node() {
     is_well
@@ -112,6 +130,7 @@ is_node() {
     in_site || fail "edge-1 has left its site"
     kubectl rollout status daemonset/agent --timeout=300s
     kubectl rollout status deployment/web --timeout=300s
+    wait_for 120 none_terminating # those of the other kubelet too
 }
 is_kubeedge() {
     is_node '*-kubeedge-*' edgecore kubelet
