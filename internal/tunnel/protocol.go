@@ -19,6 +19,7 @@ import (
 const (
 	TargetAPIServer = "apiserver" // edge→core: the kube-apiserver
 	TargetKubelet   = "kubelet"   // core→edge: the node's kubelet
+	TargetPod       = "pod"       // core→edge: a pod of the node, at Header.Addr
 	TargetControl   = "control"   // hub→hub: registry messages
 )
 
@@ -37,6 +38,8 @@ type Header struct {
 	Target string `json:"target"`
 	// Node names the edge a hub→hub stream is forwarded to.
 	Node string `json:"node,omitempty"`
+	// Addr is the address and port of a pod.
+	Addr string `json:"addr,omitempty"`
 	// Expendable streams, such as metrics scrapes, are not waited for by a hub that stops.
 	Expendable bool `json:"expendable,omitempty"`
 }

@@ -30,7 +30,7 @@ type copyBuffer [8 << 10]byte
 func Splice(a, b net.Conn, ab, ba Counter) {
 	cp := func(dst, src net.Conn, c Counter) {
 		wait := waiter(src)
-		for wait() == nil && copyOnce(dst, src, c) {
+		for wait() == nil && copyOnce(dst, src, c) == nil {
 		}
 		abort(a)
 		abort(b)
@@ -39,6 +39,64 @@ func Splice(a, b net.Conn, ab, ba Counter) {
 	go func() { cp(b, a, ab); close(done) }()
 	cp(a, b, ba)
 	<-done
+}
+
+// Splicer is Splice or SpliceHalves.
+type Splicer func(a, b net.Conn, ab, ba Counter)
+
+// Splice returns how the streams of a target are copied. A kubelet's are over when either side ends;
+// a pod may speak any protocol.
+func (h Header) Splice() Splicer {
+	if h.Target == TargetPod {
+		return SpliceHalves
+	}
+	return Splice
+}
+
+// SpliceHalves is Splice, but the end of one side is only passed on, and the other direction goes on.
+// If a connection breaks, both end with an error; but a stream has no error, only an end, so that
+// one which breaks beyond the tunnel, or minutes after its own end, looks like an end.
+func SpliceHalves(a, b net.Conn, ab, ba Counter) {
+	cp := func(dst, src net.Conn, c Counter) {
+		wait, err := waiter(src), error(nil)
+		for err == nil {
+			_ = wait() // the read has its error
+			err = copyOnce(dst, src, c)
+		}
+		if err == io.EOF && !cut(src) && closeWrite(dst) == nil {
+			return
+		}
+		Reset(a)
+		Reset(b)
+	}
+	done := make(chan struct{})
+	go func() { cp(b, a, ab); close(done) }()
+	cp(a, b, ba)
+	<-done
+	abort(a)
+	abort(b)
+}
+
+// Reset closes c and ends its pending I/O. Its client sees an error, if c is one of TCP.
+func Reset(c net.Conn) {
+	if t, ok := c.(interface{ SetLinger(int) error }); ok {
+		_ = t.SetLinger(0)
+	}
+	abort(c)
+}
+
+// cut reports whether the end of a stream is that of its tunnel.
+func cut(src net.Conn) bool {
+	st, ok := src.(*yamux.Stream)
+	return ok && st.Session().IsClosed()
+}
+
+// closeWrite tells the other side of c that nothing more comes; reading goes on.
+func closeWrite(c net.Conn) error {
+	if t, ok := c.(interface{ CloseWrite() error }); ok {
+		return t.CloseWrite()
+	}
+	return c.Close() // a yamux stream can still be read for minutes
 }
 
 // abort closes c and ends its pending I/O, which a yamux stream's Close does not.
@@ -72,7 +130,7 @@ func waiter(src net.Conn) func() error {
 	return func() error { return nil }
 }
 
-func copyOnce(dst io.Writer, src io.Reader, c Counter) bool {
+func copyOnce(dst io.Writer, src io.Reader, c Counter) error {
 	buf := copyBuffers.Get().(*copyBuffer)
 	defer copyBuffers.Put(buf)
 	n, rerr := src.Read(buf[:])
@@ -80,8 +138,8 @@ func copyOnce(dst io.Writer, src io.Reader, c Counter) bool {
 		w, err := dst.Write(buf[:n])
 		c.Add(float64(w))
 		if err != nil {
-			return false
+			return err
 		}
 	}
-	return rerr == nil
+	return rerr
 }
