@@ -164,7 +164,7 @@ func serve(ctx context.Context, args []string) error {
 	wg.Go(func() { watchSite(agentCtx, c, ln.Addr().String(), kubelet, restored) })
 	defer wg.Wait()
 	defer stopAgent()
-	srv := &http.Server{Handler: withHealth(c, store, tun), TLSConfig: servingTLS, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
+	srv := &http.Server{Handler: withHealth(c, store, tun, kubelet), TLSConfig: servingTLS, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
 	srv.RegisterOnShutdown(c.EndWatches)
 	return serveHTTP(ctx, ln, srv)
 }
