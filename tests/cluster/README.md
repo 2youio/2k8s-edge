@@ -7,7 +7,7 @@ Service must work, also after the end of a container, a restart of the node's se
 
 ```sh
 tests/cluster/run.sh kind 1.37
-tests/cluster/run.sh --sites kind 1.37 # and two more edge nodes, one in another site, one in none; two then have the same address
+tests/cluster/run.sh --sites kind 1.37 # and two more edge nodes, see below
 tests/cluster/run.sh k3s 1.34
 tests/cluster/run.sh --with upgrade kind 1.37
 tests/cluster/run.sh --with kubeedge kind 1.32
@@ -26,6 +26,10 @@ the test of the removal, and its kubeconfig in `dist/kubeconfig`; `run.sh clean`
 The edge's host is a container of kind's node image, without kubeadm, in a Docker network of its own.
 A proxy in both networks is the only way between it and the core. During the outage that proxy is
 paused, so packets vanish as on a broken link.
+
+`--sites` adds one edge node in another site and one in none, and looks at the endpoints that each shows. The one in
+none then moves to the first node's site: both show the endpoints of both, but the pods of one reach the other's only once the hosts
+have routes, which here stand for a CNI that connects them. At last two nodes have the same address.
 
 `--with` runs another test in place of the outage and what follows it, and not with `--sites`:
 

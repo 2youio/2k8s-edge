@@ -75,6 +75,11 @@ case $2 in
 esac
 [ "$with" != kubeedge ] || [ "$2" = 1.32 ] || usage
 [ -z "$with" ] || [ -z "$sites" ] || usage
+# site_status <site> <number>: it has so many nodes, all with a tunnel.
+site_status() { [ "$(kubectl get site "$1" -o 'jsonpath={.status.nodes} {.status.connectedTunnels}')" = "$2 $2" ]; }
+# address <node> is its InternalIP.
+address() { kubectl get node "$1" -o 'jsonpath={.status.addresses[?(@.type=="InternalIP")].address}'; }
+pod_range() { kubectl get node "$1" -o 'jsonpath={.spec.podCIDR}'; }
 site_labels() { echo "topology.2you.io/site=$1,topology.kubernetes.io/zone=$1"; }
 case $distribution in
 kind)
@@ -417,7 +422,7 @@ fi
 if on_edge curl -sk -m 5 -o /dev/null "https://$core_api/"; then
     fail "the edge reaches the apiserver at $core_api"
 fi
-internal_ip=$(kubectl get node edge-1 -o 'jsonpath={.status.addresses[?(@.type=="InternalIP")].address}')
+internal_ip=$(address edge-1)
 [ "$internal_ip" = "$edge_ip" ] || fail "edge-1 has the InternalIP $internal_ip, not its own $edge_ip"
 
 step "pods, a Service, exec"
@@ -641,9 +646,8 @@ if [ -n "$sites" ]; then
     start_host "$edge-3" edge-3
     join_node "$edge-2" edge-2 "$(site_labels site-2)"
     join_node "$edge-3" edge-3 ''
-    site_status() { [ "$(kubectl get site "$1" -o 'jsonpath={.status.nodes} {.status.connectedTunnels}')" = "1 1" ]; }
-    wait_for 90 site_status site-1
-    wait_for 90 site_status site-2 # made by the hub
+    wait_for 90 site_status site-1 1
+    wait_for 90 site_status site-2 1 # made by the hub
     kubectl apply -f $here/sites.yaml
     kubectl rollout status daemonset/everywhere --timeout=180s
     # shows <container> <nodes>: these have the endpoints that the node's API shows.
@@ -659,11 +663,39 @@ if [ -n "$sites" ]; then
     wait_for 90 shows "$edge-2" "edge-2"
     wait_for 90 shows "$edge-3" "edge-1 edge-2 edge-3"
     # Pods of other nodes cannot be reached, so one endpoint too many would show here.
-    only_own() {
+    ten_requests() {
         kubectl exec client -- sh -c 'for i in 1 2 3 4 5 6 7 8 9 10; do
             curl -fsS -m 5 -o /dev/null http://everywhere.default.svc.cluster.local/ || exit 1; done'
     }
-    wait_for 90 only_own
+    wait_for 90 ten_requests
+
+    step "two nodes in one site"
+    kubectl label node edge-3 "topology.2you.io/site=site-1" "topology.kubernetes.io/zone=site-1"
+    # Endpoints get the new zone only with the next change of the Service, such as new pods.
+    kubectl rollout restart daemonset/everywhere
+    kubectl rollout status daemonset/everywhere --timeout=180s
+    wait_for 90 shows "$edge" "edge-1 edge-3"
+    wait_for 90 shows "$edge-3" "edge-1 edge-3"
+    wait_for 90 shows "$edge-2" "edge-2"
+    wait_for 90 site_status site-1 2
+    # other <jsonpath> is of the pod on edge-3.
+    other() { kubectl get pods -l app=everywhere --field-selector spec.nodeName=edge-3 -o "jsonpath={.items[0]$1}"; }
+    other_ip=$(other .status.podIP)
+    [ -n "$other_ip" ] || fail "the pod on edge-3 has no address"
+    on_other() { kubectl exec client -- curl -fsS -m 5 -o /dev/null "http://$other_ip/"; }
+    requests() { kubectl logs "$(other .metadata.name)" | grep -c 'GET /' || :; }
+    both_answer() {
+        before=$(requests)
+        ten_requests && [ "$(requests)" -gt "$before" ]
+    }
+    if on_other; then
+        fail "a pod on edge-1 reaches one on edge-3, which this CNI does not connect"
+    fi
+    # What a CNI that connects them does.
+    docker exec "$edge" ip route add "$(pod_range edge-3)" via "$(address edge-3)"
+    docker exec "$edge-3" ip route add "$(pod_range edge-1)" via "$(address edge-1)"
+    wait_for 30 on_other
+    wait_for 60 both_answer
 
     step "two nodes with one address"
     # reaches <node>: the apiserver reaches the node's kubelet.
