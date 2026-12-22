@@ -164,6 +164,9 @@ func (c *Cache) noteAudiences(audiences []string) {
 	k.audiences = audiences
 }
 
+// node is the name of the node whose kubelet id is, if it is one's.
+func (id Identity) node() (name string, ok bool) { return strings.CutPrefix(string(id), nodePrefix) }
+
 func (id Identity) serviceAccount() bool {
 	return strings.HasPrefix(string(id), serviceAccountPrefix)
 }

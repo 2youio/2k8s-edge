@@ -29,7 +29,7 @@ func (c *Cache) serveRead(w http.ResponseWriter, r *http.Request, cl *client, re
 		}
 	}
 	present := c.viewed.Load()
-	covered := !sel.Get && c.view(req.gvr) != nil
+	covered := !sel.Get && c.view(cl.id, req.gvr) != nil
 	if covered && present.rv.Load() == 0 {
 		present.consistent(q)
 	}
@@ -51,7 +51,7 @@ func (c *Cache) serveRead(w http.ResponseWriter, r *http.Request, cl *client, re
 		answer, err = c.answer(req, answer)
 	case isOffline(err):
 		if err = c.vouch(cl); err == nil {
-			answer, err = c.storedAnswer(cl, req)
+			answer, err = c.storedAnswer(req)
 		}
 	}
 	if err == nil {
@@ -64,11 +64,11 @@ func (c *Cache) serveRead(w http.ResponseWriter, r *http.Request, cl *client, re
 }
 
 // storedAnswer answers a read from the store.
-func (c *Cache) storedAnswer(cl *client, req *request) (runtime.Object, error) {
+func (c *Cache) storedAnswer(req *request) (runtime.Object, error) {
 	if req.verb == verbGet {
-		return c.storedGet(cl.id, req)
+		return c.storedGet(req)
 	}
-	return c.storedList(cl, req)
+	return c.storedList(req)
 }
 
 // touch keeps sel from being pruned.
@@ -148,8 +148,8 @@ func (c *Cache) candidates(id Identity, keep func(selMeta) bool) ([]selMeta, err
 }
 
 // storedList answers a list from the newest stored selection that covers it.
-func (c *Cache) storedList(cl *client, req *request) (runtime.Object, error) {
-	cands, err := c.candidates(cl.id, func(m selMeta) bool { return covers(m, req) })
+func (c *Cache) storedList(req *request) (runtime.Object, error) {
+	cands, err := c.candidates(req.id, func(m selMeta) bool { return covers(m, req) })
 	if err != nil {
 		return nil, err
 	}
@@ -157,16 +157,12 @@ func (c *Cache) storedList(cl *client, req *request) (runtime.Object, error) {
 		return nil, c.unavailable()
 	}
 	m := cands[0]
-	objs, err := c.cfg.Store.objects(string(cl.id), m.Selector.key())
+	objs, err := c.cfg.Store.decoded(string(req.id), m.Selector.key())
 	if err != nil {
 		return nil, err
 	}
 	items := make([]runtime.Object, 0, len(objs))
-	for _, o := range objs {
-		obj, err := decode(o.Data)
-		if err != nil {
-			return nil, err
-		}
+	for _, obj := range objs {
 		if matches(obj, req) {
 			items = append(items, obj)
 		}
@@ -174,7 +170,7 @@ func (c *Cache) storedList(cl *client, req *request) (runtime.Object, error) {
 	if sel := req.selector(); sel.key() != m.Selector.key() {
 		// The client's watch goes on from here: without a set as new it would get 410 and list again.
 		if list, err := newList(m.gvk(), items, strconv.FormatUint(m.RV, 10)); err == nil {
-			_ = c.storeRead(cl.id, sel, list, 0)
+			_ = c.storeRead(req.id, sel, list, 0)
 		}
 	}
 	return c.listAnswer(req, m.gvk(), items, strconv.FormatUint(m.RV, 10))
@@ -182,36 +178,41 @@ func (c *Cache) storedList(cl *client, req *request) (runtime.Object, error) {
 
 // Stored is the newest object stored for id, as clients see it, or an error if there is none.
 func (c *Cache) Stored(id Identity, gvr schema.GroupVersionResource, namespace, name string) (runtime.Object, error) {
-	return c.storedGet(id, &request{verb: verbGet, gvr: gvr, namespace: namespace, name: name, labels: labels.Everything()})
+	return c.storedGet(&request{id: id, verb: verbGet, gvr: gvr, namespace: namespace, name: name, labels: labels.Everything()})
 }
 
-// storedGet answers a get from the newest stored selection that can tell: one
-// holding the object, or one that would hold it if it existed (404).
-func (c *Cache) storedGet(id Identity, req *request) (runtime.Object, error) {
-	key := req.selector().key()
-	byName := *req
-	byName.fields = fields.OneTermEqualSelector("metadata.name", req.name)
+// storedGet answers a get from the store.
+func (c *Cache) storedGet(req *request) (runtime.Object, error) {
+	obj, err := c.storedObject(req.id, req.selector())
+	if err != nil {
+		return nil, err
+	}
+	return c.objectAnswer(req, obj)
+}
+
+// storedObject is the object of a get as the apiserver sent it, from the newest stored selection
+// that can tell: one holding it, or one that would hold it if it existed (404).
+func (c *Cache) storedObject(id Identity, get selector) (runtime.Object, error) {
+	key, gvr := get.key(), get.gvr()
+	byName := request{gvr: gvr, namespace: get.Namespace, labels: labels.Everything(),
+		fields: fields.OneTermEqualSelector("metadata.name", get.Name)}
 	cands, err := c.candidates(id, func(m selMeta) bool {
 		s := m.Selector
-		return s.key() == key || (!s.Get && s.gvr() == req.gvr && (s.Namespace == "" || s.Namespace == req.namespace))
+		return s.key() == key || (!s.Get && s.gvr() == gvr && (s.Namespace == "" || s.Namespace == get.Namespace))
 	})
 	if err != nil {
 		return nil, err
 	}
 	for _, m := range cands {
-		data, err := c.cfg.Store.object(string(id), m.Selector.key(), objectKey(req.namespace, req.name))
+		data, err := c.cfg.Store.object(string(id), m.Selector.key(), objectKey(get.Namespace, get.Name))
 		if err != nil {
 			return nil, err
 		}
 		if data != nil {
-			obj, err := decode(data)
-			if err != nil {
-				return nil, err
-			}
-			return c.objectAnswer(req, obj)
+			return decode(data)
 		}
 		if covers(m, &byName) {
-			return nil, apierrors.NewNotFound(req.gvr.GroupResource(), req.name)
+			return nil, apierrors.NewNotFound(gvr.GroupResource(), get.Name)
 		}
 	}
 	return nil, c.unavailable()
@@ -246,7 +247,7 @@ func (c *Cache) answer(req *request, obj runtime.Object) (runtime.Object, error)
 
 // objectAnswer is obj in the form the client asked for.
 func (c *Cache) objectAnswer(req *request, obj runtime.Object) (runtime.Object, error) {
-	return req.target.form(filtered(c.view(req.gvr), obj))
+	return req.target.form(filtered(c.view(req.id, req.gvr), obj))
 }
 
 // form is obj, or its metadata if t asks for that.
@@ -259,7 +260,7 @@ func (t target) form(obj runtime.Object) (runtime.Object, error) {
 
 // listAnswer is a list of items in the form the client asked for.
 func (c *Cache) listAnswer(req *request, gvk schema.GroupVersionKind, items []runtime.Object, rv string) (runtime.Object, error) {
-	v := c.view(req.gvr)
+	v := c.view(req.id, req.gvr)
 	for i, it := range items {
 		items[i] = filtered(v, it)
 	}
@@ -409,7 +410,7 @@ func (c *Cache) openWatch(r *http.Request, cl *client, req *request) (*selection
 		var list runtime.Object
 		present := c.viewed.Load()
 		if list, err = c.fetch(r.Context(), cl, sel, sel.query(), false); err == nil {
-			if c.view(req.gvr) != nil {
+			if c.view(cl.id, req.gvr) != nil {
 				present.listed(list)
 			}
 			err = c.storeRead(cl.id, sel, list, m.RV)

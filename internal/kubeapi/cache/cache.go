@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/httpstream"
 	"k8s.io/apimachinery/pkg/util/wait"
 )
@@ -93,6 +94,8 @@ type Cache struct {
 	sels  map[selKey]*selection
 	// viewed changes under mu.
 	viewed atomic.Pointer[viewed]
+
+	reports reports
 }
 
 // New returns a Cache; Close stops its upstream watches.
@@ -127,7 +130,12 @@ func New(cfg Config) (*Cache, error) {
 		return nil, err
 	}
 	c.ctx, c.stop = context.WithCancel(context.Background())
-	c.viewed.Store(newViewed(cfg.View))
+	pods, err := records[types.UID, podReport](cfg.Store, bucketReports)
+	if err != nil {
+		return nil, err
+	}
+	c.reports = reports{pods: pods, changed: make(chan struct{}, 1)}
+	c.viewed.Store(newViewed(cfg.View, c.shownReports()))
 	c.proxy, c.upgrade = c.newProxy(), http1Only(cfg.Transport)
 	c.wg.Go(func() {
 		select {
@@ -139,6 +147,7 @@ func New(cfg Config) (*Cache, error) {
 	if cfg.KubeletTransport != nil {
 		c.wg.Go(func() { c.keepKeys(c.ctx) })
 		c.wg.Go(func() { wait.UntilWithContext(c.ctx, c.dropGoneTokens, time.Minute) })
+		c.wg.Go(func() { c.keepReports(c.ctx) })
 	}
 	return c, nil
 }
@@ -158,9 +167,9 @@ func (c *Cache) prune(ctx context.Context) {
 		c.cfg.Logf("cache: pruning tokens: %v", err)
 	}
 	c.pruneCredentials(now, gone)
-	tokens, err := c.cfg.Store.issuedTokens()
+	tokens, err := records[string, issuedToken](c.cfg.Store, bucketIssued)
 	maps.DeleteFunc(tokens, func(_ string, t issuedToken) bool { return now.Before(t.Expiry) })
-	if err = errors.Join(err, c.cfg.Store.dropIssued(maps.Keys(tokens))); err != nil {
+	if err = errors.Join(err, dropRecords(c.cfg.Store, bucketIssued, maps.Keys(tokens))); err != nil {
 		c.cfg.Logf("cache: pruning issued tokens: %v", err)
 	}
 	cutoff := c.usedNow().Add(-c.cfg.Retention)
@@ -229,14 +238,15 @@ func (c *Cache) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, _, isResource := splitPath(r.URL.Path)
-	if _, _, ok := c.filters(r); ok {
+	if _, _, ok := c.filters(cl, r); ok {
 		if r, err = withoutTables(r); err != nil {
 			writeStatus(w, r, err)
 			return
 		}
 	}
 	tokenOf, isTokenRequest := tokenRequestPath(r)
-	req, ok := parseRequest(r)
+	pod, isPodStatus := podStatusPath(r)
+	req, ok := parseRequest(r, cl.id)
 	switch {
 	case impersonating(r.Header) || cl.expired(c.now()):
 		// Expired by this clock: the apiserver's decides, if it can be reached.
@@ -245,6 +255,8 @@ func (c *Cache) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		c.cfg.NonResource(w, r, caller{c, cl})
 	case isTokenRequest && cl.kubelet():
 		c.serveTokenRequest(w, r, cl, tokenOf)
+	case isPodStatus && cl.kubelet():
+		c.servePodStatus(w, r, cl, pod)
 	case !ok:
 		c.passthrough(w, r, cl)
 	case req.verb == verbWatch:
@@ -325,7 +337,7 @@ func (c *Cache) passthrough(w http.ResponseWriter, r *http.Request, cl *client) 
 		writeStatus(w, r, c.refusal(cl))
 		return
 	}
-	if gvr, v, ok := c.filters(r); ok {
+	if gvr, v, ok := c.filters(cl, r); ok {
 		c.serveFiltered(w, r, cl, gvr, v)
 		return
 	}

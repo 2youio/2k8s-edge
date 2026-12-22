@@ -68,7 +68,7 @@ func TestParseRequest(t *testing.T) {
 		{url: "/version"},
 	}
 	for _, c := range cases {
-		req, ok := parseRequest(httptest.NewRequest("GET", c.url, nil))
+		req, ok := parseRequest(httptest.NewRequest("GET", c.url, nil), "")
 		if ok != c.ok {
 			t.Errorf("%s: ok %v", c.url, ok)
 			continue
@@ -80,10 +80,10 @@ func TestParseRequest(t *testing.T) {
 			t.Errorf("%s: %+v", c.url, req)
 		}
 	}
-	if _, ok := parseRequest(httptest.NewRequest("POST", "/api/v1/pods", nil)); ok {
+	if _, ok := parseRequest(httptest.NewRequest("POST", "/api/v1/pods", nil), ""); ok {
 		t.Error("POST is cacheable")
 	}
-	req, _ := parseRequest(httptest.NewRequest("GET", "/api/v1/pods?watch=true&allowWatchBookmarks=true&timeoutSeconds=7&labelSelector=b%3D1,a%3D2", nil))
+	req, _ := parseRequest(httptest.NewRequest("GET", "/api/v1/pods?watch=true&allowWatchBookmarks=true&timeoutSeconds=7&labelSelector=b%3D1,a%3D2", nil), "")
 	if !req.bookmarks || req.timeout != 7*time.Second || req.labels.String() != "a=2,b=1" {
 		t.Errorf("params: %+v", req)
 	}

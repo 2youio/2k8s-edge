@@ -19,6 +19,7 @@ import (
 	bolt "go.etcd.io/bbolt"
 	berrors "go.etcd.io/bbolt/errors"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/watch"
 )
@@ -29,6 +30,7 @@ var (
 	bucketOpen    = []byte("open") // there while the file is in use
 	bucketState   = []byte("state")
 	bucketIssued  = []byte("issued")
+	bucketReports = []byte("reports")
 	bucketObjects = []byte("o")
 	keyMeta       = []byte("meta")
 	keyUsed       = []byte("used")
@@ -146,7 +148,7 @@ func openSound(path string) (db *bolt.DB, err error) {
 	}
 	if err = db.View(func(tx *bolt.Tx) error { return check(tx, path) }); err == nil {
 		err = db.Update(func(tx *bolt.Tx) error {
-			for _, b := range [][]byte{bucketTokens, bucketIDs, bucketOpen, bucketState, bucketIssued} {
+			for _, b := range [][]byte{bucketTokens, bucketIDs, bucketOpen, bucketState, bucketIssued, bucketReports} {
 				if _, err := tx.CreateBucketIfNotExists(b); err != nil {
 					return err
 				}
@@ -313,24 +315,25 @@ func (s *Store) putIssued(key string, t issuedToken) error {
 	return s.putRecord(bucketIssued, key, t)
 }
 
-func (s *Store) issuedTokens() (map[string]issuedToken, error) {
-	tokens := map[string]issuedToken{}
+// records returns the records of a bucket by their keys.
+func records[K ~string, V any](s *Store, bucket []byte) (map[K]V, error) {
+	out := map[K]V{}
 	err := s.view(func(tx *bolt.Tx) error {
-		return tx.Bucket(bucketIssued).ForEach(func(k, v []byte) error {
-			var t issuedToken
-			mustDecode(v, &t)
-			tokens[string(k)] = t
+		return tx.Bucket(bucket).ForEach(func(k, data []byte) error {
+			var v V
+			mustDecode(data, &v)
+			out[K(k)] = v
 			return nil
 		})
 	})
-	return tokens, err
+	return out, err
 }
 
-func (s *Store) dropIssued(keys iter.Seq[string]) error {
+func dropRecords[K ~string](s *Store, bucket []byte, keys iter.Seq[K]) error {
 	for range keys {
 		return s.update(func(tx *bolt.Tx) error {
 			for k := range keys {
-				if err := tx.Bucket(bucketIssued).Delete([]byte(k)); err != nil {
+				if err := tx.Bucket(bucket).Delete([]byte(k)); err != nil {
 					return err
 				}
 			}
@@ -338,6 +341,22 @@ func (s *Store) dropIssued(keys iter.Seq[string]) error {
 		})
 	}
 	return nil // no write for nothing
+}
+
+// newestOfAny returns the newest version of an object that is stored for anyone, nil if none is.
+func (s *Store) newestOfAny(gvr schema.GroupVersionResource, objKey string) (data []byte, err error) {
+	err = s.view(func(tx *bolt.Tx) error {
+		sels, err := selections(tx, func(_ *bolt.Bucket, m selMeta) bool { return m.Selector.gvr() == gvr })
+		var rv uint64
+		for _, sel := range sels {
+			v := selBucket(tx, string(sel.id), sel.sel.key()).Bucket(bucketObjects).Get([]byte(objKey))
+			if v != nil && sel.rv >= rv {
+				data, rv = bytes.Clone(v), sel.rv
+			}
+		}
+		return err
+	})
+	return data, err
 }
 
 // selBucket returns the selection's bucket, nil when it is not stored.
@@ -433,6 +452,23 @@ func (s *Store) objects(id, key string) ([]storedObject, error) {
 		})
 	})
 	return out, err
+}
+
+// decoded is objects, decoded.
+func (s *Store) decoded(id, key string) ([]runtime.Object, error) {
+	stored, err := s.objects(id, key)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]runtime.Object, 0, len(stored))
+	for _, o := range stored {
+		obj, err := decode(o.Data)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, obj)
+	}
+	return out, nil
 }
 
 // object returns one stored object of a selection as encoded, nil if it has none.

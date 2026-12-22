@@ -328,7 +328,7 @@ func TestRefusedTokenRequestIsPassedOn(t *testing.T) {
 	if rec := e.kubelet(http.MethodPost, tokenOfA, mediaJSON, bytes.NewReader(make([]byte, maxTokenRequest+1))); rec.Code != http.StatusBadRequest {
 		t.Errorf("too large: %d", rec.Code)
 	}
-	if tokens, _ := e.store.issuedTokens(); len(tokens) != 1 {
+	if tokens, _ := records[string, issuedToken](e.store, bucketIssued); len(tokens) != 1 {
 		t.Errorf("kept %d tokens", len(tokens))
 	}
 }
@@ -338,7 +338,7 @@ func TestTokensGoWithTheirPod(t *testing.T) {
 	e := newEnv(t, func(c *Config) { c.Now = clk.Now })
 	kept := func() (uids string) {
 		e.cache.dropGoneTokens(t.Context())
-		tokens, err := e.store.issuedTokens()
+		tokens, err := records[string, issuedToken](e.store, bucketIssued)
 		if err != nil {
 			t.Fatal(err)
 		}

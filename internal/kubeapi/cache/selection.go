@@ -85,7 +85,7 @@ func (c *Cache) selection(id Identity, s selector) (*selection, error) {
 		return nil, err
 	}
 	sel := &selection{c: c, id: id, sel: s, key: k.key, meta: m, floor: m.RV, watchers: map[*watcher]struct{}{}}
-	if sel.view = c.view(s.gvr()); sel.view != nil {
+	if sel.view = c.view(id, s.gvr()); sel.view != nil || mayBeReported(id, s.gvr()) {
 		sel.viewRV = m.RV // the view may be another since the last start
 	}
 	c.sels[k] = sel
@@ -366,16 +366,12 @@ func (s *selection) subscribe(from uint64, bookmarks, initial bool) (*watcher, [
 
 // whole is the set as clients see it, as events of type typ.
 func (s *selection) whole(typ watch.EventType) ([]event, error) {
-	objs, err := s.c.cfg.Store.objects(string(s.id), s.key)
+	objs, err := s.c.cfg.Store.decoded(string(s.id), s.key)
 	if err != nil {
 		return nil, err
 	}
 	events := make([]event, 0, len(objs))
-	for _, o := range objs {
-		obj, err := decode(o.Data)
-		if err != nil {
-			return nil, err
-		}
+	for _, obj := range objs {
 		events = append(events, event{typ: typ, obj: filtered(s.view, obj)})
 	}
 	return events, nil
@@ -403,31 +399,57 @@ func (s *selection) resend(bookmark bool, missed []event) ([]event, error) {
 	return events, nil
 }
 
-// changeView sends the watchers the set again if the cache's view of it is another now.
+// changeView sends the watchers what looks different in the cache's present view.
 func (s *selection) changeView() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	v := s.c.view(s.sel.gvr())
-	if v == s.view {
+	old, v := s.view, s.c.view(s.id, s.sel.gvr())
+	if v == old {
 		return
 	}
-	s.view, s.viewRV = v, s.meta.RV
+	s.view = v
 	if !s.meta.stored() || len(s.watchers) == 0 {
+		s.viewRV = s.meta.RV
 		return
 	}
-	events, err := s.resend(true, nil)
+	events, err := s.differences(old, v)
+	if err == nil && len(events) == 0 {
+		return
+	}
+	s.viewRV = s.meta.RV
 	if err != nil {
 		s.c.cfg.Logf("cache: sending %s of %s again: %v", s.sel.path(), s.id, err)
 		s.endWatches(errViewChanged)
 		return
 	}
+	marked := append(slices.Clip(events), event{typ: watch.Bookmark, rv: s.meta.RV})
 	for w := range s.watchers {
 		if w.bookmarks {
-			s.send(w, events...)
+			s.send(w, marked...)
 		} else {
-			s.send(w, events[:len(events)-1]...)
+			s.send(w, events...)
 		}
 	}
+}
+
+// differences are the objects of the set that look different in view v than in old, as modified.
+func (s *selection) differences(old, v View) ([]event, error) {
+	objs, err := s.c.cfg.Store.decoded(string(s.id), s.key)
+	if err != nil {
+		return nil, err
+	}
+	same := v
+	if v == nil {
+		same = old
+	}
+	var events []event
+	for _, obj := range objs {
+		if now := filtered(v, obj); !same.Same(filtered(old, obj), now) {
+			events = append(events, event{typ: watch.Modified, obj: now})
+		}
+	}
+	sortByRV(events)
+	return events, nil
 }
 
 func (s *selection) unsubscribe(w *watcher) {

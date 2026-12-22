@@ -52,6 +52,7 @@ var cacheableParams = map[string]bool{
 
 // request is a get, list or watch the cache can answer.
 type request struct {
+	id          Identity // of the client
 	verb        string
 	gvr         schema.GroupVersionResource
 	namespace   string
@@ -123,14 +124,14 @@ func plainPath(p string) bool {
 	})
 }
 
-// parseRequest returns the request if the cache can answer it, else false.
-func parseRequest(r *http.Request) (*request, bool) {
+// parseRequest returns client id's request if the cache can answer it, else false.
+func parseRequest(r *http.Request, id Identity) (*request, bool) {
 	gv, parts, ok := splitPath(r.URL.Path)
 	if r.Method != http.MethodGet || httpstream.IsUpgradeRequest(r) || !ok || !plainPath(r.URL.Path) ||
 		parts[0] == "watch" || parts[0] == "proxy" {
 		return nil, false
 	}
-	req := &request{}
+	req := &request{id: id}
 	// As the apiserver: namespaces/<ns>/status and /finalize are of the Namespace.
 	if parts[0] == "namespaces" && len(parts) > 2 && parts[2] != "status" && parts[2] != "finalize" {
 		req.namespace, parts = parts[1], parts[2:]

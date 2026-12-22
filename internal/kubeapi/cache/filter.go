@@ -35,19 +35,31 @@ type View interface {
 	Same(a, b runtime.Object) bool
 }
 
-// viewed is the present View, nil for none, and a context that ends with it.
+// viewed is what clients see objects by at present, and a context that ends with it.
 type viewed struct {
-	View
-	ctx context.Context
-	end context.CancelFunc
+	base  View          // nil for none
+	shown *shownReports // nil for none
+	ctx   context.Context
+	end   context.CancelFunc
 	// rv is the lowest of the consistent lists since this view began, 0 before there was one:
 	// what clients hold of before it may be as seen in another view.
 	rv atomic.Uint64
 }
 
-func newViewed(v View) *viewed {
+func newViewed(base View, shown *shownReports) *viewed {
 	ctx, end := context.WithCancel(context.Background())
-	return &viewed{View: v, ctx: ctx, end: end}
+	return &viewed{base: base, shown: shown, ctx: ctx, end: end}
+}
+
+// of is how client id sees gvr's objects, nil for as they are.
+func (v *viewed) of(id Identity, gvr schema.GroupVersionResource) View {
+	if v.shown != nil && mayBeReported(id, gvr) {
+		return reportedView{v.base, v.shown}
+	}
+	if v.base != nil && v.base.Covers(gvr) {
+		return v.base
+	}
+	return nil
 }
 
 // listed notes obj, a consistent list or its bookmark, that was asked for since v began.
@@ -94,17 +106,23 @@ func (v *viewed) resumable(opts *metainternalversion.ListOptions) bool {
 // errViewChanged ends watches that cannot follow a change of the view.
 var errViewChanged = apierrors.NewResourceExpired("the node's view of the objects changed")
 
-// SetView changes how clients see objects. Watches of those it covers get all of them again, as
+// SetView changes how clients see objects. Watches get those that look different again, as
 // modified, at the resourceVersion they had: a handler that ignores such a change misses it.
 // Watches that are passed through end, for the client to list again.
 func (c *Cache) SetView(v View) {
+	c.changeView(func(_ View, shown *shownReports) (View, *shownReports) { return v, shown })
+}
+
+// changeView is SetView for either part of what clients see objects by.
+func (c *Cache) changeView(change func(View, *shownReports) (View, *shownReports)) {
 	c.mu.Lock()
 	old := c.viewed.Load()
-	if old.View == v {
+	base, shown := change(old.base, old.shown)
+	if base == old.base && shown == old.shown {
 		c.mu.Unlock()
 		return
 	}
-	c.viewed.Store(newViewed(v))
+	c.viewed.Store(newViewed(base, shown))
 	sels := slices.Collect(maps.Values(c.sels))
 	c.mu.Unlock()
 	old.end()
@@ -113,12 +131,9 @@ func (c *Cache) SetView(v View) {
 	}
 }
 
-// view is the present View if it covers gvr, else nil.
-func (c *Cache) view(gvr schema.GroupVersionResource) View {
-	if v := c.viewed.Load().View; v != nil && v.Covers(gvr) {
-		return v
-	}
-	return nil
+// view is viewed.of at present.
+func (c *Cache) view(id Identity, gvr schema.GroupVersionResource) View {
+	return c.viewed.Load().of(id, gvr)
 }
 
 // filtered is obj in view v, nil for none.
@@ -140,7 +155,7 @@ func seen(v View, ch change, obj runtime.Object) (runtime.Object, bool) {
 }
 
 // readResource is the resource a GET is of, its path read as the apiserver does: an empty
-// namespace is all of them.
+// namespace is all of them. Subresources but the status are something else.
 func readResource(r *http.Request) (schema.GroupVersionResource, bool) {
 	gv, parts, ok := splitPath(r.URL.Path)
 	if ok && parts[0] == "watch" { // the deprecated form
@@ -149,17 +164,17 @@ func readResource(r *http.Request) (schema.GroupVersionResource, bool) {
 	if len(parts) > 2 && parts[0] == "namespaces" {
 		parts = parts[2:]
 	}
-	if r.Method != http.MethodGet || !ok || len(parts) == 0 {
+	if r.Method != http.MethodGet || !ok || len(parts) == 0 || (len(parts) > 2 && parts[2] != "status") {
 		return schema.GroupVersionResource{}, false
 	}
 	return gv.WithResource(parts[0]), true
 }
 
-// filters returns the resource r reads and the present view, if that covers it.
-func (c *Cache) filters(r *http.Request) (schema.GroupVersionResource, *viewed, bool) {
+// filters returns the resource r reads and what cl sees it by, if that changes its objects.
+func (c *Cache) filters(cl *client, r *http.Request) (schema.GroupVersionResource, *viewed, bool) {
 	gvr, ok := readResource(r)
 	v := c.viewed.Load()
-	return gvr, v, ok && v.View != nil && v.Covers(gvr)
+	return gvr, v, ok && v.of(cl.id, gvr) != nil
 }
 
 // withoutTables is r not accepting Tables, whose cells cannot be filtered: kubectl then prints
@@ -213,9 +228,9 @@ func (c *Cache) serveFiltered(w http.ResponseWriter, r *http.Request, cl *client
 	case params["stream"] == verbWatch:
 		defer context.AfterFunc(present.ctx, cancel)()
 		defer context.AfterFunc(c.ctx, cancel)()
-		err = serveFilteredWatch(w, r, resp, present, consistent)
+		err = serveFilteredWatch(w, r, resp, present, present.of(cl.id, gvr), consistent)
 	default:
-		err = c.serveFilteredRead(w, r, resp, gvr, present, consistent)
+		err = c.serveFilteredRead(w, r, cl.id, resp, gvr, present, consistent)
 	}
 	switch {
 	case isStatus(err):
@@ -248,7 +263,7 @@ func (c *Cache) sendRead(ctx context.Context, cl *client, r *http.Request, q url
 }
 
 // serveFilteredRead answers the object or list in resp. It returns an error having written nothing.
-func (c *Cache) serveFilteredRead(w http.ResponseWriter, r *http.Request, resp *http.Response, gvr schema.GroupVersionResource,
+func (c *Cache) serveFilteredRead(w http.ResponseWriter, r *http.Request, id Identity, resp *http.Response, gvr schema.GroupVersionResource,
 	present *viewed, consistent bool) error {
 	data, err := io.ReadAll(resp.Body)
 	if err != nil {
@@ -258,7 +273,7 @@ func (c *Cache) serveFilteredRead(w http.ResponseWriter, r *http.Request, resp *
 	if err != nil {
 		return err
 	}
-	req := &request{verb: verbGet, gvr: gvr}
+	req := &request{id: id, verb: verbGet, gvr: gvr}
 	if meta.IsListType(obj) {
 		req.verb = verbList
 		if consistent {
@@ -277,7 +292,7 @@ func (c *Cache) serveFilteredRead(w http.ResponseWriter, r *http.Request, resp *
 
 // serveFilteredWatch answers the events in resp until it ends, or the view does: the client then
 // lists again. It returns an error having written nothing.
-func serveFilteredWatch(w http.ResponseWriter, r *http.Request, resp *http.Response, v *viewed, consistent bool) error {
+func serveFilteredWatch(w http.ResponseWriter, r *http.Request, resp *http.Response, present *viewed, v View, consistent bool) error {
 	t, ok := negotiate(r.Header.Get("Accept"), verbWatch, true)
 	if !ok {
 		return errNotAcceptable
@@ -292,7 +307,7 @@ func serveFilteredWatch(w http.ResponseWriter, r *http.Request, resp *http.Respo
 	for {
 		typ, obj, err := nextSeen(dec, v, last)
 		if err == nil && consistent && initialEnd(typ, obj) {
-			v.listed(obj)
+			present.listed(obj)
 		}
 		if err == nil && typ != watch.Error {
 			obj, err = t.form(obj)
@@ -304,7 +319,7 @@ func serveFilteredWatch(w http.ResponseWriter, r *http.Request, resp *http.Respo
 			return nil
 		}
 	}
-	if v.ctx.Err() != nil {
+	if present.ctx.Err() != nil {
 		_ = write(watch.Error, statusObject(errViewChanged))
 	}
 	return nil

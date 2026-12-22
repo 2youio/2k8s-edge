@@ -633,7 +633,7 @@ func TestConsistent(t *testing.T) {
 		{7, "resourceVersion=7", "resourceVersion=7", false},
 		{7, "", "", true},
 	} {
-		v := newViewed(nil)
+		v := newViewed(nil, nil)
 		v.rv.Store(c.first)
 		q, _ := url.ParseQuery(c.query)
 		if got := v.consistent(q); got != c.wantConsistent || q.Encode() != c.want {

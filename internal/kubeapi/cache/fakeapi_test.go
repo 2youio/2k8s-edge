@@ -2,6 +2,7 @@ package cache
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	authnv1 "k8s.io/api/authentication/v1"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -25,6 +27,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/strategicpatch"
 	"k8s.io/apimachinery/pkg/watch"
 
 	"github.com/2youio/2k8s-edge/internal/kubeapi/satoken"
@@ -345,7 +348,7 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "watch":
 		f.serveWatch(w, r, fp, user)
 	default:
-		f.serveWrite(w, r, fp)
+		f.serveWrite(w, r, fp, body)
 	}
 }
 
@@ -432,7 +435,7 @@ func (f *fakeAPI) serveList(w http.ResponseWriter, r *http.Request, fp fakePath)
 	f.write(w, r, http.StatusOK, list)
 }
 
-func (f *fakeAPI) serveWrite(w http.ResponseWriter, r *http.Request, fp fakePath) {
+func (f *fakeAPI) serveWrite(w http.ResponseWriter, r *http.Request, fp fakePath, body []byte) {
 	f.mu.Lock()
 	code := f.writeStatus
 	obj, ok := f.objs[fp.res][fp.namespace+"/"+fp.name]
@@ -450,7 +453,27 @@ func (f *fakeAPI) serveWrite(w http.ResponseWriter, r *http.Request, fp fakePath
 		f.status(w, r, apierrors.NewNotFound(schema.GroupResource{Resource: fp.res}, fp.name))
 		return
 	}
+	if p, isPod := obj.(*corev1.Pod); isPod && r.Method == http.MethodPatch && fp.sub == "status" {
+		next, err := patchPod(p, body)
+		if err != nil {
+			panic(err)
+		}
+		obj = f.put(next)
+	}
 	f.write(w, r, http.StatusOK, obj.DeepCopyObject())
+}
+
+func patchPod(p *corev1.Pod, patch []byte) (*corev1.Pod, error) {
+	old, err := json.Marshal(p)
+	if err != nil {
+		return nil, err
+	}
+	data, err := strategicpatch.StrategicMergePatch(old, patch, corev1.Pod{})
+	if err != nil {
+		return nil, err
+	}
+	next := &corev1.Pod{}
+	return next, json.Unmarshal(data, next)
 }
 
 // issueToken answers a TokenRequest as the apiserver does, and accepts the token.

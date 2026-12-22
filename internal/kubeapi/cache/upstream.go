@@ -1,10 +1,12 @@
 package cache
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"mime"
 	"net/http"
 	"net/url"
@@ -131,7 +133,9 @@ func (c *Cache) do(ctx context.Context, cl *client, method, path string, q url.V
 		return nil, err
 	}
 	req.Header = h
-	req.Header.Set("User-Agent", userAgent)
+	if req.UserAgent() == "" {
+		req.Header.Set("User-Agent", userAgent)
+	}
 	patience := c.patience(background)
 	timer := time.AfterFunc(patience, func() {
 		if !background {
@@ -418,4 +422,25 @@ func (s *selection) follow(ctx context.Context, resp *http.Response) error {
 			return err
 		}
 	}
+}
+
+// sendBody sends r with body upstream, as the client's own, and reads the answer.
+func (c *Cache) sendBody(r *http.Request, cl *client, body []byte) (*http.Response, []byte, error) {
+	h := http.Header{}
+	for _, k := range []string{"Accept", "Content-Type", "User-Agent"} { // the last names the field manager
+		h[k] = r.Header[k]
+	}
+	resp, err := c.do(r.Context(), cl, r.Method, r.URL.EscapedPath(), r.URL.Query(), h, bytes.NewReader(body), false)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer resp.Body.Close()
+	answer, err := io.ReadAll(resp.Body)
+	return resp, answer, err
+}
+
+func copyAnswer(w http.ResponseWriter, resp *http.Response, answer []byte) {
+	maps.Copy(w.Header(), resp.Header)
+	w.WriteHeader(resp.StatusCode)
+	_, _ = w.Write(answer)
 }

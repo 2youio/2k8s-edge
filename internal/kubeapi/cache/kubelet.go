@@ -5,7 +5,6 @@ import (
 	"context"
 	"io"
 	"net/http"
-	"strings"
 
 	storagev1 "k8s.io/api/storage/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -50,7 +49,7 @@ func (c *Cache) noteWritten(resp *http.Response) error {
 // kubelet asks for a volume's objects once, but needs them again after a reboot. The node
 // authorizer refuses them once no pod on the node uses them.
 func (c *Cache) renewed(ctx context.Context, u storedSelection) bool {
-	if !strings.HasPrefix(string(u.id), nodePrefix) || c.cfg.KubeletName == nil {
+	if _, ok := u.id.node(); !ok || c.cfg.KubeletName == nil {
 		return false
 	}
 	name, err := c.cfg.KubeletName()

@@ -39,12 +39,21 @@ type issuedToken struct {
 
 // tokenRequestPath returns the ServiceAccount whose token r asks for, if it does.
 func tokenRequestPath(r *http.Request) (Identity, bool) {
-	gv, parts, ok := splitPath(r.URL.Path)
-	if !ok || r.Method != http.MethodPost || gv != (schema.GroupVersion{Version: "v1"}) || len(parts) != 5 ||
-		parts[0] != "namespaces" || parts[2] != "serviceaccounts" || parts[4] != "token" || r.URL.Query().Has("dryRun") {
-		return "", false
+	sa, ok := subresourcePath(r, http.MethodPost, "serviceaccounts", "token")
+	return Identity(serviceAccountPrefix + sa.Namespace + ":" + sa.Name), ok
+}
+
+// subresourcePath returns the object of core/v1 whose subresource r writes, if it does.
+func subresourcePath(r *http.Request, method, resource, subresource string) (name types.NamespacedName, ok bool) {
+	if r.Method != method {
+		return name, false
 	}
-	return Identity(serviceAccountPrefix + parts[1] + ":" + parts[3]), true
+	gv, parts, ok := splitPath(r.URL.Path)
+	if !ok || gv != (schema.GroupVersion{Version: "v1"}) || len(parts) != 5 || parts[0] != "namespaces" ||
+		parts[2] != resource || parts[4] != subresource || r.URL.Query().Has("dryRun") {
+		return name, false
+	}
+	return types.NamespacedName{Namespace: parts[1], Name: parts[3]}, true
 }
 
 // issuedKey is what a token is given out again for: the same pod, ServiceAccount and audiences.
@@ -68,7 +77,7 @@ func (c *Cache) serveTokenRequest(w http.ResponseWriter, r *http.Request, cl *cl
 		c.passthrough(w, r, cl)
 		return
 	}
-	resp, answer, err := c.requestToken(r, cl, body)
+	resp, answer, err := c.sendBody(r, cl, body)
 	if err != nil {
 		if r.Context().Err() == nil {
 			c.replayToken(w, r, sa, tr)
@@ -78,24 +87,7 @@ func (c *Cache) serveTokenRequest(w http.ResponseWriter, r *http.Request, cl *cl
 	if resp.StatusCode == http.StatusCreated {
 		c.keepIssued(sa, tr, answer)
 	}
-	maps.Copy(w.Header(), resp.Header)
-	w.WriteHeader(resp.StatusCode)
-	_, _ = w.Write(answer)
-}
-
-// requestToken sends a TokenRequest upstream and reads the answer.
-func (c *Cache) requestToken(r *http.Request, cl *client, body []byte) (*http.Response, []byte, error) {
-	h := http.Header{}
-	for _, k := range []string{"Accept", "Content-Type"} {
-		h[k] = r.Header[k]
-	}
-	resp, err := c.do(r.Context(), cl, r.Method, r.URL.EscapedPath(), r.URL.Query(), h, bytes.NewReader(body), false)
-	if err != nil {
-		return nil, nil, err
-	}
-	defer resp.Body.Close()
-	answer, err := io.ReadAll(resp.Body)
-	return resp, answer, err
+	copyAnswer(w, resp, answer)
 }
 
 // keepIssued stores the token in the apiserver's answer to tr. Of two for the same key it keeps
@@ -144,12 +136,12 @@ func (c *Cache) replayToken(w http.ResponseWriter, r *http.Request, sa Identity,
 // dropGoneTokens drops the tokens of pods that are no longer among the kubelet's.
 func (c *Cache) dropGoneTokens(context.Context) {
 	// In this order: a pod is in the kubelet's set before it gets a token.
-	tokens, err := c.cfg.Store.issuedTokens()
+	tokens, err := records[string, issuedToken](c.cfg.Store, bucketIssued)
 	if err == nil && len(tokens) > 0 {
 		var pods map[types.UID]bool
 		if pods, err = c.kubeletPods(); pods != nil {
 			maps.DeleteFunc(tokens, func(_ string, t issuedToken) bool { return pods[t.Pod] })
-			err = c.cfg.Store.dropIssued(maps.Keys(tokens))
+			err = dropRecords(c.cfg.Store, bucketIssued, maps.Keys(tokens))
 		}
 	}
 	if err != nil {
@@ -164,9 +156,7 @@ func (c *Cache) kubeletPods() (map[types.UID]bool, error) {
 	if err != nil {
 		return nil, nil // no certificate yet
 	}
-	sel := selector{Version: podsResource.Version, Resource: podsResource.Resource,
-		Fields: fields.OneTermEqualSelector("spec.nodeName", strings.TrimPrefix(name, nodePrefix)).String()}
-	objs, err := c.cfg.Store.objects(name, sel.key())
+	objs, err := c.cfg.Store.decoded(name, podsOfNode(Identity(name)).key())
 	if errors.Is(err, errSetGone) {
 		return nil, nil
 	}
@@ -174,12 +164,15 @@ func (c *Cache) kubeletPods() (map[types.UID]bool, error) {
 		return nil, err
 	}
 	pods := make(map[types.UID]bool, len(objs))
-	for _, o := range objs {
-		obj, err := decode(o.Data)
-		if err != nil {
-			return nil, err
-		}
+	for _, obj := range objs {
 		pods[obj.(*corev1.Pod).UID] = true
 	}
 	return pods, nil
+}
+
+// podsOfNode is the set of pods that kubelet id watches.
+func podsOfNode(id Identity) selector {
+	node, _ := id.node()
+	return selector{Version: podsResource.Version, Resource: podsResource.Resource,
+		Fields: fields.OneTermEqualSelector("spec.nodeName", node).String()}
 }
