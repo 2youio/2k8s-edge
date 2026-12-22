@@ -34,7 +34,7 @@ minutes.
   `node.kubernetes.io/unreachable` and `node.kubernetes.io/not-ready` `NoExecute` tolerations without
   `tolerationSeconds` to every pod bound to an edge node, unless the pod opts out. A `Site`'s
   `autonomySeconds` or the node label `edge.2you.io/autonomy-seconds` sets a limit instead.
-- **Nothing of ours expires offline**: cached objects, discovery and stored tokens are kept while the
+- **Nothing of ours expires offline** (design.md, O1 and O2): cached objects, discovery and stored tokens are kept while the
   tunnel is down, whatever their age.
 - **Pods restart offline, pod network included** (D7, Q6). On 2k8s-edge nodes Calico CNI uses
   `host-local` IPAM on `Node.spec.podCIDR`, so a new sandbox gets an address with no API write.
