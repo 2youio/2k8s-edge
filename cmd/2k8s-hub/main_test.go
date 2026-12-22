@@ -5,32 +5,35 @@ import (
 	"crypto/tls"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
+	"path"
+	"slices"
 	"strings"
 	"testing"
-	"time"
 
+	"github.com/hashicorp/yamux"
+	appsv1 "k8s.io/api/apps/v1"
+	authnv1 "k8s.io/api/authentication/v1"
+	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/utils/ptr"
+
+	edgev1 "github.com/2youio/2k8s-edge/api/edge/v1alpha1"
+	"github.com/2youio/2k8s-edge/internal/apitest"
+	"github.com/2youio/2k8s-edge/internal/controller/leader"
+	"github.com/2youio/2k8s-edge/internal/controller/nodes"
 	"github.com/2youio/2k8s-edge/internal/hub"
 	"github.com/2youio/2k8s-edge/internal/tunnel"
 	"github.com/2youio/2k8s-edge/internal/tunnel/tunneltest"
 )
 
-func freeAddr(t *testing.T) string {
-	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer ln.Close()
-	return ln.Addr().String()
-}
-
 func kubeconfig(t *testing.T, dir, server string) string {
 	return tunneltest.Write(t, dir, "kubeconfig", fmt.Appendf(nil, `apiVersion: v1
 kind: Config
-clusters: [{name: c, cluster: {server: %s}}]
+clusters: [{name: c, cluster: {server: "%s", insecure-skip-tls-verify: true}}]
 contexts: [{name: c, context: {cluster: c, user: u}}]
 users: [{name: u, user: {token: t}}]
 current-context: c
@@ -47,79 +50,218 @@ func TestRunRequiresName(t *testing.T) {
 	}
 }
 
-func TestRunServesAndDrains(t *testing.T) {
-	api := httptest.NewServer(http.NotFoundHandler())
-	defer api.Close()
+// core is the files and addresses of a hub, and the apiserver it uses.
+type core struct {
+	t                  *testing.T
+	api                *apitest.Server
+	hubCA, clusterCA   *tunneltest.CA
+	tunnelAddr, health string
+	args               []string
+}
+
+const hubUser = "system:serviceaccount:2k8s-edge:2k8s-hub"
+
+func newCore(t *testing.T) *core {
+	t.Helper()
+	c := &core{t: t, api: apitest.New(), hubCA: tunneltest.NewCA(t, "hub-ca"), clusterCA: tunneltest.NewCA(t, "cluster-ca"),
+		tunnelAddr: tunneltest.FreeAddr(t), health: tunneltest.FreeAddr(t)}
+	c.api.Users["t"] = authnv1.UserInfo{Username: hubUser}
+	srv := httptest.NewTLSServer(c.api) // client-go sends a kubeconfig's token over TLS only
+	t.Cleanup(srv.Close)
 	dir := t.TempDir()
-	kc := kubeconfig(t, dir, api.URL)
-	hubCA := tunneltest.NewCA(t, "hub-ca")
-	clusterCA := tunneltest.NewCA(t, "cluster-ca")
-	srvCert, srvKey := hubCA.Issue(t, tunneltest.Localhost("hub")).Write(t, dir, "srv")
-	peerCert, peerKey := hubCA.Issue(t, tunneltest.Localhost(hub.PeerServerName)).Write(t, dir, "peer")
-	tunnelAddr, healthAddr := freeAddr(t), freeAddr(t)
-	args := []string{
-		"-name", "core-a", "-kubeconfig", kc,
-		"-listen", tunnelAddr, "-health-listen", healthAddr, "-peer-listen", "127.0.0.1:0",
+	srvCert, srvKey := c.hubCA.Issue(t, tunneltest.Localhost("hub")).Write(t, dir, "srv")
+	peerCert, peerKey := c.hubCA.Issue(t, tunneltest.Localhost(hub.PeerServerName)).Write(t, dir, "peer")
+	c.args = []string{
+		"-name", "core-a", "-kubeconfig", kubeconfig(t, dir, srv.URL),
+		"-listen", c.tunnelAddr, "-health-listen", c.health, "-peer-listen", "127.0.0.1:0",
 		"-tls-cert", srvCert, "-tls-key", srvKey,
-		"-client-ca", tunneltest.Write(t, dir, "cluster.crt", clusterCA.PEM),
+		"-client-ca", tunneltest.Write(t, dir, "cluster.crt", c.clusterCA.PEM),
 		"-peer-cert", peerCert, "-peer-key", peerKey,
-		"-peer-ca", tunneltest.Write(t, dir, "hub.crt", hubCA.PEM),
-		"-drain", "100ms",
+		"-peer-ca", tunneltest.Write(t, dir, "hub.crt", c.hubCA.PEM),
+		"-drain", "100ms", "-debounce", "50ms", "-controllers-delay", "0", "-leader-elect-lease-duration", "1500ms",
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() { done <- run(ctx, args) }()
+	return c
+}
 
-	get := func(path string) (int, string) {
-		resp, err := http.Get("http://" + healthAddr + path)
-		if err != nil {
-			return 0, err.Error()
-		}
-		defer resp.Body.Close()
-		b, _ := io.ReadAll(resp.Body)
-		return resp.StatusCode, string(b)
-	}
-	ready := func() bool { code, _ := get("/readyz"); return code == http.StatusOK }
-	tunneltest.Eventually(t, ready)
-	if code, _ := get("/healthz"); code != http.StatusOK {
-		t.Fatal("not healthy")
-	}
+// start runs the hub until the test or the returned func ends it.
+func (c *core) start() (stop func()) {
+	stop = tunneltest.Run(c.t, func(ctx context.Context) error { return run(ctx, c.args) })
+	tunneltest.Eventually(c.t, func() bool { return c.ready() })
+	return stop
+}
 
-	node := clusterCA.Issue(t, tunneltest.NodeLeaf("edge-1")).TLS
-	conn, err := tunnel.DialWebSocket(context.Background(), tunnel.DialOptions{
-		URL:       "wss://" + tunnelAddr + tunnel.Path,
-		TLSConfig: &tls.Config{RootCAs: hubCA.Pool(), Certificates: []tls.Certificate{node}},
-	}, "")
+func (c *core) get(path string) (int, string) {
+	resp, err := http.Get("http://" + c.health + path)
 	if err != nil {
-		t.Fatal(err)
+		return 0, err.Error()
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(b)
+}
+
+func (c *core) ready() bool { code, _ := c.get("/readyz"); return code == http.StatusOK }
+
+// tunnel opens a tunnel as a node, or with a bootstrap token if that is not empty.
+func (c *core) tunnel(node, token string) *yamux.Session {
+	c.t.Helper()
+	cfg := &tls.Config{RootCAs: c.hubCA.Pool()}
+	if token == "" {
+		cfg.Certificates = []tls.Certificate{c.clusterCA.Issue(c.t, tunneltest.NodeLeaf(node)).TLS}
+	}
+	conn, err := tunnel.DialWebSocket(c.t.Context(), tunnel.DialOptions{URL: "wss://" + c.tunnelAddr + tunnel.Path, TLSConfig: cfg}, token)
+	if err != nil {
+		c.t.Fatal(err)
 	}
 	s := tunnel.ClientSession(conn)
-	defer s.Close()
-	tunneltest.Eventually(t, func() bool {
-		_, body := get("/metrics")
-		return strings.Contains(body, `edge_hub_node_tunnel_up{node="edge-1"} 1`)
-	})
+	c.t.Cleanup(func() { s.Close() })
+	return s
+}
 
-	c, err := tls.Dial("tcp", tunnelAddr, &tls.Config{RootCAs: hubCA.Pool(), NextProtos: []string{"h2", "http/1.1"}})
+func TestRunServesAndDrains(t *testing.T) {
+	c := newCore(t)
+	stop := c.start()
+	if code, _ := c.get("/healthz"); code != http.StatusOK {
+		t.Fatal("not healthy")
+	}
+	s := c.tunnel("edge-1", "")
+	for _, metric := range []string{`edge_hub_node_tunnel_up{node="edge-1"} 1`, "go_goroutines", "controller_runtime_"} {
+		tunneltest.Eventually(t, func() bool {
+			_, body := c.get("/metrics")
+			return strings.Contains(body, metric)
+		})
+	}
+
+	conn, err := tls.Dial("tcp", c.tunnelAddr, &tls.Config{RootCAs: c.hubCA.Pool(), NextProtos: []string{"h2", "http/1.1"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.Close()
-	if proto := c.ConnectionState().NegotiatedProtocol; proto != "http/1.1" {
+	conn.Close()
+	if proto := conn.ConnectionState().NegotiatedProtocol; proto != "http/1.1" {
 		t.Fatalf("tunnel listener speaks %q", proto)
 	}
 
-	cancel()
-	tunneltest.Eventually(t, func() bool { return !ready() })
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatal(err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("run did not stop")
+	stop()
+	if c.ready() {
+		t.Fatal("ready after the stop")
 	}
 	<-s.CloseChan()
+}
+
+func edgeNode(name string) *corev1.Node {
+	return &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{edgev1.LabelEdgeAgent: edgev1.EdgeAgent2k8sEdge}}}
+}
+
+func (c *core) node(name string) *corev1.Node {
+	var n corev1.Node
+	c.api.Get(apitest.Nodes, "", name, &n)
+	return &n
+}
+
+// The controllers come and go, with the CRDs and the Lease; the tunnels stay.
+func TestTunnelsOutliveTheControllers(t *testing.T) {
+	c := newCore(t)
+	c.args = append(c.args, "-default-pod-cidr", "10.64.0.0/16")
+	c.api.Serve(edgev1.GroupName, false)
+	c.api.Put(edgeNode("edge-1"))
+	c.start()
+	s := c.tunnel("edge-1", "")
+	connected := func() bool {
+		cond := nodes.Condition(c.node("edge-1"), hub.ConditionEdgeConnected)
+		return cond != nil && cond.Status == corev1.ConditionTrue
+	}
+	tunneltest.Eventually(t, connected)
+
+	c.api.Serve(edgev1.GroupName, true)
+	tunneltest.Eventually(t, func() bool { return c.node("edge-1").Spec.PodCIDR != "" })
+
+	c.api.TakeLease("2k8s-edge", leader.LeaseName)
+	tunneltest.Eventually(t, func() bool { return c.api.LeaseHolder("2k8s-edge", leader.LeaseName) != "other" })
+	c.api.Put(edgeNode("edge-2"))
+	tunneltest.Eventually(t, func() bool { return c.node("edge-2").Spec.PodCIDR != "" })
+	if s.IsClosed() || !connected() {
+		t.Fatal("the tunnel went with the controllers")
+	}
+}
+
+// TestRBAC takes the hub through all it does, allowed no more than deploy/hub/rbac.yaml grants.
+func TestRBAC(t *testing.T) {
+	c := newCore(t)
+	grants := apitest.LoadGrants(t, "../../deploy/hub/rbac.yaml",
+		rbacv1.Subject{Kind: rbacv1.ServiceAccountKind, Namespace: "2k8s-edge", Name: "2k8s-hub"})
+	c.api.Authorize = func(r apitest.Request) bool {
+		ok := grants.Allow(r)
+		if !ok {
+			t.Errorf("not granted: %s", r)
+		}
+		return ok
+	}
+	const token = "abcdef.0123456789abcdef"
+	c.api.Users[token] = authnv1.UserInfo{Username: "system:bootstrap:abcdef", Groups: []string{"system:bootstrappers"}}
+
+	n := edgeNode("edge-1")
+	n.Labels[edgev1.LabelSite] = "berlin" // the hub makes the Site
+	n.Status.Conditions = []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}
+	c.api.Put(n)
+	c.api.Put(&edgev1.Site{ObjectMeta: metav1.ObjectMeta{Name: "paris"}, Spec: edgev1.SiteSpec{PodCIDR: "10.65.0.0/24"}})
+	c.api.Put(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "app", OwnerReferences: []metav1.OwnerReference{
+		{APIVersion: "apps/v1", Kind: "ReplicaSet", Name: "app", UID: "u", Controller: ptr.To(true)}}}, Spec: corev1.PodSpec{NodeName: "edge-1"}})
+	stop := c.start()
+	c.tunnel("edge-1", "")
+	c.tunnel("", token)
+	tunneltest.Eventually(t, func() bool {
+		return nodes.Condition(c.node("edge-1"), hub.ConditionEdgeConnected) != nil
+	})
+	c.api.Put(&edgev1.EdgeNodeUpgrade{ObjectMeta: metav1.ObjectMeta{Name: "u"}, Spec: edgev1.EdgeNodeUpgradeSpec{
+		Build: "b", Versions: edgev1.Versions{Kubelet: "v1.34.0", KubeAPI: "0.9.0"}}})
+	tunneltest.Eventually(t, func() bool { // at the second poll
+		return slices.ContainsFunc(c.api.Requests(), func(r apitest.Request) bool { return r.Subresource == "eviction" })
+	})
+	c.api.Put(edgeNode("edge-2")) // gets no podCIDR, which makes an event
+	tunneltest.Eventually(t, func() bool {
+		return slices.ContainsFunc(c.api.Requests(), func(r apitest.Request) bool { return r.Group == "events.k8s.io" })
+	})
+	stop()
+	// The same event again is a patch; the first repeat comes after podCIDRRetry, a minute.
+	unused := slices.DeleteFunc(grants.Unused(), func(s string) bool { return s == "patch events.events.k8s.io in default" })
+	if len(unused) > 0 {
+		t.Errorf("granted and not used:\n%s", strings.Join(unused, "\n"))
+	}
+}
+
+func TestDaemonSet(t *testing.T) {
+	var ds *appsv1.DaemonSet
+	var svc *corev1.Service
+	for _, o := range apitest.Decode(t, "../../deploy/hub/daemonset.yaml") {
+		switch o := o.(type) {
+		case *appsv1.DaemonSet:
+			ds = o
+		case *corev1.Service:
+			svc = o
+		}
+	}
+	pod, hubC := ds.Spec.Template.Spec, ds.Spec.Template.Spec.Containers[0]
+	if !pod.HostNetwork || *pod.TerminationGracePeriodSeconds < 65 {
+		t.Errorf("host network %v, grace %d s for a 60 s drain", pod.HostNetwork, *pod.TerminationGracePeriodSeconds)
+	}
+	if i := slices.IndexFunc(hubC.Env, func(e corev1.EnvVar) bool { return e.Name == "GOMEMLIMIT" }); i < 0 ||
+		hubC.Env[i].Value != "900MiB" || hubC.Resources.Limits.Memory().String() != "1Gi" {
+		t.Errorf("GOMEMLIMIT must stay below the memory limit: %+v, %+v", hubC.Env, hubC.Resources.Limits)
+	}
+	if svc.Name != "2k8s-hub-peers" || svc.Spec.ClusterIP != corev1.ClusterIPNone || svc.Namespace != ds.Namespace ||
+		!labels.SelectorFromSet(svc.Spec.Selector).Matches(labels.Set(ds.Spec.Template.Labels)) {
+		t.Errorf("peer Service %+v", svc)
+	}
+	// Every file the default flags and the args name is under a mount.
+	mounts := map[string]bool{}
+	for _, m := range hubC.VolumeMounts {
+		mounts[m.MountPath] = true
+	}
+	for _, f := range []string{"/etc/2k8s-hub/tls/tls.crt", "/etc/2k8s-hub/peer/ca.crt", strings.TrimPrefix(hubC.Args[0], "--client-ca=")} {
+		if !mounts[path.Dir(f)] {
+			t.Errorf("%s is not mounted: %v", f, mounts)
+		}
+	}
 }
 
 func TestRunBadFiles(t *testing.T) {
@@ -130,5 +272,11 @@ func TestRunBadFiles(t *testing.T) {
 	}
 	if err := run(context.Background(), []string{"-name", "a", "-kubeconfig", kc, "-client-ca", dir + "/missing"}); err == nil {
 		t.Fatal("missing CA accepted")
+	}
+	if err := run(context.Background(), []string{"-name", "a", "-leader-elect-lease-duration", "0"}); err == nil || !strings.Contains(err.Error(), "lease") {
+		t.Fatalf("a Lease of no time: %v", err)
+	}
+	if err := run(context.Background(), []string{"-default-pod-cidr", "10.0.0.0/30"}); err == nil {
+		t.Fatal("a range without room accepted")
 	}
 }

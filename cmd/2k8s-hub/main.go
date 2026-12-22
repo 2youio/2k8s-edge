@@ -1,4 +1,5 @@
-// Command 2k8s-hub terminates edge tunnels on a core node (stage S1).
+// Command 2k8s-hub terminates edge tunnels on a core node and, on one of them, runs the
+// controllers of Sites, podCIDRs and edge node upgrades.
 package main
 
 import (
@@ -9,23 +10,29 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
-	"github.com/prometheus/client_golang/prometheus/collectors"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/clientcmd"
+	ctrlmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 
+	"github.com/2youio/2k8s-edge/internal/controller/leader"
+	"github.com/2youio/2k8s-edge/internal/controller/podcidr"
 	"github.com/2youio/2k8s-edge/internal/hub"
+	"github.com/2youio/2k8s-edge/internal/logs"
 	"github.com/2youio/2k8s-edge/internal/tunnel"
 )
 
 func main() {
+	logs.Setup()
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 	if err := run(ctx, os.Args[1:]); err != nil {
@@ -48,22 +55,34 @@ func run(ctx context.Context, args []string) error {
 		peerCert    = fs.String("peer-cert", "/etc/2k8s-hub/peer/tls.crt", "peer certificate")
 		peerKey     = fs.String("peer-key", "/etc/2k8s-hub/peer/tls.key", "peer key")
 		peerCA      = fs.String("peer-ca", "/etc/2k8s-hub/peer/ca.crt", "hub CA for peers")
-		namespace   = fs.String("namespace", "2k8s-edge", "namespace of the peer Service")
+		namespace   = fs.String("namespace", "2k8s-edge", "namespace of the peer Service and the controllers' Lease")
 		peerService = fs.String("peer-service", "2k8s-hub-peers", "headless Service of the hubs")
 		apiserver   = fs.String("apiserver", "127.0.0.1:16443", "kube-apiserver address for edge streams")
 		health      = fs.String("health-listen", ":10445", "readiness and metrics listener")
 		kubeconfig  = fs.String("kubeconfig", "", "kubeconfig; in-cluster config when empty")
 		drain       = fs.Duration("drain", 60*time.Second, "spread of tunnel closes on stop")
 		debounce    = fs.Duration("debounce", 30*time.Second, "time a tunnel state must hold before EdgeConnected is written")
+		settle      = fs.Duration("controllers-delay", 45*time.Second, "time for the edges to be back before this hub may lead the controllers")
+		lease       = fs.Duration("leader-elect-lease-duration", 15*time.Second, "time after which the controllers of a dead leader move to another hub")
+
+		defaultRange netip.Prefix
 	)
+	fs.Func("default-pod-cidr", "IPv4 range of the podCIDRs of edge nodes without a Site's range; they get none when empty", func(s string) (err error) {
+		if s != "" {
+			defaultRange, err = podcidr.ParseRange(s)
+		}
+		return err
+	})
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if *name == "" {
 		return errors.New("--name or NODE_NAME is required")
 	}
-	log := slog.New(slog.NewJSONHandler(os.Stderr, nil)).With("hub", *name)
-	slog.SetDefault(log)
+	if *lease < time.Second { // a Lease holds whole seconds
+		return errors.New("--leader-elect-lease-duration must be 1s or more")
+	}
+	log := slog.With("hub", *name)
 
 	rc, err := clientcmd.BuildConfigFromFlags("", *kubeconfig)
 	if err != nil {
@@ -89,8 +108,7 @@ func run(ctx context.Context, args []string) error {
 		return err
 	}
 
-	reg := prometheus.NewRegistry()
-	reg.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
+	reg := prometheus.NewRegistry() // the Go and process metrics are in controller-runtime's
 	var d net.Dialer
 	peerDialer := &tls.Dialer{Config: peerClientTLS}
 	h := hub.New(hub.Config{
@@ -117,7 +135,7 @@ func run(ctx context.Context, args []string) error {
 		_, _ = w.Write([]byte("ok"))
 	})
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok")) })
-	mux.Handle("/metrics", promhttp.HandlerFor(reg, promhttp.HandlerOpts{}))
+	mux.Handle("/metrics", promhttp.HandlerFor(prometheus.Gatherers{reg, ctrlmetrics.Registry}, promhttp.HandlerOpts{}))
 	healthSrv := &http.Server{Addr: *health, Handler: mux, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
 	go func() { errc <- healthSrv.ListenAndServe() }()
 
@@ -136,6 +154,16 @@ func run(ctx context.Context, args []string) error {
 	watchCtx, stopWatch := context.WithCancel(context.Background())
 	defer stopWatch()
 	go func() { errc <- hub.WatchPeers(watchCtx, client, *namespace, *peerService, *peerPort, h.SetPeers) }()
+
+	// They stop as soon as this hub does, for another to lead during the drain.
+	leadCtx, stopLeading := context.WithCancel(ctx)
+	var controllers sync.WaitGroup
+	defer controllers.Wait()
+	defer stopLeading()
+	controllers.Go(func() {
+		leader.Run(leadCtx, leader.Config{REST: rc, Namespace: *namespace, Tunnels: h,
+			DefaultRange: defaultRange, Settle: *settle, LeaseDuration: *lease, Logger: log})
+	})
 
 	select {
 	case <-ctx.Done():

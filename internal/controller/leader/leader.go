@@ -1,0 +1,160 @@
+// Package leader runs 2k8s-hub's controllers on the one hub that holds their Lease. Whatever
+// ends them, the lost Lease or missing CRDs too, only starts them again: the hub's tunnels go on.
+package leader
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+	"log/slog"
+	"net/netip"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/client-go/discovery"
+	"k8s.io/client-go/rest"
+	"k8s.io/utils/clock"
+	"k8s.io/utils/ptr"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/config"
+	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
+
+	edgev1 "github.com/2youio/2k8s-edge/api/edge/v1alpha1"
+	"github.com/2youio/2k8s-edge/internal/controller/nodes"
+	"github.com/2youio/2k8s-edge/internal/controller/podcidr"
+	"github.com/2youio/2k8s-edge/internal/controller/site"
+	"github.com/2youio/2k8s-edge/internal/controller/upgrade"
+	"github.com/2youio/2k8s-edge/internal/tunnel"
+)
+
+// LeaseName is the Lease the hubs elect the leader with.
+const LeaseName = "2k8s-hub-controllers"
+
+const (
+	upgradePoll        = 5 * time.Second
+	upgradePendingPoll = 30 * time.Second
+	sitePeriod         = 30 * time.Second
+	podCIDRRetry       = time.Minute
+	// stopTimeout is how long reconciles may take to end before the Lease is released.
+	stopTimeout = 10 * time.Second
+)
+
+// Config configures the controllers.
+type Config struct {
+	REST *rest.Config
+	// Namespace holds the Lease.
+	Namespace string
+	Tunnels   nodes.Tunnels
+	// DefaultRange gives podCIDRs to nodes without a Site's range; without it they get none.
+	DefaultRange netip.Prefix
+	// Settle delays the first start: to a hub that has just started, edges on their way back
+	// to it, and those its peers hold, look disconnected.
+	Settle time.Duration
+	// LeaseDuration is how long a dead leader keeps the Lease.
+	LeaseDuration time.Duration
+	// MinBackoff and MaxBackoff bound the delay of another start; defaults 1 s and 1 min.
+	MinBackoff, MaxBackoff time.Duration
+	Logger                 *slog.Logger
+}
+
+// Run runs the controllers whenever this hub leads, until ctx ends; then it gives up the Lease.
+func Run(ctx context.Context, cfg Config) {
+	cfg.REST = rest.CopyConfig(cfg.REST)
+	cfg.REST.ContentType = "" // custom resources have no protobuf form
+	backoff := tunnel.Backoff{Min: cmp.Or(cfg.MinBackoff, time.Second), Max: cmp.Or(cfg.MaxBackoff, time.Minute)}
+	select {
+	case <-ctx.Done():
+		return
+	case <-time.After(cfg.Settle):
+	}
+	tunnel.Retry(ctx, backoff, cfg.lead, func(err error, d time.Duration) {
+		cfg.Logger.Warn("controllers stopped", "err", err, "retry_in", d)
+	})
+}
+
+// lead waits for the Lease and runs the controllers until something ends them. A manager
+// starts only once, so each call makes its own, with controllers that remember nothing.
+func (cfg Config) lead(ctx context.Context, up func()) error {
+	if err := checkCRDs(cfg.REST); err != nil {
+		return err
+	}
+	mgr, err := ctrl.NewManager(cfg.REST, ctrl.Options{
+		Scheme:                        nodes.Scheme(),
+		Metrics:                       metricsserver.Options{BindAddress: "0"}, // 2k8s-hub serves them
+		LeaderElection:                true,
+		LeaderElectionID:              LeaseName,
+		LeaderElectionNamespace:       cfg.Namespace,
+		LeaderElectionReleaseOnCancel: true,
+		LeaseDuration:                 &cfg.LeaseDuration,
+		RenewDeadline:                 ptr.To(cfg.LeaseDuration * 2 / 3),
+		RetryPeriod:                   ptr.To(cfg.LeaseDuration * 2 / 15),
+		GracefulShutdownTimeout:       ptr.To(stopTimeout),
+		// Names are taken for the life of the process.
+		Controller: config.Controller{SkipNameValidation: ptr.To(true)},
+		Cache: cache.Options{
+			DefaultTransform: cache.TransformStripManagedFields(),
+			ByObject:         map[client.Object]cache.ByObject{&corev1.Node{}: {Transform: slimNode}},
+		},
+	})
+	if err != nil {
+		return err
+	}
+	if err := cfg.setup(mgr); err != nil {
+		return err
+	}
+	up()
+	return mgr.Start(ctx)
+}
+
+func (cfg Config) setup(mgr ctrl.Manager) error {
+	reserved := podcidr.CalicoPools(mgr.GetAPIReader(), clock.RealClock{})
+	for _, r := range []interface{ SetupWithManager(ctrl.Manager) error }{
+		&upgrade.Reconciler{
+			Client: mgr.GetClient(), Pods: mgr.GetAPIReader(), Clock: clock.RealClock{}, Tunnels: cfg.Tunnels,
+			Recorder: mgr.GetEventRecorder("edgenodeupgrade"), Poll: upgradePoll, PendingPoll: upgradePendingPoll,
+		},
+		&site.StatusReconciler{Client: mgr.GetClient(), Tunnels: cfg.Tunnels, Reserved: reserved, Period: sitePeriod},
+		&site.SettingsReconciler{Client: mgr.GetClient()},
+		&podcidr.Allocator{
+			Client: mgr.GetClient(), Recorder: mgr.GetEventRecorder("edge-podcidr"),
+			DefaultRange: cfg.DefaultRange, Reserved: reserved, Retry: podCIDRRetry,
+		},
+	} {
+		if err := r.SetupWithManager(mgr); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// checkCRDs returns an error unless both CRDs are served. Without the check a leader would
+// hold the Lease and list every Node only to time out on the missing kinds.
+func checkCRDs(rc *rest.Config) error {
+	d, err := discovery.NewDiscoveryClientForConfig(rc)
+	if err != nil {
+		return err
+	}
+	for _, resource := range []string{"sites", "edgenodeupgrades"} {
+		gvr := edgev1.SchemeGroupVersion.WithResource(resource)
+		served, err := discovery.IsResourceEnabled(d, gvr)
+		if err != nil {
+			return err
+		}
+		if !served {
+			return fmt.Errorf("the CRD of %s is not installed", gvr.GroupResource())
+		}
+	}
+	return nil
+}
+
+var stripManagedFields = cache.TransformStripManagedFields()
+
+// slimNode drops what no controller reads, which is most of a Node.
+func slimNode(o any) (any, error) {
+	if n, ok := o.(*corev1.Node); ok {
+		n.Status = corev1.NodeStatus{Conditions: n.Status.Conditions}
+	}
+	return stripManagedFields(o)
+}

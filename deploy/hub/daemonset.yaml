@@ -1,0 +1,119 @@
+# 2k8s-hub on every core node, all active. The core install makes the Secrets (2k8s-hub-tls for
+# the NLB's name, 2k8s-hub-peer with ca.crt) and sets the image and, once decided, --default-pod-cidr.
+apiVersion: v1
+kind: Service
+metadata:
+  name: 2k8s-hub-peers
+  namespace: 2k8s-edge
+spec:
+  clusterIP: None
+  selector:
+    app.kubernetes.io/name: 2k8s-hub
+  ports:
+    - name: peer
+      port: 10444
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: 2k8s-hub
+  namespace: 2k8s-edge
+  labels:
+    app.kubernetes.io/name: 2k8s-hub
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: 2k8s-hub
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 1
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: 2k8s-hub
+    spec:
+      serviceAccountName: 2k8s-hub
+      hostNetwork: true
+      priorityClassName: system-node-critical
+      # The drain of the tunnels takes 60 s.
+      terminationGracePeriodSeconds: 90
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: node-role.kubernetes.io/edge
+                    operator: DoesNotExist
+      tolerations:
+        - operator: Exists
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: 2k8s-hub
+          image: 2k8s-hub
+          args:
+            - --client-ca=/etc/2k8s-hub/cluster/ca.crt
+          env:
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+            - name: GOMEMLIMIT
+              value: 900MiB
+          ports:
+            - name: tunnel
+              containerPort: 10443
+            - name: peer
+              containerPort: 10444
+            - name: health
+              containerPort: 10445
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: health
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: health
+            initialDelaySeconds: 10
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              memory: 1Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: tls
+              mountPath: /etc/2k8s-hub/tls
+              readOnly: true
+            - name: peer
+              mountPath: /etc/2k8s-hub/peer
+              readOnly: true
+            - name: cluster-ca
+              mountPath: /etc/2k8s-hub/cluster
+              readOnly: true
+      volumes:
+        - name: tls
+          secret:
+            secretName: 2k8s-hub-tls
+            defaultMode: 0440
+        - name: peer
+          secret:
+            secretName: 2k8s-hub-peer
+            defaultMode: 0440
+        # In every namespace; MicroK8s signs the kubelets' certificates with the same CA.
+        - name: cluster-ca
+          configMap:
+            name: kube-root-ca.crt

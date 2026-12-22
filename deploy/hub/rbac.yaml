@@ -1,0 +1,119 @@
+# What 2k8s-hub may do. cmd/2k8s-hub's TestRBAC fails on a missing or an unused rule.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: 2k8s-hub
+  namespace: 2k8s-edge
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: 2k8s-hub
+rules:
+  # Bootstrap tokens of joining nodes.
+  - apiGroups: [authentication.k8s.io]
+    resources: [tokenreviews]
+    verbs: [create]
+  # Cordons, target versions, podCIDRs, Site settings.
+  - apiGroups: [""]
+    resources: [nodes]
+    verbs: [get, list, watch, patch]
+  # EdgeConnected.
+  - apiGroups: [""]
+    resources: [nodes/status]
+    verbs: [patch]
+  # Drains.
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [list]
+  - apiGroups: [""]
+    resources: [pods/eviction]
+    verbs: [create]
+  - apiGroups: [edge.2you.io]
+    resources: [sites]
+    verbs: [list, watch, create]
+  - apiGroups: [edge.2you.io]
+    resources: [edgenodeupgrades]
+    verbs: [list, watch]
+  - apiGroups: [edge.2you.io]
+    resources: [sites/status, edgenodeupgrades/status]
+    verbs: [patch]
+  # Ranges that Sites must not overlap.
+  - apiGroups: [crd.projectcalico.org]
+    resources: [ippools]
+    verbs: [list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: 2k8s-hub
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: 2k8s-hub
+subjects:
+  - kind: ServiceAccount
+    name: 2k8s-hub
+    namespace: 2k8s-edge
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: 2k8s-hub
+  namespace: 2k8s-edge
+rules:
+  # The peers.
+  - apiGroups: [discovery.k8s.io]
+    resources: [endpointslices]
+    verbs: [list, watch]
+  # The controllers' leader. A create cannot be limited to a name.
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: [create]
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    resourceNames: [2k8s-hub-controllers]
+    verbs: [get, update]
+  # Leader election still writes core events, each a new one.
+  - apiGroups: [""]
+    resources: [events]
+    verbs: [create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: 2k8s-hub
+  namespace: 2k8s-edge
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: 2k8s-hub
+subjects:
+  - kind: ServiceAccount
+    name: 2k8s-hub
+    namespace: 2k8s-edge
+---
+# Events about Nodes and EdgeNodeUpgrades: those of cluster-scoped objects are in default.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: 2k8s-hub-events
+  namespace: default
+rules:
+  - apiGroups: [events.k8s.io]
+    resources: [events]
+    verbs: [create, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: 2k8s-hub-events
+  namespace: default
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: 2k8s-hub-events
+subjects:
+  - kind: ServiceAccount
+    name: 2k8s-hub
+    namespace: 2k8s-edge
