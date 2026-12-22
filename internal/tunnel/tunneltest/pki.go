@@ -2,6 +2,7 @@
 package tunneltest
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -13,6 +14,8 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -138,6 +141,44 @@ func NodeLeaf(node string) Leaf {
 func (i Issued) Write(t testing.TB, dir, name string) (cert, key string) {
 	t.Helper()
 	return Write(t, dir, name+".crt", i.CertPEM), Write(t, dir, name+".key", i.KeyPEM)
+}
+
+// WriteBoth writes the certificate and key to one file, as the kubelet does.
+func (i Issued) WriteBoth(t testing.TB, dir, name string) string {
+	t.Helper()
+	return Write(t, dir, name, slices.Concat(i.CertPEM, i.KeyPEM))
+}
+
+// FreeAddr returns an address of 127.0.0.1 that nothing listens on.
+func FreeAddr(t testing.TB) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	return ln.Addr().String()
+}
+
+// Run runs run, which must return nil soon after its ctx ends, until the test or the
+// returned func ends it.
+func Run(t testing.TB, run func(ctx context.Context) error) (stop func()) {
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- run(ctx) }()
+	stop = sync.OnceFunc(func() {
+		cancel()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Error(err)
+			}
+		case <-time.After(20 * time.Second):
+			t.Error("run did not stop")
+		}
+	})
+	t.Cleanup(stop)
+	return stop
 }
 
 // Eventually fails t unless cond becomes true within 10 seconds.

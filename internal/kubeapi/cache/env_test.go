@@ -28,7 +28,7 @@ type env struct {
 	t     *testing.T
 	api   *fakeAPI
 	up    *httptest.Server
-	tun   *tunnel
+	tun   *fakeTunnel
 	dir   string
 	store *Store
 	cache *Cache

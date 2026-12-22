@@ -18,6 +18,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/serializer/streaming"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/apimachinery/pkg/watch"
+
+	"github.com/2youio/2k8s-edge/internal/tunnel"
 )
 
 // errOffline wraps a failure to reach the apiserver at all.
@@ -262,15 +264,17 @@ func (c *Cache) storeList(s *selection, list runtime.Object, rv, base uint64) er
 // reflect keeps s current from one upstream watch until ctx ends: it resumes
 // from the set's resourceVersion and re-lists only when that is refused.
 func (c *Cache) reflect(ctx context.Context, s *selection) {
-	backoff := c.cfg.MinBackoff
+	backoff := tunnel.Backoff{Min: c.cfg.MinBackoff, Max: c.cfg.MaxBackoff}
+	var delay time.Duration
 	var logged string // the kind of error logged last
 	for {
 		held, err := c.reflectOnce(ctx, s)
 		if ctx.Err() != nil {
 			return
 		}
-		if held > backoff {
-			backoff, logged = c.cfg.MinBackoff, "" // not a failed attempt
+		if held > max(delay, backoff.Min) { // not a failed attempt
+			backoff.Reset()
+			logged = ""
 		}
 		if err != nil {
 			if kind := errorKind(err); kind != logged {
@@ -282,12 +286,15 @@ func (c *Cache) reflect(ctx context.Context, s *selection) {
 				return
 			}
 		}
+		if c.offline() { // a try costs nothing: be there when the tunnel is back
+			backoff.Reset()
+		}
+		delay = backoff.Next()
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(wait.Jitter(backoff/2, 1)):
+		case <-time.After(delay):
 		}
-		backoff = min(2*backoff, c.cfg.MaxBackoff)
 	}
 }
 

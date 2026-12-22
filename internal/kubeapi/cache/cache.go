@@ -174,6 +174,10 @@ func http1Only(rt http.RoundTripper) http.RoundTripper {
 	return t
 }
 
+// EndWatches ends every watch, local and upstream, and any new one: they would hold up a
+// server that is to stop. Reads go on until Close.
+func (c *Cache) EndWatches() { c.stop() }
+
 // Close stops every upstream watch and waits for them.
 func (c *Cache) Close() {
 	c.stop()

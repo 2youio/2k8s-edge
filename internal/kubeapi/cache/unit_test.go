@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	edgetunnel "github.com/2youio/2k8s-edge/internal/tunnel"
+	"github.com/2youio/2k8s-edge/internal/tunnel"
 	"github.com/2youio/2k8s-edge/internal/tunnel/tunneltest"
 	bolt "go.etcd.io/bbolt"
 	corev1 "k8s.io/api/core/v1"
@@ -445,8 +445,7 @@ func kubeletCert(t *testing.T, ca *tunneltest.CA) (path string, rotate func(node
 	path = filepath.Join(dir, file)
 	return path, func(node string, age time.Duration) {
 		t.Helper()
-		cert := ca.Issue(t, tunneltest.NodeLeaf(node))
-		tunneltest.Write(t, dir, file, append(cert.CertPEM, cert.KeyPEM...))
+		ca.Issue(t, tunneltest.NodeLeaf(node)).WriteBoth(t, dir, file)
 		mod := time.Now().Add(-age)
 		if err := os.Chtimes(path, mod, mod); err != nil {
 			t.Fatal(err)
@@ -456,7 +455,7 @@ func kubeletCert(t *testing.T, ca *tunneltest.CA) (path string, rotate func(node
 
 func TestKubeletNameFollowsRotation(t *testing.T) {
 	path, rotate := kubeletCert(t, tunneltest.NewCA(t, "ca"))
-	name := CommonName(edgetunnel.KeyPairLoader(path, path))
+	name := CommonName(tunnel.KeyPairLoader(path, path))
 	if _, err := name(); err == nil {
 		t.Fatal("missing file read")
 	}
@@ -484,7 +483,7 @@ func TestKubeletTransportFollowsRotation(t *testing.T) {
 	defer srv.Close()
 	defer srv.CloseClientConnections()
 	base := srv.Client().Transport.(*http.Transport)
-	hc := &http.Client{Transport: KubeletTransport(edgetunnel.KeyPairLoader(path, path), base)}
+	hc := &http.Client{Transport: KubeletTransport(tunnel.KeyPairLoader(path, path), base)}
 	if _, err := hc.Get(srv.URL); err == nil {
 		t.Fatal("request without a certificate")
 	}

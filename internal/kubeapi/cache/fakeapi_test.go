@@ -485,20 +485,20 @@ func (f *fakeAPI) serveWatch(w http.ResponseWriter, r *http.Request, fp fakePath
 	}
 }
 
-// tunnel is the upstream RoundTripper with a switch to cut it, which also
+// fakeTunnel is the upstream RoundTripper with a switch to cut it, which also
 // breaks every response in flight.
-type tunnel struct {
+type fakeTunnel struct {
 	base http.RoundTripper
 	down atomic.Bool
 	mu   sync.Mutex
 	open map[*context.CancelFunc]struct{}
 }
 
-func newTunnel(base http.RoundTripper) *tunnel {
-	return &tunnel{base: base, open: map[*context.CancelFunc]struct{}{}}
+func newTunnel(base http.RoundTripper) *fakeTunnel {
+	return &fakeTunnel{base: base, open: map[*context.CancelFunc]struct{}{}}
 }
 
-func (t *tunnel) RoundTrip(r *http.Request) (*http.Response, error) {
+func (t *fakeTunnel) RoundTrip(r *http.Request) (*http.Response, error) {
 	if t.down.Load() {
 		return nil, errors.New("tunnel down")
 	}
@@ -516,7 +516,7 @@ func (t *tunnel) RoundTrip(r *http.Request) (*http.Response, error) {
 	return resp, nil
 }
 
-func (t *tunnel) forget(cancel *context.CancelFunc) {
+func (t *fakeTunnel) forget(cancel *context.CancelFunc) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if _, ok := t.open[cancel]; ok {
@@ -526,7 +526,7 @@ func (t *tunnel) forget(cancel *context.CancelFunc) {
 }
 
 // set cuts (true) or restores the tunnel.
-func (t *tunnel) set(down bool) {
+func (t *fakeTunnel) set(down bool) {
 	t.down.Store(down)
 	if !down {
 		return
@@ -540,7 +540,7 @@ func (t *tunnel) set(down bool) {
 }
 
 // with returns a tunnel sharing t's switch but adding header.
-func (t *tunnel) with(header http.Header) http.RoundTripper {
+func (t *fakeTunnel) with(header http.Header) http.RoundTripper {
 	return roundTripperFunc(func(r *http.Request) (*http.Response, error) {
 		r = r.Clone(r.Context())
 		for k, v := range header {

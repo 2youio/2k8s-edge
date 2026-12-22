@@ -1194,6 +1194,22 @@ func TestOfflineRetriesLogOnce(t *testing.T) {
 	}
 }
 
+func TestWatchResumesWithTheTunnel(t *testing.T) {
+	var down atomic.Bool
+	e := newEnv(t, func(c *Config) { c.Offline, c.MaxBackoff = down.Load, time.Minute })
+	w := e.watch(e.token("kube-system:a"), configMaps+"?watch=1&resourceVersion=100")
+	e.waitWatches(1)
+	down.Store(true)
+	e.up.CloseClientConnections()
+	time.Sleep(time.Second) // enough for the backoff to grow
+	e.api.put(configMap("kube-system", "one", nil))
+	down.Store(false)
+	back := time.Now()
+	if ev := w.next(); ev.Type != "ADDED" || time.Since(back) > 300*time.Millisecond {
+		t.Fatalf("event after %s: %+v", time.Since(back), ev)
+	}
+}
+
 func TestClockAheadOfToken(t *testing.T) {
 	e := newEnv(t, func(c *Config) { c.Now = func() time.Time { return time.Now().Add(2 * time.Hour) } })
 	tok := e.token("kube-system:a")
