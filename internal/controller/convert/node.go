@@ -35,7 +35,8 @@ var ownKeys = []string{edgev1.LabelEdgeAgent, edgev1.AnnotationTargetVersion, ed
 	edgev1.LabelConversion}
 
 // ownConditions are written by 2k8s-hub and the node agent.
-var ownConditions = []corev1.NodeConditionType{edgev1.ConditionEdgeConnected, edgev1.ConditionEdgeSoftwareCurrent}
+var ownConditions = []corev1.NodeConditionType{edgev1.ConditionEdgeConnected, edgev1.ConditionEdgeSoftwareCurrent,
+	edgev1.ConditionEdgeKubeletUnreachable}
 
 // Prepare notes on a KubeEdge node, before it is switched, what it will get.
 func (s *Settings) Prepare(n *corev1.Node) {

@@ -34,7 +34,7 @@ rules:
   - apiGroups: [""]
     resources: [nodes]
     verbs: [get, list, watch, patch]
-  # EdgeConnected.
+  # EdgeConnected, EdgeKubeletUnreachable.
   - apiGroups: [""]
     resources: [nodes/status]
     verbs: [patch]

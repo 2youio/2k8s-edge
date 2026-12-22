@@ -76,6 +76,9 @@ const (
 	ConditionEdgeConnected = "EdgeConnected"
 	// ConditionEdgeSoftwareCurrent says whether the node runs its target versions and config.
 	ConditionEdgeSoftwareCurrent = "EdgeSoftwareCurrent"
+	// ConditionEdgeKubeletUnreachable says that the core cannot dial the node's kubelet by the
+	// Node's address and port, and why. A node that never had the problem has no such condition.
+	ConditionEdgeKubeletUnreachable = "EdgeKubeletUnreachable"
 
 	// LabelEdgeRole marks edge nodes of every kind. A kubelet may not set it: 2k8s-hub does.
 	LabelEdgeRole = "node-role.kubernetes.io/edge"
@@ -90,6 +93,13 @@ const (
 // kubelets' config have another. The hosts of the control plane dial nothing else on it: neither
 // Kubernetes, its distributions nor IANA's registry use it.
 const KubeletPort = 10450
+
+// Reasons of the EdgeKubeletUnreachable condition.
+const (
+	ReasonAddressShared = "AddressShared"
+	ReasonOtherPort     = "OtherPort"
+	ReasonReachable     = "Reachable"
+)
 
 // NodeUserPrefix and NodesGroup are the user and the group of a node's certificate.
 const (

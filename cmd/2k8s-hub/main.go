@@ -185,7 +185,7 @@ func run(ctx context.Context, args []string) error {
 	controllers.Go(func() {
 		leader.Run(leadCtx, leader.Config{REST: rc, Namespace: *namespace, Tunnels: h,
 			CANamespaces: certs.caNamespaces, APIServer: func(ctx context.Context) (*x509.Certificate, error) { return apiserverCert(ctx, apiserverAt.Dial) },
-			DefaultRange: defaultRange, MaintenanceTaint: *maintenance, Settle: *settle, LeaseDuration: *lease, Logger: log})
+			DefaultRange: defaultRange, KubeletPort: int(kubelets.redirect.Port), MaintenanceTaint: *maintenance, Settle: *settle, LeaseDuration: *lease, Logger: log})
 	})
 
 	select {

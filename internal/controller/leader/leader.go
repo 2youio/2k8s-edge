@@ -32,6 +32,7 @@ import (
 	"github.com/2youio/2k8s-edge/internal/controller/autonomy"
 	"github.com/2youio/2k8s-edge/internal/controller/convert"
 	"github.com/2youio/2k8s-edge/internal/controller/csr"
+	"github.com/2youio/2k8s-edge/internal/controller/kubeletaddress"
 	"github.com/2youio/2k8s-edge/internal/controller/nodegroup"
 	"github.com/2youio/2k8s-edge/internal/controller/nodes"
 	"github.com/2youio/2k8s-edge/internal/controller/podcidr"
@@ -69,6 +70,8 @@ type Config struct {
 	APIServer func(ctx context.Context) (*x509.Certificate, error)
 	// DefaultRange gives podCIDRs to nodes without a Site's range; without it they get none.
 	DefaultRange netip.Prefix
+	// KubeletPort is the port that the kubelets of all edge nodes should have.
+	KubeletPort int
 	// MaintenanceTaint is the key of the taint that takes DaemonSets off a node; it has a default.
 	MaintenanceTaint string
 	// Settle delays the first start: to a hub that has just started, edges on their way back
@@ -178,6 +181,7 @@ func (cfg Config) setup(mgr ctrl.Manager, crds discovery.DiscoveryInterface, kub
 		&site.SettingsReconciler{Client: mgr.GetClient()},
 		podCIDRs,
 		&autonomy.Reconciler{Nodes: mgr.GetClient(), Pods: pods, MinBackoff: time.Second, MaxBackoff: time.Minute},
+		&kubeletaddress.Reconciler{Client: mgr.GetClient(), Recorder: mgr.GetEventRecorder("edge-kubelet-address"), Port: cfg.KubeletPort},
 		&csr.Reconciler{Client: mgr.GetClient(), CA: ca.Load, APIServer: cfg.APIServer},
 		&csr.NodeReconciler{Client: mgr.GetClient(), Tunnels: cfg.Tunnels},
 	}
@@ -248,7 +252,8 @@ var stripManagedFields = cache.TransformStripManagedFields()
 func slimNode(o any) (any, error) {
 	if n, ok := o.(*corev1.Node); ok {
 		n.Status = corev1.NodeStatus{Conditions: n.Status.Conditions, Addresses: n.Status.Addresses,
-			NodeInfo: corev1.NodeSystemInfo{KubeletVersion: n.Status.NodeInfo.KubeletVersion}}
+			DaemonEndpoints: n.Status.DaemonEndpoints,
+			NodeInfo:        corev1.NodeSystemInfo{KubeletVersion: n.Status.NodeInfo.KubeletVersion}}
 	}
 	return stripManagedFields(o)
 }
