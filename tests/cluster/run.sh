@@ -7,7 +7,7 @@ cd "$(dirname "$0")/../.."
 here=tests/cluster
 
 usage() {
-    echo "usage: $here/run.sh [--keep] [--sites] [--with hubs|kubeedge|upgrade] kind|k3s|microk8s <Kubernetes minor version, such as 1.37>" >&2
+    echo "usage: $here/run.sh [--keep] [--sites] [--with conformance|hubs|kubeedge|upgrade] kind|k3s|microk8s <Kubernetes minor version, such as 1.37>" >&2
     echo "       $here/run.sh clean" >&2
     exit 2
 }
@@ -20,7 +20,7 @@ while :; do
     --keep) keep=yes ;;
     --sites) sites=yes ;; # two more edge nodes
     --with) # another test, in a file of its own
-        case ${2:-} in hubs | kubeedge | upgrade) with=$2 ;; *) usage ;; esac
+        case ${2:-} in conformance | hubs | kubeedge | upgrade) with=$2 ;; *) usage ;; esac
         shift
         ;;
     *) break ;;
@@ -48,6 +48,7 @@ if [ "$*" = clean ]; then
 fi
 [ $# -eq 2 ] || usage
 distribution=$1
+[ "$with" != conformance ] || [ "$keep $distribution" = "yes kind" ] || usage
 
 # Each minor version: the node image of kind, also used as the edge's host, and that of k3s.
 case $2 in
@@ -81,6 +82,11 @@ site_status() { [ "$(kubectl get site "$1" -o 'jsonpath={.status.nodes} {.status
 # address <node> is its InternalIP.
 address() { kubectl get node "$1" -o 'jsonpath={.status.addresses[?(@.type=="InternalIP")].address}'; }
 pod_range() { kubectl get node "$1" -o 'jsonpath={.spec.podCIDR}'; }
+# connect_pods <container> <node> <container> <node> does what a CNI that connects nodes does.
+connect_pods() {
+    docker exec "$1" ip route add "$(pod_range "$4")" via "$(address "$4")"
+    docker exec "$3" ip route add "$(pod_range "$2")" via "$(address "$2")"
+}
 site_labels() { echo "topology.2you.io/site=$1,topology.kubernetes.io/zone=$1"; }
 case $distribution in
 kind)
@@ -411,10 +417,20 @@ END
     wait_for 60 kubectl wait --for=condition=EdgeConnected "node/$2" --timeout=5s
 }
 join_node "$edge" edge-1 "$labels"
+if [ "$with" = conformance ]; then # its tests take two nodes whose pods reach each other for granted
+    start_host "$edge-2" edge-2
+    join_node "$edge-2" edge-2 "$labels"
+    connect_pods "$edge" edge-1 "$edge-2" edge-2
+fi
 for ds in cni-edge kube-proxy-edge coredns-edge; do
     kubectl -n kube-system rollout status "daemonset/$ds" --timeout=180s
 done
 kubectl get nodes -o wide
+if [ "$with" = conformance ]; then
+    wait_for 180 kubectl -n 2k8s-edge wait --for=condition=edge.2you.io/PodAccess pod -l app.kubernetes.io/name=2k8s-hub --timeout=5s
+    echo "=== ready for tests/conformance: $distribution $2"
+    exit
+fi
 
 step "no other way between the core and the edge"
 edge_ip=$(docker inspect -f "{{(index .NetworkSettings.Networks \"$edge_net\").IPAddress}}" "$edge")
@@ -740,9 +756,7 @@ if [ -n "$sites" ]; then
     if on_other; then
         fail "a pod on edge-1 reaches one on edge-3, which this CNI does not connect"
     fi
-    # What a CNI that connects them does.
-    docker exec "$edge" ip route add "$(pod_range edge-3)" via "$(address edge-3)"
-    docker exec "$edge-3" ip route add "$(pod_range edge-1)" via "$(address edge-1)"
+    connect_pods "$edge" edge-1 "$edge-3" edge-3
     wait_for 30 on_other
     wait_for 60 both_answer
 

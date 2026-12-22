@@ -35,6 +35,9 @@ tell its namespaces from the run's.
 | `conformance` | 395, all but serial | 2 | 8 | 3 h |
 | `serial` | 29, evicts pods and fills nodes: needs `-allow-disruptive` | 2 | 1 | 3 h |
 
+The workflow `conformance` runs the last two on clusters of `tests/cluster/run.sh --keep --with conformance`; it is
+started by hand, before a release, and keeps the results of each run.
+
 Nobody has measured the times yet; `-limit` and `-procs` change them. Pulling the
 images and the clean-up come on top.
 

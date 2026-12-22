@@ -1,0 +1,58 @@
+# All conformance tests, on two edge nodes of one site. Takes hours: started by hand, before a release.
+name: conformance
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  conformance:
+    name: ${{ matrix.profile }} ${{ matrix.kubernetes }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 260
+    strategy:
+      fail-fast: false
+      matrix:
+        kubernetes: ['1.37', '1.34']
+        profile: [conformance, serial]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: .go-version
+      - name: Install kind
+        run: |
+          curl -fsSL --proto '=https' --retry 5 -o kind https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64
+          echo 'aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d  kind' | sha256sum -c
+          sudo install kind /usr/local/bin/kind
+          rm kind
+      - run: tests/cluster/run.sh --keep --with conformance kind ${{ matrix.kubernetes }}
+        timeout-minutes: 30
+        env:
+          LOGS: ${{ runner.temp }}/logs
+      - name: The profile ${{ matrix.profile }}
+        timeout-minutes: 215
+        run: |
+          go run ./tests/conformance run -kubeconfig dist/kubeconfig -context kind-2k8s-edge-test \
+            -confirm-test-cluster kind-2k8s-edge-test -profile ${{ matrix.profile }} -allow-disruptive \
+            -core-reaches-pods yes -results "$RUNNER_TEMP/logs/conformance"
+      - name: Logs of the nodes
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/logs"
+          cd "$RUNNER_TEMP/logs"
+          for host in 2k8s-edge-test-edge 2k8s-edge-test-edge-2; do
+            docker exec "$host" journalctl --no-pager >"$host-journal.txt" || :
+          done
+          docker exec 2k8s-edge-test-control-plane sh -c 'tail -n +1 /var/log/pods/2k8s-edge_*/*/*.log' >hub.txt || :
+          df -h >df.txt
+      - name: Keep the results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.profile }}-${{ matrix.kubernetes }}
+          path: ${{ runner.temp }}/logs
+          retention-days: 30
