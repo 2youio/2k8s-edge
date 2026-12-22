@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"log"
+	"maps"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
@@ -130,6 +131,7 @@ func New(cfg Config) (*Cache, error) {
 	c.wg.Go(func() { wait.UntilWithContext(c.ctx, c.prune, time.Hour) })
 	if cfg.KubeletTransport != nil {
 		c.wg.Go(func() { c.keepKeys(c.ctx) })
+		c.wg.Go(func() { wait.UntilWithContext(c.ctx, c.dropGoneTokens, time.Minute) })
 	}
 	return c, nil
 }
@@ -142,6 +144,11 @@ func (c *Cache) prune(context.Context) {
 		c.cfg.Logf("cache: pruning tokens: %v", err)
 	}
 	c.pruneCredentials(now, gone)
+	tokens, err := c.cfg.Store.issuedTokens()
+	maps.DeleteFunc(tokens, func(_ string, t issuedToken) bool { return now.Before(t.Expiry) })
+	if err = errors.Join(err, c.cfg.Store.dropIssued(maps.Keys(tokens))); err != nil {
+		c.cfg.Logf("cache: pruning issued tokens: %v", err)
+	}
 	if c.offline() {
 		return // it could not be fetched again
 	}
@@ -212,6 +219,7 @@ func (c *Cache) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	tokenOf, isTokenRequest := tokenRequestPath(r)
 	req, ok := parseRequest(r)
 	switch {
 	case impersonating(r.Header) || cl.expired(c.now()):
@@ -219,6 +227,8 @@ func (c *Cache) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		c.passthrough(w, r, cl)
 	case !isResource && c.cfg.NonResource != nil:
 		c.cfg.NonResource(w, r, caller{c, cl})
+	case isTokenRequest && cl.kubelet():
+		c.serveTokenRequest(w, r, cl, tokenOf)
 	case !ok:
 		c.passthrough(w, r, cl)
 	case req.verb == verbWatch:

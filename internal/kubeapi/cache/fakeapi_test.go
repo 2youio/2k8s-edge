@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	authnv1 "k8s.io/api/authentication/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -98,13 +99,15 @@ type fakeAPI struct {
 	activeWatch map[string]int // user|path|query → open watches
 	watchTotal  atomic.Int64
 	issuer      *satokentest.Issuer
+	// lifetime is how long issued tokens are good for; their status says expirationSeconds.
+	lifetime time.Duration
 }
 
 func newFakeAPI(t testing.TB) *fakeAPI {
 	return &fakeAPI{
 		objs: map[string]map[string]runtime.Object{}, users: map[string]string{},
 		deny: map[string]bool{}, changed: make(chan struct{}), activeWatch: map[string]int{},
-		rv: 100, issuer: satokentest.New(t),
+		rv: 100, issuer: satokentest.New(t), lifetime: 365 * 24 * time.Hour,
 	}
 }
 
@@ -288,6 +291,10 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.issuer.ServeHTTP(w, r)
 		return
 	}
+	if sa, ok := tokenRequestPath(r); ok {
+		f.issueToken(w, r, sa, body)
+		return
+	}
 	fp, ok := parseFakePath(r.URL.Path)
 	if !ok {
 		f.status(w, r, apierrors.NewNotFound(schema.GroupResource{}, r.URL.Path))
@@ -432,6 +439,32 @@ func (f *fakeAPI) serveWrite(w http.ResponseWriter, r *http.Request, fp fakePath
 		return
 	}
 	f.write(w, r, http.StatusOK, obj.DeepCopyObject())
+}
+
+// issueToken answers a TokenRequest as the apiserver does, and accepts the token.
+func (f *fakeAPI) issueToken(w http.ResponseWriter, r *http.Request, sa Identity, body []byte) {
+	obj, err := decode(body)
+	if err != nil {
+		f.status(w, r, apierrors.NewBadRequest(err.Error()))
+		return
+	}
+	tr := obj.(*authnv1.TokenRequest)
+	f.mu.Lock()
+	code := f.writeStatus
+	f.mu.Unlock()
+	if code != 0 {
+		f.status(w, r, apierrors.NewGenericServerResponse(code, "create", schema.GroupResource{}, "", "", 0, false))
+		return
+	}
+	if len(tr.Spec.Audiences) == 0 {
+		tr.Spec.Audiences = []string{satokentest.URL}
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	tr.Status.Token = f.issuer.Token(string(sa), time.Now().Add(f.lifetime), tr.Spec.Audiences...)
+	tr.Status.ExpirationTimestamp = metav1.NewTime(time.Now().Add(time.Duration(*tr.Spec.ExpirationSeconds) * time.Second))
+	f.users[tr.Status.Token] = string(sa)
+	f.write(w, r, http.StatusCreated, tr)
 }
 
 func (f *fakeAPI) serveWatch(w http.ResponseWriter, r *http.Request, fp fakePath, user string) {

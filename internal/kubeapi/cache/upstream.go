@@ -111,6 +111,11 @@ func (c *Cache) upstream(ctx context.Context, cl *client, sel selector, q url.Va
 // get gets path, escaped, with cl's credentials. Any answer is a response; failing to
 // reach the apiserver in time is errOffline.
 func (c *Cache) get(ctx context.Context, cl *client, path string, q url.Values, h http.Header, background bool) (*http.Response, error) {
+	return c.do(ctx, cl, http.MethodGet, path, q, h, nil, background)
+}
+
+// do is get with a method and a body.
+func (c *Cache) do(ctx context.Context, cl *client, method, path string, q url.Values, h http.Header, body io.Reader, background bool) (*http.Response, error) {
 	if c.offline() {
 		return nil, errOffline{errors.New("tunnel down")}
 	}
@@ -120,7 +125,7 @@ func (c *Cache) get(ctx context.Context, cl *client, path string, q url.Values, 
 	u := c.cfg.Server.JoinPath(path)
 	u.RawQuery = q.Encode()
 	ctx, cancel := context.WithCancel(ctx)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	req, err := http.NewRequestWithContext(ctx, method, u.String(), body)
 	if err != nil {
 		cancel()
 		return nil, err

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"iter"
 	"log"
 	"os"
 	"runtime/debug"
@@ -26,6 +27,7 @@ var (
 	bucketIDs     = []byte("ids")
 	bucketOpen    = []byte("open") // there while the file is in use
 	bucketState   = []byte("state")
+	bucketIssued  = []byte("issued")
 	bucketObjects = []byte("o")
 	keyMeta       = []byte("meta")
 	keyUsed       = []byte("used")
@@ -117,6 +119,9 @@ type change struct {
 // errDamaged says that a cache file cannot be used any more.
 var errDamaged = errors.New("damaged cache file")
 
+// fileMode lets only the owner at the Secrets and tokens in the file.
+const fileMode = 0o600
+
 // openSound opens the file and creates its buckets. After an unclean stop it
 // checks all of the file: bbolt panics on a bad page, or faults past its end.
 func openSound(path string) (db *bolt.DB, err error) {
@@ -126,7 +131,10 @@ func openSound(path string) (db *bolt.DB, err error) {
 			db, err = nil, fmt.Errorf("%w: %v", errDamaged, r)
 		}
 	}()
-	db, err = bolt.Open(path, 0o600, &bolt.Options{Timeout: 5 * time.Second})
+	if err := os.Chmod(path, fileMode); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	db, err = bolt.Open(path, fileMode, &bolt.Options{Timeout: 5 * time.Second})
 	if err != nil {
 		if errors.Is(err, berrors.ErrInvalid) || errors.Is(err, berrors.ErrChecksum) ||
 			errors.Is(err, berrors.ErrVersionMismatch) || strings.Contains(err.Error(), "file size too small") {
@@ -136,7 +144,7 @@ func openSound(path string) (db *bolt.DB, err error) {
 	}
 	if err = db.View(func(tx *bolt.Tx) error { return check(tx, path) }); err == nil {
 		err = db.Update(func(tx *bolt.Tx) error {
-			for _, b := range [][]byte{bucketTokens, bucketIDs, bucketOpen, bucketState} {
+			for _, b := range [][]byte{bucketTokens, bucketIDs, bucketOpen, bucketState, bucketIssued} {
 				if _, err := tx.CreateBucketIfNotExists(b); err != nil {
 					return err
 				}
@@ -283,6 +291,47 @@ func (s *Store) putRecord(bucket []byte, key string, v any) error {
 		return err
 	}
 	return s.update(func(tx *bolt.Tx) error { return tx.Bucket(bucket).Put([]byte(key), data) })
+}
+
+// issued returns the token kept under key, a zero one if there is none.
+func (s *Store) issued(key string) (t issuedToken, err error) {
+	err = s.record(bucketIssued, key, &t)
+	return t, err
+}
+
+// putIssued keeps t under key, unless what is there expires later.
+func (s *Store) putIssued(key string, t issuedToken) error {
+	if have, err := s.issued(key); err != nil || have.Expiry.After(t.Expiry) {
+		return err
+	}
+	return s.putRecord(bucketIssued, key, t)
+}
+
+func (s *Store) issuedTokens() (map[string]issuedToken, error) {
+	tokens := map[string]issuedToken{}
+	err := s.view(func(tx *bolt.Tx) error {
+		return tx.Bucket(bucketIssued).ForEach(func(k, v []byte) error {
+			var t issuedToken
+			mustDecode(v, &t)
+			tokens[string(k)] = t
+			return nil
+		})
+	})
+	return tokens, err
+}
+
+func (s *Store) dropIssued(keys iter.Seq[string]) error {
+	for range keys {
+		return s.update(func(tx *bolt.Tx) error {
+			for k := range keys {
+				if err := tx.Bucket(bucketIssued).Delete([]byte(k)); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+	}
+	return nil // no write for nothing
 }
 
 // selBucket returns the selection's bucket, nil when it is not stored.
