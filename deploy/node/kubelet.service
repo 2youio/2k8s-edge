@@ -1,0 +1,25 @@
+[Unit]
+Description=kubelet of a 2k8s-edge node
+Wants=network-online.target containerd.service 2k8s-kube-api.service
+After=network-online.target containerd.service 2k8s-kube-api.service
+StartLimitIntervalSec=0
+
+[Service]
+# The first is join.sh's; the second comes with the config that the node agent applies.
+EnvironmentFile=/opt/2k8s-edge/etc/node.env
+EnvironmentFile=-/opt/2k8s-edge/etc/kubelet-config/env
+ExecStart=/opt/2k8s-edge/bin/kubelet \
+    --config=/opt/2k8s-edge/etc/kubelet-config/config.yaml \
+    --bootstrap-kubeconfig=/etc/2k8s-kube-api/bootstrap-kubeconfig \
+    --kubeconfig=/var/lib/kubelet/kubeconfig \
+    --cert-dir=/var/lib/kubelet/pki \
+    --hostname-override=${NODE_NAME} \
+    --node-labels=${NODE_LABELS} \
+    --register-with-taints=${NODE_TAINTS} \
+    --resolv-conf=${RESOLV_CONF} \
+    $KUBELET_EXTRA_ARGS
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

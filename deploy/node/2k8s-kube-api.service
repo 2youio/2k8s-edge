@@ -1,0 +1,19 @@
+[Unit]
+Description=API proxy and node agent of a 2k8s-edge node
+Wants=network-online.target
+After=network-online.target
+# Ten failed starts take about a minute; then the version before gets its turn.
+StartLimitIntervalSec=300
+StartLimitBurst=10
+OnFailure=2k8s-kube-api-failed.service
+
+[Service]
+EnvironmentFile=/opt/2k8s-edge/etc/node.env
+ExecStart=/opt/2k8s-edge/bin/2k8s-kube-api \
+    --hub-url=${HUB_URL} \
+    --bootstrap-token-file=/etc/2k8s-kube-api/bootstrap-token
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

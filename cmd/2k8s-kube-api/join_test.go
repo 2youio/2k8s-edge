@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -320,4 +321,48 @@ func TestJoin(t *testing.T) {
 		list, err := core.CertificatesV1().CertificateSigningRequests().List(ctx, metav1.ListOptions{})
 		return err == nil && len(list.Items) == 0
 	})
+}
+
+// TestHostFilesUseKnownFlags parses the flags that the units and join.sh pass.
+func TestHostFilesUseKnownFlags(t *testing.T) {
+	flags := regexp.MustCompile(` --([a-z-]+)(=?)`)
+	for file, args := range map[string][]string{
+		"2k8s-kube-api.service":        nil,
+		"2k8s-kube-api-failed.service": {agent.RollbackCommand},
+		"join.sh":                      {checkCommand},
+	} {
+		b, err := os.ReadFile("../../deploy/node/" + file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := flags.FindAllStringSubmatch(string(b), -1)
+		if len(found) == 0 {
+			t.Errorf("%s: no flags", file)
+		}
+		for _, m := range found {
+			switch {
+			case m[2] != "":
+				args = append(args, "-"+m[1]+"=1s") // for a duration too
+			case strings.HasPrefix(m[1], "wait-"): // the others are other programs'
+				args = append(args, "-"+m[1])
+			}
+		}
+		if err := run(t.Context(), append(args, "-bogus")); err == nil || !strings.Contains(err.Error(), "bogus") {
+			t.Errorf("%s: %v", file, err)
+		}
+	}
+}
+
+// TestHostFilesUseTheDefaults checks that join.sh puts what the flags' defaults name there.
+func TestHostFilesUseTheDefaults(t *testing.T) {
+	b, err := os.ReadFile("../../deploy/node/join.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := strings.NewReplacer("$ROOT", "", "$etc", "/etc/2k8s-kube-api", "$state", "/var/lib/2k8s-kube-api", "$kubelet_dir", "/var/lib/kubelet").Replace(string(b))
+	for _, w := range []string{"=/opt/2k8s-edge\n", "=" + kubeletCert + "\n", defaultHubCA, defaultClientCA, defaultAPIServerCA, defaultPKIDir, defaultListen} {
+		if !strings.Contains(script, w) {
+			t.Errorf("join.sh has no %q", w)
+		}
+	}
 }

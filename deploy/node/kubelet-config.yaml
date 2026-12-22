@@ -1,0 +1,25 @@
+# The kubelet's config at the first start of a node, and the one to put under the key "kubelet"
+# of the ConfigMap 2k8s-edge/kubelet-config, which the node agent applies from then on.
+apiVersion: kubelet.config.k8s.io/v1beta1
+kind: KubeletConfiguration
+authentication:
+  anonymous:
+    enabled: false
+  webhook:
+    enabled: true
+  x509:
+    clientCAFile: /etc/2k8s-kube-api/client-ca.crt
+authorization:
+  mode: Webhook
+cgroupDriver: systemd
+clusterDNS:
+  - 169.254.20.10
+clusterDomain: cluster.local
+containerLogMaxSize: 100Mi
+containerRuntimeEndpoint: unix:///run/containerd/containerd.sock
+healthzBindAddress: 127.0.0.1
+healthzPort: 10248
+nodeLeaseDurationSeconds: 120
+nodeStatusReportFrequency: 5m
+rotateCertificates: true
+serverTLSBootstrap: true

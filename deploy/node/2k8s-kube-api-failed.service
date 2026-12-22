@@ -1,0 +1,11 @@
+[Unit]
+Description=Return to the previous 2k8s-kube-api, or start it again
+
+[Service]
+Type=oneshot
+# Any version that runs can undo a switch to one that does not. With no switch to undo the
+# rollback does nothing. Without 2k8s-kube-api nobody can repair the node from the core.
+ExecStart=-sh -c 'for b in /opt/2k8s-edge/bin/2k8s-kube-api-*; do "$$b" rollback --agent-dir=/opt/2k8s-edge && break; done'
+ExecStart=sleep 60
+ExecStart=-systemctl reset-failed 2k8s-kube-api.service
+ExecStart=systemctl start --no-block 2k8s-kube-api.service
