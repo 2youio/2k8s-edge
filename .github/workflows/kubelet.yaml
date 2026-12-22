@@ -1,0 +1,26 @@
+# A tag kubelet-v<version> releases the upstream kubelet of that version, unchanged.
+name: kubelet
+on:
+  push:
+    tags: ['kubelet-v*']
+
+permissions: {}
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: hack/kubelet.sh "${GITHUB_REF_NAME#kubelet-}"
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          hack/publish.sh "$GITHUB_REF_NAME" \
+            "The kubelet of Kubernetes ${GITHUB_REF_NAME#kubelet-}, unchanged, from dl.k8s.io (Apache License 2.0)." \
+            --latest=false dist/kubelet-* dist/SHA256SUMS
