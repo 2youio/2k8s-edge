@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"fmt"
 	"io"
 	"net"
@@ -26,6 +27,7 @@ import (
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
+	certutil "k8s.io/client-go/util/cert"
 
 	edgev1 "github.com/2youio/2k8s-edge/api/edge/v1alpha1"
 	"github.com/2youio/2k8s-edge/internal/agent"
@@ -33,6 +35,7 @@ import (
 	"github.com/2youio/2k8s-edge/internal/controller/nodes"
 	"github.com/2youio/2k8s-edge/internal/hub/hubtest"
 	"github.com/2youio/2k8s-edge/internal/kubeapi/satoken/satokentest"
+	"github.com/2youio/2k8s-edge/internal/kubeapi/serving"
 	"github.com/2youio/2k8s-edge/internal/tunnel"
 	"github.com/2youio/2k8s-edge/internal/tunnel/tunneltest"
 )
@@ -48,9 +51,9 @@ const (
 type edge struct {
 	t         *testing.T
 	api       *apitest.Server
+	apiserver *httptest.Server
 	grants    *apitest.Grants
 	clusterCA *tunneltest.CA
-	edgeCA    *tunneltest.CA // of the local listener
 	issuer    *satokentest.Issuer
 	podToken  string // the answer to a TokenRequest
 	dir       string
@@ -61,14 +64,13 @@ type edge struct {
 
 func newEdge(t *testing.T) *edge {
 	t.Helper()
-	e := &edge{t: t, api: apitest.New(), clusterCA: tunneltest.NewCA(t, "cluster-ca"), edgeCA: tunneltest.NewCA(t, "edge-ca"), dir: t.TempDir()}
+	e := &edge{t: t, api: apitest.New(), clusterCA: tunneltest.NewCA(t, "cluster-ca"), dir: t.TempDir()}
 	e.api.Users[saToken] = authnv1.UserInfo{Username: saUser}
 	e.api.Users[bootstrapToken] = authnv1.UserInfo{Username: "system:bootstrap:abcdef", Groups: []string{edgev1.BootstrapGroup}}
 	e.grants = apitest.LoadGrants(t, "../../deploy/node/rbac.yaml",
 		rbacv1.Subject{APIGroup: rbacv1.GroupName, Kind: rbacv1.GroupKind, Name: "system:nodes"})
 	e.api.Authorize = func(r apitest.Request) bool {
-		// The node authorizer lets a node at its own Node.
-		return r.User != nodeUser || r.Resource == "nodes" && r.Name == "edge-1" || e.grants.Allow(r)
+		return r.User != nodeUser || nodeMay(r) || e.grants.Allow(r)
 	}
 	e.api.Put(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "edge-1"}})
 	e.issuer = satokentest.New(t)
@@ -78,6 +80,7 @@ func newEdge(t *testing.T) *edge {
 	apiserver.EnableHTTP2 = true
 	apiserver.StartTLS()
 	t.Cleanup(apiserver.Close)
+	e.apiserver = apiserver
 
 	hubCA := tunneltest.NewCA(t, "hub-ca")
 	clusterCAFile := tunneltest.Write(t, e.dir, "cluster-ca.crt", e.clusterCA.PEM)
@@ -88,13 +91,12 @@ func newEdge(t *testing.T) *edge {
 	}
 	hubURL, stopHub := hubtest.Start(t, hubCA, e.clusterCA, hubClient, apiserver.Listener.Addr().String())
 	e.stopHub, e.addr = stopHub, tunneltest.FreeAddr(t)
-	cert, key := e.edgeCA.Issue(t, tunneltest.Localhost("edge-1")).Write(t, e.dir, "serving")
 	e.args = []string{
 		"-hub-url", hubURL,
 		"-hub-ca", tunneltest.Write(t, e.dir, "hub-ca.crt", hubCA.PEM),
 		"-cert", e.kubeletCert(), "-key", e.kubeletCert(),
 		"-bootstrap-token-file", tunneltest.Write(t, e.dir, "token", []byte(bootstrapToken+"\n")),
-		"-listen", e.addr, "-tls-cert", cert, "-tls-key", key,
+		"-listen", e.addr, "-pki-dir", e.pkiDir(),
 		"-client-ca", clusterCAFile, "-apiserver-ca", clusterCAFile,
 		"-store", filepath.Join(e.dir, "cache.db"), "-agent-dir", e.agentDir(),
 	}
@@ -106,7 +108,14 @@ func newEdge(t *testing.T) *edge {
 }
 
 func (e *edge) kubeletCert() string { return filepath.Join(e.dir, "kubelet-client-current.pem") }
+func (e *edge) pkiDir() string      { return filepath.Join(e.dir, "pki") }
 func (e *edge) agentDir() string    { return filepath.Join(e.dir, "agent") }
+
+// nodeMay is what the node authorizer lets node edge-1 do.
+func nodeMay(r apitest.Request) bool {
+	return r.Resource == "nodes" && (r.Name == "edge-1" && r.Verb != "delete" || r.Verb == "create") ||
+		r.Resource == "certificatesigningrequests" && r.Subresource == "" && slices.Contains([]string{"create", "get", "list", "watch"}, r.Verb)
+}
 
 // join gives the node the kubelet's certificate, which it returns.
 func (e *edge) join() tls.Certificate {
@@ -161,7 +170,21 @@ func (e *edge) start() (stop func()) {
 // client returns a client of the local listener with a token or a certificate.
 func (e *edge) client(token string, cert *tls.Certificate) *kubernetes.Clientset {
 	e.t.Helper()
-	cfg := &tls.Config{RootCAs: e.edgeCA.Pool()}
+	return e.clientWith(e.localCA(), token, cert)
+}
+
+func (e *edge) localCA() *x509.CertPool {
+	e.t.Helper()
+	p, err := certutil.NewPool(filepath.Join(e.pkiDir(), serving.LocalCAFile))
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return p
+}
+
+func (e *edge) clientWith(roots *x509.CertPool, token string, cert *tls.Certificate) *kubernetes.Clientset {
+	e.t.Helper()
+	cfg := &tls.Config{RootCAs: roots}
 	if cert != nil {
 		cfg.Certificates = []tls.Certificate{*cert}
 	}
@@ -276,6 +299,7 @@ func TestSiteLocalEndpoints(t *testing.T) {
 		slice.Endpoints = append(slice.Endpoints, ep)
 	}
 	e.api.Put(slice)
+	stop := e.start()
 	client := e.client(saToken, nil).DiscoveryV1().EndpointSlices("")
 	shown := func() string {
 		l, err := client.List(t.Context(), metav1.ListOptions{})
@@ -289,7 +313,6 @@ func TestSiteLocalEndpoints(t *testing.T) {
 		return strings.Join(out, " ")
 	}
 
-	stop := e.start()
 	if got := shown(); got != "" {
 		t.Fatalf("shown before the node is known: %q", got)
 	}
@@ -393,8 +416,8 @@ func TestCoreReachesTheKubelet(t *testing.T) {
 	srv.TLS = &tls.Config{Certificates: []tls.Certificate{hubCA.Issue(t, tunneltest.Localhost("hub")).TLS}}
 	srv.StartTLS()
 	t.Cleanup(srv.Close)
-	e.args[slices.Index(e.args, "-hub-url")+1] = "wss://" + srv.Listener.Addr().String() + tunnel.Path
-	e.args[slices.Index(e.args, "-hub-ca")+1] = tunneltest.Write(t, e.dir, "other-hub-ca.crt", hubCA.PEM)
+	setArg(t, e.args, "-hub-url", "wss://"+srv.Listener.Addr().String()+tunnel.Path)
+	setArg(t, e.args, "-hub-ca", tunneltest.Write(t, e.dir, "other-hub-ca.crt", hubCA.PEM))
 	e.args = append(e.args, "-kubelet-address", tunneltest.EchoServer(t))
 	e.start()
 	select {
@@ -505,7 +528,7 @@ func TestDiscoveryAndHealthOffline(t *testing.T) {
 	}
 	get := func(path string) string { // with no credentials
 		t.Helper()
-		c := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: e.edgeCA.Pool()}, DisableKeepAlives: true}}
+		c := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: e.localCA()}, DisableKeepAlives: true}}
 		resp, err := c.Get("https://" + e.addr + path)
 		if err != nil {
 			t.Fatal(err)
@@ -545,12 +568,18 @@ func TestRunRefusesBadFlags(t *testing.T) {
 	if err := run(t.Context(), append(slices.Clone(e.args), "-releases-url", "http://mirror")); err == nil || !strings.Contains(err.Error(), "releases-url") {
 		t.Errorf("a mirror without TLS: %v", err)
 	}
-	for _, f := range []string{"-hub-ca", "-tls-cert", "-tls-key", "-client-ca", "-apiserver-ca", "-store"} {
+	for _, f := range []string{"-hub-ca", "-client-ca", "-apiserver-ca", "-store"} {
 		args := slices.Clone(e.args)
-		args[slices.Index(args, f)+1] = filepath.Join(e.dir, "none", "none")
+		setArg(t, args, f, filepath.Join(e.dir, "none", "none"))
 		if err := run(t.Context(), args); err == nil {
 			t.Errorf("%s to a missing file accepted", f)
 		}
+	}
+	args := slices.Clone(e.args)
+	setArg(t, args, "-pki-dir", e.kubeletCert()+"/none")
+	e.join()
+	if err := run(t.Context(), args); err == nil {
+		t.Error("-pki-dir below a file accepted")
 	}
 	ln, err := net.Listen("tcp", e.addr)
 	if err != nil {
@@ -560,4 +589,14 @@ func TestRunRefusesBadFlags(t *testing.T) {
 	if err := run(t.Context(), e.args); err == nil {
 		t.Error("listened on a taken address")
 	}
+}
+
+// setArg changes the value of a flag that args has.
+func setArg(t *testing.T, args []string, flag, value string) {
+	t.Helper()
+	i := slices.Index(args, flag)
+	if i < 0 {
+		t.Fatalf("no %s in %q", flag, args)
+	}
+	args[i+1] = value
 }

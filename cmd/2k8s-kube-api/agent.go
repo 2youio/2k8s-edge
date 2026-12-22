@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
-	"strings"
 	"sync"
 	"time"
 
@@ -18,6 +17,7 @@ import (
 	"k8s.io/client-go/rest"
 	"k8s.io/utils/clock"
 
+	edgev1 "github.com/2youio/2k8s-edge/api/edge/v1alpha1"
 	"github.com/2youio/2k8s-edge/internal/agent"
 	"github.com/2youio/2k8s-edge/internal/kubeapi/cache"
 )
@@ -26,7 +26,6 @@ const (
 	// agentRequestTimeout ends the agent's reads and writes when the tunnel is gone.
 	agentRequestTimeout = 30 * time.Second
 	certPoll            = 5 * time.Second
-	nodeUserPrefix      = "system:node:"
 )
 
 type certLoader = func() (*tls.Certificate, error)
@@ -38,8 +37,9 @@ func agentDirFlag(fs *flag.FlagSet) *string {
 type agentConfig struct {
 	dir       string
 	apiserver *url.URL
-	transport http.RoundTripper // to the apiserver, as the node
-	cert      certLoader        // the kubelet's
+	transport http.RoundTripper    // to the apiserver, as the node
+	watcher   kubernetes.Interface // the same
+	node      string
 	health    agent.Health
 	releases  *url.URL
 }
@@ -61,29 +61,28 @@ func rollback(ctx context.Context, args []string) error {
 	return newAgent(*dir).RollbackSelf(ctx)
 }
 
-// runAgent runs the node agent until ctx ends, once the kubelet has a certificate.
-func runAgent(ctx context.Context, cfg agentConfig) {
-	node, err := awaitNode(ctx, "node agent", cfg.cert)
-	if err != nil {
-		return // ctx ended
-	}
-	a := newAgent(cfg.dir)
-	a.NodeName, a.Health = node, cfg.health
-	rc := &rest.Config{Host: cfg.apiserver.String(), Transport: cfg.transport, UserAgent: "2k8s-kube-api-agent"}
+// nodeConfig is a client config with the node's own identity, which transport gives.
+func nodeConfig(apiserver *url.URL, transport http.RoundTripper) *rest.Config {
+	rc := &rest.Config{Host: apiserver.String(), Transport: transport, UserAgent: "2k8s-kube-api-agent"}
 	rc.ContentType = runtime.ContentTypeProtobuf
-	watcher, err := kubernetes.NewForConfig(rc)
-	if err == nil {
-		rc.Timeout = agentRequestTimeout // not for the watches
-		a.Client, err = agent.NewClient(rc)
-	}
-	if err != nil {
+	return rc
+}
+
+// runAgent runs the node agent until ctx ends.
+func runAgent(ctx context.Context, cfg agentConfig) {
+	a := newAgent(cfg.dir)
+	a.NodeName, a.Health = cfg.node, cfg.health
+	rc := nodeConfig(cfg.apiserver, cfg.transport)
+	rc.Timeout = agentRequestTimeout // not for the watches
+	var err error
+	if a.Client, err = agent.NewClient(rc); err != nil {
 		slog.Error("node agent not started", "err", err)
 		return
 	}
 	a.Fetcher = agent.NewReleases(a.Client, cfg.releases)
 	wake := make(chan struct{}, 1)
 	var wg sync.WaitGroup
-	wg.Go(func() { agent.Watch(ctx, watcher, node, wake) })
+	wg.Go(func() { agent.Watch(ctx, cfg.watcher, cfg.node, wake) })
 	_ = a.Run(ctx, wake)
 	wg.Wait()
 }
@@ -112,8 +111,8 @@ func nodeName(cert certLoader) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	node, ok := strings.CutPrefix(cn, nodeUserPrefix)
-	if !ok || node == "" {
+	node, ok := edgev1.NodeOfUser(cn)
+	if !ok {
 		return "", fmt.Errorf("its subject %q is not a node", cn)
 	}
 	return node, nil

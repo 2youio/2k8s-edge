@@ -12,6 +12,7 @@ import (
 	typedcorev1 "k8s.io/client-go/kubernetes/typed/core/v1"
 	"k8s.io/client-go/rest"
 
+	edgev1 "github.com/2youio/2k8s-edge/api/edge/v1alpha1"
 	"github.com/2youio/2k8s-edge/internal/kubeapi/cache"
 	"github.com/2youio/2k8s-edge/internal/kubeapi/sitelocal"
 )
@@ -19,7 +20,7 @@ import (
 // restoreSite sets the view by the Node as last stored, so that a start offline has the site.
 // With none stored only the node's own endpoints are shown until watchSite has it.
 func restoreSite(c *cache.Cache, node string) {
-	obj, err := c.Stored(cache.Identity(nodeUserPrefix+node), corev1.SchemeGroupVersion.WithResource("nodes"), "", node)
+	obj, err := c.Stored(cache.Identity(edgev1.NodeUserPrefix+node), corev1.SchemeGroupVersion.WithResource("nodes"), "", node)
 	n, ok := obj.(*corev1.Node)
 	if err != nil || !ok {
 		level := slog.LevelInfo

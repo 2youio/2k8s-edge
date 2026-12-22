@@ -5,7 +5,6 @@ package main
 import (
 	"context"
 	"crypto/tls"
-	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -18,11 +17,13 @@ import (
 	"syscall"
 	"time"
 
+	"k8s.io/client-go/kubernetes"
 	certutil "k8s.io/client-go/util/cert"
 
 	"github.com/2youio/2k8s-edge/internal/agent"
 	"github.com/2youio/2k8s-edge/internal/kubeapi/cache"
 	"github.com/2youio/2k8s-edge/internal/kubeapi/discovery"
+	"github.com/2youio/2k8s-edge/internal/kubeapi/serving"
 	"github.com/2youio/2k8s-edge/internal/kubeapi/sitelocal"
 	"github.com/2youio/2k8s-edge/internal/kubeapi/upstream"
 	"github.com/2youio/2k8s-edge/internal/logs"
@@ -31,6 +32,14 @@ import (
 
 const (
 	kubeletCert = "/var/lib/kubelet/pki/kubelet-client-current.pem"
+
+	// deploy/node/join.sh writes these files.
+	defaultHubCA       = "/etc/2k8s-kube-api/hub-ca.crt"
+	defaultClientCA    = "/etc/2k8s-kube-api/client-ca.crt"
+	defaultAPIServerCA = "/etc/2k8s-kube-api/cluster-ca.crt"
+	defaultPKIDir      = "/var/lib/2k8s-kube-api/pki"
+	defaultListen      = "127.0.0.1:10550"
+
 	// requestGrace is how long requests may go on once the process has to stop.
 	requestGrace = 2 * time.Second
 	// offlineAfter leaves requests waiting through a start or a quick reconnect.
@@ -51,8 +60,16 @@ func main() {
 }
 
 func run(ctx context.Context, args []string) error {
-	if len(args) > 0 && args[0] == agent.RollbackCommand {
-		return rollback(ctx, args[1:])
+	if len(args) > 0 {
+		switch args[0] {
+		case agent.RollbackCommand:
+			return rollback(ctx, args[1:])
+		case checkCommand:
+			return check(ctx, args[1:])
+		case "version":
+			fmt.Println(version)
+			return nil
+		}
 	}
 	return serve(ctx, args)
 }
@@ -60,17 +77,12 @@ func run(ctx context.Context, args []string) error {
 // serve runs the proxy and the agent until ctx ends.
 func serve(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("2k8s-kube-api", flag.ContinueOnError)
+	tf := addTunnelFlags(fs)
 	var (
-		hubURL        = fs.String("hub-url", "", "tunnel URL, wss://<nlb>:<port>"+tunnel.Path)
-		hubCA         = fs.String("hub-ca", "/etc/2k8s-kube-api/hub-ca.crt", "CA of the hub's serving certificate")
-		cert          = fs.String("cert", kubeletCert, "the kubelet's client certificate; need not exist yet")
-		key           = fs.String("key", kubeletCert, "the kubelet's client key")
-		tokenFile     = fs.String("bootstrap-token-file", "", "bootstrap token, used while there is no valid --cert")
-		listen        = fs.String("listen", "127.0.0.1:10550", "local listener")
-		tlsCert       = fs.String("tls-cert", "/etc/2k8s-kube-api/tls.crt", "serving certificate of the local listener")
-		tlsKey        = fs.String("tls-key", "/etc/2k8s-kube-api/tls.key", "serving key of the local listener")
-		clientCA      = fs.String("client-ca", "/etc/2k8s-kube-api/cluster-ca.crt", "cluster CA, which signs the kubelet's client certificate")
-		apiserverCA   = fs.String("apiserver-ca", "/etc/2k8s-kube-api/cluster-ca.crt", "CA of the apiserver's serving certificate")
+		listen        = fs.String("listen", defaultListen, "local listener")
+		pkiDir        = fs.String("pki-dir", defaultPKIDir, "directory of the local listener's certificates, and of "+serving.LocalCAFile+", which the kubelet trusts")
+		clientCA      = fs.String("client-ca", defaultClientCA, "CA that signs the cluster's client certificates, the kubelet's too")
+		apiserverCA   = fs.String("apiserver-ca", defaultAPIServerCA, "CA of the apiserver's serving certificate")
 		apiserverName = fs.String("apiserver-name", "kubernetes.default.svc", "a name in the apiserver's serving certificate")
 		storePath     = fs.String("store", "/var/lib/2k8s-kube-api/cache.db", "cache file")
 		agentDir      = agentDirFlag(fs)
@@ -81,25 +93,12 @@ func serve(ctx context.Context, args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if *hubURL == "" {
-		return errors.New("--hub-url is required")
-	}
 	releases, err := agent.ParseReleasesURL(*releasesURL)
 	if err != nil {
 		return fmt.Errorf("--releases-url: %w", err)
 	}
-
-	kubelet := tunnel.KeyPairLoader(*cert, *key)
-	nodeCert := upstream.UsableCert(kubelet)
-	tunnelTLS, err := upstream.TunnelTLS(*hubCA, nodeCert)
-	if err != nil {
-		return err
-	}
-	servingCert := tunnel.KeyPairLoader(*tlsCert, *tlsKey)
-	if _, err := servingCert(); err != nil {
-		return err
-	}
-	servingTLS, err := tunnel.ServerTLS(servingCert, *clientCA)
+	kubelet := tf.kubelet()
+	tunnelConfig, err := tf.config()
 	if err != nil {
 		return err
 	}
@@ -107,21 +106,10 @@ func serve(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	cfg := tunnel.ClientConfig{
-		Dial: tunnel.DialOptions{URL: *hubURL, TLSConfig: tunnelTLS, Proxy: http.ProxyFromEnvironment},
-		// TLS is the apiserver's with the kubelet; only bytes are copied here.
-		Handlers: map[string]tunnel.StreamHandler{tunnel.TargetKubelet: tunnel.ToLocal(*kubeletAddr)},
-	}
-	if *tokenFile != "" {
-		cfg.Token = upstream.BootstrapToken(*tokenFile, nodeCert)
-	}
-	tun := tunnel.NewClient(cfg)
+	// TLS is the apiserver's with the kubelet; only bytes are copied here.
+	tunnelConfig.Handlers = map[string]tunnel.StreamHandler{tunnel.TargetKubelet: tunnel.ToLocal(*kubeletAddr)}
+	tun := tunnel.NewClient(tunnelConfig)
 
-	ln, err := net.Listen("tcp", *listen)
-	if err != nil {
-		return err
-	}
-	defer ln.Close()
 	// The tunnel outlives ctx: the last requests still need it.
 	tunnelCtx, stopTunnel := context.WithCancel(context.WithoutCancel(ctx))
 	defer stopTunnel()
@@ -156,11 +144,35 @@ func serve(ctx context.Context, args []string) error {
 		restoreSite(c, node)
 	}
 
+	nodeClient, err := kubernetes.NewForConfig(nodeConfig(apiserver, kubeletTransport))
+	if err != nil {
+		return err
+	}
+	certs, err := serving.New(*pkiDir, nodeClient)
+	if err != nil {
+		return err
+	}
+	servingTLS, err := tunnel.ServerTLS(certs.Get, *clientCA)
+	if err != nil {
+		return err
+	}
+	// Whoever can connect finds local-ca.crt written.
+	ln, err := net.Listen("tcp", *listen)
+	if err != nil {
+		return err
+	}
+	defer ln.Close()
 	agentCtx, stopAgent := context.WithCancel(ctx)
 	var wg sync.WaitGroup
 	wg.Go(func() {
+		node, err := awaitNode(agentCtx, "node agent", kubelet)
+		if err != nil {
+			return // agentCtx ended
+		}
+		wg.Go(func() { certs.Run(agentCtx, node) })
+		wg.Go(func() { refreshHubCA(agentCtx, nodeClient, tf.hubCA) })
 		runAgent(agentCtx, agentConfig{
-			dir: *agentDir, apiserver: apiserver, transport: kubeletTransport, cert: kubelet,
+			dir: *agentDir, apiserver: apiserver, transport: kubeletTransport, watcher: nodeClient, node: node,
 			health: healthChecks(*kubeletHealth, ln.Addr().String(), kubelet), releases: releases,
 		})
 	})
