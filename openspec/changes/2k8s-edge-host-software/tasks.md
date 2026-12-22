@@ -11,7 +11,7 @@ Part 2 goes on after 2.1 only when its result has been looked at.
 
 ## 2. containerd and runc
 
-- [ ] 2.1 First, by hand in a throwaway cluster of CI: 1.7 to 2.3 and back, with pods that stayed
+- [x] 2.1 First, by hand in a throwaway cluster of CI: 1.7 to 2.3 and back, with pods that stayed. Back works; it restarts the pods started since
 - [ ] 2.2 `join.sh reset` and `convert.sh revert` give the host its own containerd back
 - [ ] 2.3 Release workflow: upstream's files with their signatures checked, sums, licenses, libseccomp's source
 - [ ] 2.4 The agent: refusals, switch, sandbox as the health check, rollback
@@ -20,6 +20,6 @@ Part 2 goes on after 2.1 only when its result has been looked at.
 
 ## 3. Settings and CAs
 
-- [ ] 3.1 ConfigMap `node-settings` in the manifest, the nodes' Role; tried first, applied, rolled back, reported
-- [ ] 3.2 CAs with an overlap; docs with the order of a change, and what becomes of offline nodes
-- [ ] 3.3 Cluster test: another hub address, one that does not work, a new hub CA
+- [x] 3.1 ConfigMap `node-settings` in the manifest, the nodes' Role; tried first, applied, rolled back, reported
+- [x] 3.2 CAs with an overlap; docs with the order of a change, and what becomes of offline nodes
+- [ ] 3.3 Cluster test: another hub address, one that does not work. Written; CI has not run it. A new hub CA has only a Go test

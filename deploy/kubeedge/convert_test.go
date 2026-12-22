@@ -245,7 +245,8 @@ func (h *host) runAgain(mode string) string {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} // for the crash
 	cmd.Env = append(os.Environ(), "PATH="+h.bin+":"+os.Getenv("PATH"), "CONVERT_TEST_ROOT="+h.root, "JOIN_TEST_ROOT="+h.root, "CONVERT_TEST_STEADY=0",
 		"DEADLINE="+strconv.FormatInt(time.Now().Add(h.timeout).Unix(), 10), "SWITCH="+h.job, "NODE_NAME=edge-1", "HUB_URL=wss://hub.example:443/tunnel",
-		"NODE_LABELS=topology.2you.io/site=berlin", "NODE_TAINTS=node-role.kubernetes.io/edge:NoSchedule", "KUBELET_VERSION=v1.34.2", "KUBE_API_VERSION=0.9.0")
+		"NODE_LABELS=topology.2you.io/site=berlin", "NODE_TAINTS=node-role.kubernetes.io/edge:NoSchedule", "KUBELET_VERSION=v1.34.2", "KUBE_API_VERSION=0.9.0",
+		"RELEASES_URL=https://mirror.example")
 	out, err := cmd.CombinedOutput()
 	h.out = string(out)
 	if strings.Contains(h.out+h.read("calls")+h.read(work+"/log"), token) {
@@ -339,7 +340,7 @@ func TestConvertAndRevert(t *testing.T) {
 	h := newHost(t)
 	h.must("convert")
 	h.settled("2k8s-edge")
-	if env := h.read("opt/2k8s-edge/etc/node.env"); !strings.Contains(env, "NODE_NAME=edge-1\n") || !strings.Contains(env, "site=berlin\n") {
+	if env := h.read("opt/2k8s-edge/etc/node.env"); !strings.Contains(env, "NODE_NAME=edge-1\n") || !strings.Contains(env, "site=berlin\n") || !strings.Contains(env, "RELEASES_URL=https://mirror.example\n") {
 		t.Errorf("node.env:\n%s", env)
 	}
 	// As if KubeEdge's files had been cleaned up.

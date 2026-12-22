@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -21,7 +22,6 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
-	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/rest"
 	certutil "k8s.io/client-go/util/cert"
 	csrutil "k8s.io/client-go/util/certificate/csr"
@@ -96,23 +96,68 @@ func TestCheck(t *testing.T) {
 	}
 }
 
-func TestRefreshesTheHubCA(t *testing.T) {
+// TestSettings has the agent take what the cluster publishes, after a trial with a hub and an apiserver.
+func TestSettings(t *testing.T) {
 	e := newEdge(t)
 	e.join()
-	file := e.arg("-hub-ca")
-	before, _ := os.ReadFile(file)
-	published := func(data string) *corev1.ConfigMap {
-		return &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: agent.ConfigNamespace, Name: castore.HubCA}, Data: map[string]string{castore.CertKey: data}}
+	hubCA, _ := os.ReadFile(e.arg("-hub-ca"))
+	next := tunneltest.NewCA(t, "next").PEM
+	both := func(ca []byte) string { return string(ca) + string(next) }
+	put := func(namespace, name string, data map[string]string) {
+		e.api.Put(&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name}, Data: data})
 	}
-	read := func() string { b, _ := os.ReadFile(file); return string(b) }
+	// A test has one file for two CAs.
+	clientCA := tunneltest.Write(t, e.dir, "client-ca.crt", e.clusterCA.PEM)
+	e.args[slices.Index(e.args, "-client-ca")+1] = clientCA
+	env := filepath.Join(e.agentDir(), "etc", "node.env")
+	read := func(file string) string { b, _ := os.ReadFile(file); return string(b) }
 
-	if err := updateHubCA(t.Context(), fake.NewClientset(published("garbage")), file); err == nil || read() != string(before) {
-		t.Fatalf("garbage replaced the CA: %v", err)
+	for name, c := range map[string]struct {
+		namespace, name string
+		data            map[string]string
+		says            string
+	}{
+		"hub's CA": {agent.ConfigNamespace, castore.HubCA, map[string]string{castore.CertKey: string(next)}, "with the CA of the hubs: "},
+		"address":  {agent.ConfigNamespace, edgev1.NodeSettingsName, map[string]string{"hub-url": "wss://" + tunneltest.FreeAddr(t) + "/tunnel"}, "no hub at"},
+		"cluster":  {agent.ConfigNamespace, "kube-root-ca.crt", map[string]string{"ca.crt": string(next)}, "the apiserver with the CA"},
+		"clients":  {"kube-system", "extension-apiserver-authentication", map[string]string{"client-ca-file": string(next)}, "the kubelet's certificate"},
+		"path":     {agent.ConfigNamespace, edgev1.NodeSettingsName, map[string]string{"hub-url": strings.TrimSuffix(e.arg("-hub-url"), "/tunnel")}, "it answers 404 Not Found"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			put(c.namespace, c.name, c.data)
+			stop := e.start()
+			tunneltest.Eventually(t, func() bool { return strings.Contains(e.condition().Message, c.says) })
+			stop()
+			e.api.Delete(corev1.SchemeGroupVersion.WithResource("configmaps"), c.namespace, c.name)
+			if read(e.arg("-hub-ca")) != string(hubCA) || !strings.Contains(read(env), "HUB_URL="+e.arg("-hub-url")+"\n") || read(clientCA) != string(e.clusterCA.PEM) || read(e.arg("-apiserver-ca")) != string(e.clusterCA.PEM) {
+				t.Error("something was applied")
+			}
+		})
 	}
-	next := string(tunneltest.NewCA(t, "next").PEM)
-	e.api.Put(published(next))
+
+	other := strings.Replace(e.arg("-hub-url"), "127.0.0.1", "[::ffff:127.0.0.1]", 1) // the same hub
+	put(agent.ConfigNamespace, castore.HubCA, map[string]string{castore.CertKey: both(hubCA)})
+	put(agent.ConfigNamespace, "kube-root-ca.crt", map[string]string{"ca.crt": both(e.clusterCA.PEM)})
+	put("kube-system", "extension-apiserver-authentication", map[string]string{"client-ca-file": both(e.clusterCA.PEM)})
+	put(agent.ConfigNamespace, edgev1.NodeSettingsName, map[string]string{"releases-url": "https://mirror.example", "hub-url": other})
+	stop := e.start()
+	tunneltest.Eventually(t, func() bool {
+		return strings.Contains(read(e.systemctlLog()), "restart --no-block 2k8s-kube-api.service")
+	})
+	stop()
+	if read(e.arg("-hub-ca")) != both(hubCA) || read(clientCA) != both(e.clusterCA.PEM) || read(e.arg("-apiserver-ca")) != both(e.clusterCA.PEM) ||
+		!strings.Contains(read(env), "RELEASES_URL=https://mirror.example\n") {
+		t.Errorf("not applied; node.env:\n%s", read(env))
+	}
+	if !strings.Contains(read(env), "HUB_URL="+other+"\n") {
+		t.Errorf("another address of the hub was not applied; node.env:\n%s", read(env))
+	}
 	e.start()
-	tunneltest.Eventually(t, func() bool { return read() == next })
+	tunneltest.Eventually(t, func() bool {
+		var n corev1.Node
+		e.api.Get(apitest.Nodes, "", "edge-1", &n)
+		return n.Annotations[edgev1.AnnotationSettings] != ""
+	})
 }
 
 const (

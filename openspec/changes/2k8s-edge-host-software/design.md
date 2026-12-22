@@ -42,19 +42,30 @@ they are, as its script watches them.
 
 | On the host | From | Tried before | Restart |
 |---|---|---|---|
-| `HUB_URL` | `node-settings`, `hub-url` | the tunnel is opened once with it | `2k8s-kube-api` |
+| `HUB_URL` | `node-settings`, `hub-url` | the request for a tunnel there without the upgrade, with the hubs' CA | `2k8s-kube-api` |
 | `POD_SIGNER` | `node-settings`, `pod-signer` | no | `2k8s-kube-api` |
-| the mirror (a flag today) | `node-settings`, `releases-url` | no; a failed download says so | `2k8s-kube-api` |
-| `hub-ca.crt` | ConfigMap `2k8s-hub-ca`, which nodes read today [v] | the tunnel is opened once with it | `2k8s-kube-api` |
-| `cluster-ca.crt` | ConfigMap `kube-root-ca.crt`, kept by kube-controller-manager | a request to the apiserver with it | `2k8s-kube-api` |
-| `client-ca.crt` | `kube-system/extension-apiserver-authentication` | that it is a certificate | none: the kubelet reads it again [v, its source] |
+| `RELEASES_URL` | `node-settings`, `releases-url` | no; a failed download says so | `2k8s-kube-api` |
+| `hub-ca.crt` | ConfigMap `2k8s-hub-ca` | the same request | `2k8s-kube-api` |
+| `cluster-ca.crt` | ConfigMap `kube-root-ca.crt`, kept by kube-controller-manager | a request to the apiserver with it, through the tunnel of now | `2k8s-kube-api` |
+| `client-ca.crt` | `kube-system/extension-apiserver-authentication` | that the kubelet's certificate is one of it | `2k8s-kube-api`; the kubelet reads it again [v, its source] |
 
-- A key that is missing changes nothing: the value of the join stays. So nothing happens on a cluster that does not use this.
-- A value that fails is noted with its hash and not tried again until it changes, as a kubelet config is [v].
+- **No second tunnel for the trial**: a hub closes a node's first tunnel for a second one [v, `addTunnel`], and with it each `exec` and
+  watch, also when the trial then fails. A hub that would take the node answers the same request without the upgrade with 426 [v].
+- Each is tried and applied by itself: a wrong mirror does not stop a new CA.
+- `RELEASES_URL` is read from the environment, not from a flag in the unit: a release from before this would not start with
+  the unit after a way back.
+- The values replace those of the join in `node.env` and `/etc/2k8s-kube-api`. So a release that knows nothing of this
+  starts with them too, and a new join replaces them.
+- A key that is missing changes nothing. The CAs are always taken: a node that joined with others than the cluster has changes once.
+- What fails the trial changes nothing, and is tried again in the next pass. What fails after the restart is taken back as in part 1, and
+  tried again after 6 hours, then 12 and so on.
 - **CAs must overlap.** First the ConfigMap has the old and the new one, then the servers change, and the old one goes when every
-  node has the new. The node reports the hash of its settings and CAs in an annotation, to count them. A node that was
-  offline all that time cannot come back by itself, and must join again. The docs must say this first.
+  node has the new. The node reports the hash of its settings and CAs in the annotation `edge.2you.io/settings`, to count them. A node
+  that was offline all that time cannot come back by itself, and must join again.
+- The hubs publish only their one CA, which they renew with the same key: no overlap is needed there. For another key the hubs
+  would have to publish two; that is not part of this.
 - For another `hub-url`, both addresses must work until every node has changed.
+- The hubs can write only their own CA. They may create ConfigMaps, so a policy refuses them the others here, should one be missing.
 
 ## 3. containerd and runc
 
@@ -161,8 +172,8 @@ upgrades**: one for `2k8s-kube-api`, one for containerd. Extra lines in the sums
 | an edge node | read public certificates and settings, no more than its files have today | one Role with names |
 
 The third row matters most: with a client CA of its own, the hub would be root on every edge node through the kubelets. The hub may
-create ConfigMaps in `2k8s-edge` [v, `deploy/hub/rbac.yaml`], so the release's manifest makes `node-settings`, empty: then it cannot
-be created again, and the hub has no right to change it.
+create ConfigMaps in `2k8s-edge` and `kube-system` [v, `deploy/hub/rbac.yaml`], so the policy `2k8s-hub-node-inputs` refuses it those
+that nodes take. It has no right to change one that is there.
 
 ## Rejected
 

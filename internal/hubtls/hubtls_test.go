@@ -14,6 +14,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
@@ -95,8 +96,10 @@ func TestTunnelNames(t *testing.T) {
 	tunneltest.Eventually(t, c.Ready)
 	var published []byte
 	tunneltest.Eventually(t, func() bool {
-		var err error
-		published, err = castore.Published(t.Context(), c.Store.Client, "2k8s-edge", castore.HubCA)
+		cm, err := c.Store.Client.CoreV1().ConfigMaps("2k8s-edge").Get(t.Context(), castore.HubCA, metav1.GetOptions{})
+		if err == nil {
+			published = []byte(cm.Data[castore.CertKey])
+		}
 		return err == nil
 	})
 	roots, err := certutil.NewPoolFromBytes(published)

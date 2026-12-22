@@ -7,5 +7,8 @@ configMapGenerator:
     namespace: 2k8s-edge
     files:
       - kubelet=kubelet-config.yaml
+  # Settings for all nodes, see README.md. Empty: they keep those of their join.
+  - name: node-settings
+    namespace: 2k8s-edge
 generatorOptions:
   disableNameSuffixHash: true

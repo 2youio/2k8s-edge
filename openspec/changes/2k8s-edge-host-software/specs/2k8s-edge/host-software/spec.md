@@ -24,7 +24,7 @@ apiserver with it. It SHALL take the cluster's CA and the CA of client certifica
 
 #### Scenario: No settings
 - **WHEN** a key is missing
-- **THEN** the node keeps the value of its join
+- **THEN** the node keeps the value it has
 
 ### Requirement: containerd and runc change only when an upgrade names them
 With `spec.versions.containerd` or `spec.versions.runc`, a node SHALL run these versions, checked against the build's sums, beside

@@ -6,6 +6,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	edgev1 "github.com/2youio/2k8s-edge/api/edge/v1alpha1"
 	"github.com/2youio/2k8s-edge/internal/apitest/policy"
 )
 
@@ -26,5 +27,26 @@ func TestPodPolicy(t *testing.T) {
 		if got := refusal("admin", p, nil, old); got != "" {
 			t.Errorf("another user is refused: %s", got)
 		}
+	}
+}
+
+func TestNodeInputPolicy(t *testing.T) {
+	refusal := policy.Load(t, "2k8s-hub-node-inputs")
+	for name, refused := range map[string]bool{edgev1.NodeSettingsName: true, edgev1.ArtifactsName: true, edgev1.KubeletConfigName: true, "kube-root-ca.crt": true,
+		"2k8s-hub-ca": false, "2k8s-kube-api-ca": false} {
+		cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: edgev1.Namespace, Name: name}}
+		if got := refusal(policy.HubUser, cm, nil); (got != "") != refused {
+			t.Errorf("%s: %q", name, got)
+		}
+		if got := refusal("admin", cm, nil); got != "" {
+			t.Errorf("%s: another user is refused: %s", name, got)
+		}
+	}
+	clients := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: metav1.NamespaceSystem, Name: "extension-apiserver-authentication"}}
+	if refusal(policy.HubUser, clients, nil) == "" || refusal("system:apiserver", clients, nil) != "" {
+		t.Error("the CA of clients is not only the apiserver's to make")
+	}
+	if clients.Name = "2k8s-kube-api-ca"; refusal(policy.HubUser, clients, nil) != "" {
+		t.Error("the hub's own CA is refused")
 	}
 }

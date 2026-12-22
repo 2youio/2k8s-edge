@@ -63,7 +63,9 @@ If kube-controller-manager gives no podCIDRs, add `--default-pod-cidr`.
 podCIDRs of your edge nodes, to the ConfigMap above, and restart the DaemonSet.
 
 **Settings of your own** belong in a kustomization over the release's file. A change made only in the
-cluster is lost when the next release is applied; for the kubelets' config that restarts every edge kubelet.
+cluster is lost when the next release is applied; for the kubelets' config that restarts every edge kubelet. Only
+[`node-settings`](../deploy/node/README.md#another-hub-address-signer-mirror-or-ca) is empty in the release, so
+`kubectl apply` keeps the keys that you set there.
 
 ```yaml
 # kustomization.yaml; kubectl apply -k .

@@ -38,7 +38,8 @@ it to their namespaces, where the hub needs the ClusterRole `2k8s-hub-ca-publish
 | `KUBELET_CONFIG` | the first config; default `kubelet-config.yaml` |
 | `RESOLV_CONF` | the pods' upstream resolvers; default: the host's |
 | `POD_SIGNER` | the signer of the certificate that pods get for `kubernetes.default`, if `--pod-signer` of `2k8s-hub` is set |
-| `HTTPS_PROXY`, `NO_PROXY` | for the tunnel |
+| `RELEASES_URL` | a [mirror of the releases](../../docs/releases.md#how-nodes-download) |
+| `HTTPS_PROXY`, `NO_PROXY` | for the tunnel and the downloads |
 
 It checks that the hub accepts the token before it starts anything, and deletes the token once the
 node has joined. If the kubelet does not make its Node within 9 minutes after it got its
@@ -66,11 +67,55 @@ sudo 2k8s-edge-node reset
 
 ## The units later on
 
-After an upgrade of `2k8s-kube-api` the node agent installs the units of that release, and restarts what they start. If the node
-does not work with them, it goes back to the units and the binaries of before, and says so in the condition
-`EdgeSoftwareCurrent`. It also replaces a unit that was edited; if that fails, the edited one comes back, and the agent tries
-again after 6 hours, then after 12 and so on; each try restarts both. So put changes into drop-ins, which stay. A drop-in with its own `ExecStart=` keeps the flags of a
-release away; the condition names it.
+After an upgrade of `2k8s-kube-api` the node agent installs the units of that release, and restarts what they start. If the
+node does not work with them, it goes back to the units and the binaries of before, and says so in the condition
+`EdgeSoftwareCurrent`. It also replaces a unit that was edited; if that fails, the edited one comes back, and the agent
+tries again after 6 hours, then after 12 and so on; each try restarts both. So put changes into drop-ins, which stay. A
+drop-in with its own `ExecStart=` keeps the flags of a release away; the condition names it.
+
+## Another hub address, signer, mirror or CA
+
+The node agent also takes these from the cluster, on all nodes at once:
+
+| From | For |
+|---|---|
+| ConfigMap `2k8s-edge/node-settings`: `hub-url`, `pod-signer`, `releases-url` | `HUB_URL`, `POD_SIGNER`, `RELEASES_URL` of the join |
+| ConfigMap `2k8s-edge/2k8s-hub-ca`, which the hubs keep | `HUB_CA` |
+| ConfigMap `2k8s-edge/kube-root-ca.crt`, which kube-controller-manager keeps | `CLUSTER_CA` |
+| ConfigMap `kube-system/extension-apiserver-authentication`, which the apiserver keeps | `CLIENT_CA` |
+
+```sh
+kubectl -n 2k8s-edge patch configmap node-settings --type merge -p '{"data":{"hub-url":"wss://new.example.com:10443/tunnel"}}'
+```
+
+- **Tried first:** whether a hub with the hubs' CA takes this node at the address, whether the apiserver's certificate is of
+  the cluster's CA, and whether the kubelet's own is of the CA of clients. What fails is not applied: `EdgeSoftwareCurrent`
+  says why, and the node tries it again every 2 minutes. The rest is applied.
+- **Then** `2k8s-kube-api` restarts, which ends the node's `exec` and `logs -f`; so it does when the hubs renew their CA. If
+  the node then does not reach the apiserver, all go back, and it tries again after 6 hours, then 12 and so on, or once
+  something in the cluster's settings changes.
+- **A missing key** changes nothing: to take a value back, set the old one, or `""` for the default of the last two.
+- **`pod-signer`** must be the `--pod-signer` of `2k8s-hub`, and nothing tries it. It counts from the next certificate
+  on: a wrong one shows only when pods no longer trust the API, as the present certificate has expired.
+- **The CA of clients** must also be that of the apiserver's `--kubelet-client-certificate`, else `exec`, `logs` and webhooks
+  to kubelets end. kubeadm, k3s and MicroK8s have it so.
+
+**A node learns of a change only while it is connected.** So the old and the new must both work until all nodes have the new:
+
+1. Hub address: let both lead to the hubs, with both names in [`tunnel-names`](../../docs/install.md#2-the-core), and restart the
+   hubs. CA of the cluster or of clients: publish the old and the new one together, with the control plane still on the
+   old certificates.
+2. Wait until every node has the same new value here, and `EdgeSoftwareCurrent` is `True`. CAs are read once an hour, and
+   soon after each change of `node-settings`. A node with an old value, or none, has not all that the cluster has.
+   ```sh
+   kubectl get nodes -l capability.2you.io/edge-agent=2k8s-edge -o 'custom-columns=NAME:.metadata.name,SETTINGS:.metadata.annotations.edge\.2you\.io/settings'
+   ```
+3. Change what new nodes join with: the values of your installer, and the ConfigMap `convert-settings` for
+   [KubeEdge nodes](../kubeedge/README.md).
+4. Take the old one away.
+
+A node that was offline all that time does not come back by itself: run `join.sh` on it again with the new values. The hubs'
+own CA is renewed with the same key and needs none of this; still do not delete its Secret.
 
 ## Removing one
 

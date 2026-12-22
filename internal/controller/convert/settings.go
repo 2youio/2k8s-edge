@@ -6,7 +6,6 @@ import (
 	"context"
 	"fmt"
 	"maps"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -17,6 +16,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	edgev1 "github.com/2youio/2k8s-edge/api/edge/v1alpha1"
+	"github.com/2youio/2k8s-edge/internal/joinenv"
 )
 
 // SettingsName is the ConfigMap, in edgev1.Namespace, with what conversions need to know.
@@ -25,21 +25,21 @@ const SettingsName = "convert-settings"
 // The keys of the ConfigMap SettingsName; see deploy/kubeedge/README.md.
 const (
 	keyImage       = "image"
-	keyHubURL      = "hub-url"
+	keyHubURL      = joinenv.HubURLKey
 	keyNodeLabels  = "node-labels"
 	keyNodeTaints  = "node-taints"
 	keyResolvConf  = "resolv-conf"
-	keyPodSigner   = "pod-signer"
+	keyPodSigner   = joinenv.PodSignerKey
 	keyHTTPSProxy  = "https-proxy"
 	keyNoProxy     = "no-proxy"
-	keyReleasesURL = "releases-url"
+	keyReleasesURL = joinenv.ReleasesURLKey
 	keyClientCA    = "client-ca.crt"
 	keyRenewCIDRs  = "renew-pod-cidrs"
 )
 
 // envOf has the settings that the script gets as they are.
-var envOf = map[string]string{keyHubURL: "HUB_URL", keyNodeLabels: "NODE_LABELS", keyNodeTaints: "NODE_TAINTS",
-	keyResolvConf: "RESOLV_CONF", keyPodSigner: "POD_SIGNER", keyHTTPSProxy: "HTTPS_PROXY", keyNoProxy: "NO_PROXY", keyReleasesURL: "RELEASES_URL"}
+var envOf = map[string]string{keyHubURL: joinenv.HubURL, keyNodeLabels: "NODE_LABELS", keyNodeTaints: "NODE_TAINTS",
+	keyResolvConf: "RESOLV_CONF", keyPodSigner: joinenv.PodSigner, keyHTTPSProxy: "HTTPS_PROXY", keyNoProxy: "NO_PROXY", keyReleasesURL: joinenv.ReleasesURL}
 
 // defaultTaints are those of join.sh.
 const defaultTaints = edgev1.LabelEdgeRole + ":NoSchedule"
@@ -62,9 +62,6 @@ func IsInvalid(err error) bool {
 	_, ok := err.(invalid)
 	return ok
 }
-
-// valueRE is what join.sh takes as a value.
-var valueRE = regexp.MustCompile(`^[][A-Za-z0-9._:/,=@%+~-]*$`)
 
 // ReadSettings reads what a mode needs. IsInvalid tells a mistake in it from a failed read.
 func ReadSettings(ctx context.Context, c client.Reader, mode edgev1.UpgradeMode) (*Settings, error) {
@@ -112,12 +109,12 @@ func parseSettings(data map[string]string, mode edgev1.UpgradeMode) (*Settings, 
 		case k != keyImage:
 			return nil, fmt.Errorf("unknown key %q", k)
 		}
-		if !valueRE.MatchString(data[k]) {
-			return nil, fmt.Errorf("%s has a character that is not allowed", k)
+		if err := joinenv.CheckValue(data[k]); err != nil {
+			return nil, fmt.Errorf("%s %w", k, err)
 		}
 	}
-	if !strings.HasPrefix(data[keyHubURL], "wss://") {
-		return nil, fmt.Errorf("%s must start with wss://", keyHubURL)
+	if err := joinenv.CheckHubURL(data[keyHubURL]); err != nil {
+		return nil, fmt.Errorf("%s %w", keyHubURL, err)
 	}
 	if _, ok := data[keyNodeTaints]; !ok {
 		s.env["NODE_TAINTS"] = defaultTaints

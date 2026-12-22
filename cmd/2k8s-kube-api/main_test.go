@@ -135,6 +135,11 @@ func (e *edge) installSystemctl() {
 	if err := os.MkdirAll(bin, 0o755); err != nil {
 		e.t.Fatal(err)
 	}
+	etc := filepath.Join(e.agentDir(), "etc")
+	if err := os.MkdirAll(etc, 0o755); err != nil {
+		e.t.Fatal(err)
+	}
+	tunneltest.Write(e.t, etc, "node.env", []byte("NODE_NAME=edge-1\nHUB_URL="+e.arg("-hub-url")+"\n"))
 	for _, f := range []string{"kubelet-v1.33.0", "2k8s-kube-api-0.8.0", "2k8s-kube-api-0.9.0"} {
 		tunneltest.Write(e.t, bin, f, nil)
 	}
@@ -148,8 +153,10 @@ func (e *edge) installSystemctl() {
 		e.t.Fatal(err)
 	}
 	script := "#!/bin/sh\necho \"$*\" >>" + e.systemctlLog() + "\n"
-	if err := os.WriteFile(filepath.Join(path, "systemctl"), []byte(script), 0o755); err != nil {
-		e.t.Fatal(err)
+	for _, name := range []string{"systemctl", "systemd-run"} {
+		if err := os.WriteFile(filepath.Join(path, name), []byte(script), 0o755); err != nil {
+			e.t.Fatal(err)
+		}
 	}
 	e.t.Setenv("PATH", path+":"+os.Getenv("PATH"))
 }
@@ -680,8 +687,10 @@ func TestCoreReachesPods(t *testing.T) {
 }
 
 // TestFlagsOfTheUnitBefore: an upgrade starts this version with the unit of the release before it, in
-// testdata/units-before. After a release, that is to be replaced by its deploy/node.
+// testdata/units-before, and the way back starts that release with the unit of this one. After a release,
+// the file is to be replaced by its deploy/node.
 func TestFlagsOfTheUnitBefore(t *testing.T) {
+	var known []string
 	for _, file := range []string{"testdata/units-before/2k8s-kube-api.service", "../../deploy/node/2k8s-kube-api.service"} {
 		b, err := os.ReadFile(file)
 		if err != nil {
@@ -692,7 +701,16 @@ func TestFlagsOfTheUnitBefore(t *testing.T) {
 			t.Fatalf("%s has no command", file)
 		}
 		command, _, _ = strings.Cut(command, "\n")
-		args := append(strings.Fields(command)[1:], "--releases-url=no-url") // it ends there, before it does anything
+		args := strings.Fields(command)[1:]
+		var names []string
+		for _, arg := range args {
+			name, _, _ := strings.Cut(arg, "=")
+			if names = append(names, name); known != nil && !slices.Contains(known, name) {
+				t.Errorf("the release before does not know %s", name)
+			}
+		}
+		known = names
+		args = append(args, "--releases-url=no-url") // it ends there, before it does anything
 		if err := serve(t.Context(), args); err == nil || !strings.HasPrefix(err.Error(), "--releases-url: ") {
 			t.Errorf("%s: %v", file, err)
 		}

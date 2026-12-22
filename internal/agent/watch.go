@@ -16,7 +16,7 @@ import (
 )
 
 // Watch wakes the Agent of a node, through a channel with room for one, when the Node's target
-// or labels or the kubelet's config change, until ctx ends.
+// or labels, the kubelet's config or the settings change, until ctx ends.
 func Watch(ctx context.Context, c kubernetes.Interface, node string, wake chan<- struct{}) {
 	var wg sync.WaitGroup
 	defer wg.Wait()
@@ -29,10 +29,12 @@ func Watch(ctx context.Context, c kubernetes.Interface, node string, wake chan<-
 					!maps.Equal(a.Labels, b.Labels)
 			})
 	})
-	wg.Go(func() {
-		watchOne(ctx, cache.NewListWatchFromClient(rest, "configmaps", ConfigNamespace, named(ConfigName)), &corev1.ConfigMap{}, wake,
-			func(o, n any) bool { return !maps.Equal(o.(*corev1.ConfigMap).Data, n.(*corev1.ConfigMap).Data) })
-	})
+	for _, name := range []string{ConfigName, edgev1.NodeSettingsName} {
+		wg.Go(func() {
+			watchOne(ctx, cache.NewListWatchFromClient(rest, "configmaps", ConfigNamespace, named(name)), &corev1.ConfigMap{}, wake,
+				func(o, n any) bool { return !maps.Equal(o.(*corev1.ConfigMap).Data, n.(*corev1.ConfigMap).Data) })
+		})
+	}
 }
 
 func named(name string) fields.Selector {

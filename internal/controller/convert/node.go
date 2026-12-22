@@ -30,7 +30,7 @@ type record struct {
 }
 
 // ownKeys are the labels and annotations that only a 2k8s-edge node has.
-var ownKeys = []string{edgev1.LabelEdgeAgent, edgev1.AnnotationTargetVersion, edgev1.AnnotationVersion,
+var ownKeys = []string{edgev1.LabelEdgeAgent, edgev1.AnnotationTargetVersion, edgev1.AnnotationVersion, edgev1.AnnotationSettings,
 	edgev1.AnnotationFailedTarget, edgev1.AnnotationAutonomySeconds, edgev1.AnnotationSiteLocal, edgev1.AnnotationConversion,
 	edgev1.LabelConversion, edgev1.LabelHostStep}
 

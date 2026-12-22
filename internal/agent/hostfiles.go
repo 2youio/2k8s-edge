@@ -37,7 +37,7 @@ const filesRetry = 6 * time.Hour
 // maxUndone is how often a change of the files may be interrupted before it is given up.
 const maxUndone = 3
 
-// filesFailure is a set of host files that did not work here.
+// filesFailure is a set of host files, or of settings, that did not work here.
 type filesFailure struct {
 	Digest string        `json:"digest"`
 	At     time.Time     `json:"at"`
@@ -83,21 +83,23 @@ func (a *Agent) applyFiles(ctx context.Context, n *corev1.Node, st *state) error
 	if err != nil {
 		return err
 	}
-	before := map[string][]byte{}
+	before, units := map[string][]byte{}, map[string][]byte{}
 	for name, b := range files {
 		if filepath.Ext(name) != ".service" {
 			continue
 		}
-		have, err := os.ReadFile(a.unitPath(name))
+		path := a.unitPath(name)
+		units[path] = b
+		have, err := os.ReadFile(path)
 		switch {
 		case errors.Is(err, fs.ErrNotExist) && name != unit(Kubelet) && name != unit(KubeAPI):
-			before[name] = nil
+			before[path] = nil
 		case errors.Is(err, fs.ErrNotExist):
 			return nil // not join.sh's host
 		case err != nil:
 			return err
 		case !bytes.Equal(have, b):
-			before[name] = have
+			before[path] = have
 		}
 	}
 	digest := digestOf(files)
@@ -115,11 +117,21 @@ func (a *Agent) applyFiles(ctx context.Context, n *corev1.Node, st *state) error
 		return nil
 	}
 	log.FromContext(ctx).Info("installing the systemd units of this release", "units", slices.Sorted(maps.Keys(before)))
-	st.Pending = &pending{Component: HostFiles, Files: digest, Units: before}
+	if err := a.change(ctx, st, HostFiles, digest, before, units); err != nil || a.restarting || st.FilesFailure != nil {
+		return err
+	}
+	a.share(ctx, digest, files)
+	return nil
+}
+
+// change replaces files of the host by those in now, and restarts what reads them. before has what they
+// were, nil for one that was not there.
+func (a *Agent) change(ctx context.Context, st *state, c Component, digest string, before, now map[string][]byte) error {
+	st.Pending = &pending{Component: c, Files: digest, Before: before}
 	if err := a.saveState(st); err != nil {
 		return err
 	}
-	failed, err := a.installUnits(ctx, st, files)
+	failed, err := a.install(ctx, st, now)
 	switch {
 	case ctx.Err() != nil:
 		return ctx.Err()
@@ -130,30 +142,26 @@ func (a *Agent) applyFiles(ctx context.Context, n *corev1.Node, st *state) error
 	case failed != "":
 		return a.endFiles(ctx, st, giveUp, failed)
 	}
-	if err := a.endFiles(ctx, st, keep, ""); err != nil {
-		return err
-	}
-	a.share(ctx, digest, files)
-	return nil
+	return a.endFiles(ctx, st, keep, "")
 }
 
-// installUnits writes the pending units and restarts what they start. 2k8s-kube-api may not start
+// install writes the pending files and restarts what reads them. 2k8s-kube-api may not start
 // with them, whatever starts it, so this binary is set to undo it from a timer first. failed says why
 // they do not work; an error says nothing about them.
-func (a *Agent) installUnits(ctx context.Context, st *state, files map[string][]byte) (failed string, err error) {
+func (a *Agent) install(ctx context.Context, st *state, files map[string][]byte) (failed string, err error) {
 	if err := a.rollbackLater(ctx); err != nil {
 		return "", err
 	}
-	for name := range st.Pending.Units {
-		if err := atomicfile.Write(a.unitPath(name), files[name], 0o644); err != nil {
+	for path := range st.Pending.Before {
+		if err := writeHostFile(path, files[path]); err != nil {
 			return "", err
 		}
 	}
-	if err := a.Systemd.Reload(ctx); err != nil {
+	if err := a.reload(ctx, st.Pending); err != nil {
 		return "", err
 	}
 	// From the first restart on each error counts as a failure: a next try would restart it again.
-	if _, ok := st.Pending.Units[unit(Kubelet)]; ok {
+	if a.changes(st.Pending, Kubelet) {
 		err := a.Systemd.Restart(ctx, unit(Kubelet))
 		if err == nil {
 			err = a.rollbackLater(ctx) // the restart may have taken long
@@ -165,7 +173,7 @@ func (a *Agent) installUnits(ctx context.Context, st *state, files map[string][]
 			return fmt.Sprintf("kubelet: %v", err), nil
 		}
 	}
-	if _, ok := st.Pending.Units[unit(KubeAPI)]; !ok {
+	if !a.changes(st.Pending, KubeAPI) {
 		return "", nil
 	}
 	if err := a.rollbackLater(ctx); err != nil {
@@ -183,14 +191,14 @@ func (a *Agent) installUnits(ctx context.Context, st *state, files map[string][]
 	return "", nil
 }
 
-// judgeNext notes that the next start is to judge the units, unless the rollback timer has undone them.
+// judgeNext notes that the next start is to judge the files, unless the rollback timer has undone them.
 func (a *Agent) judgeNext(ctx context.Context, st *state) (going bool, err error) {
 	unlock, err := a.lockState(ctx, st)
 	if err != nil {
 		return false, err
 	}
 	defer unlock()
-	if p := st.Pending; p == nil || p.Component != HostFiles || p.RolledBack != "" {
+	if p := st.Pending; p == nil || !p.ofFiles() || p.RolledBack != "" {
 		return false, nil
 	}
 	st.Pending.Judge = true
@@ -237,13 +245,13 @@ func (a *Agent) endFiles(ctx context.Context, st *state, end filesEnd, cause str
 
 func (a *Agent) endFilesLocked(ctx context.Context, st *state, end filesEnd, cause string) error {
 	p := st.Pending
-	if p == nil || p.Component != HostFiles {
+	if p == nil || !p.ofFiles() {
 		return nil
 	}
 	if p.RolledBack != "" {
 		end = giveUp
 	} else if end == undo {
-		if st.FilesUndone++; st.FilesUndone == maxUndone { // the units may be what ends the agent
+		if st.FilesUndone++; st.FilesUndone == maxUndone { // they may be what ends the agent
 			end, cause = giveUp, "2k8s-kube-api ended each time while they were installed"
 		}
 	}
@@ -257,7 +265,7 @@ func (a *Agent) endFilesLocked(ctx context.Context, st *state, end filesEnd, cau
 		}
 	}
 	if end != keep {
-		if err := a.restoreUnits(ctx, p.Units, end != drop); err != nil {
+		if err := a.restoreFiles(ctx, p, end != drop); err != nil {
 			return err
 		}
 	}
@@ -275,7 +283,7 @@ func (a *Agent) endFilesLocked(ctx context.Context, st *state, end filesEnd, cau
 	if err := a.saveState(st); err != nil {
 		return err
 	}
-	if _, ok := p.Units[unit(KubeAPI)]; ok && end == undo { // this process may run with the new one
+	if end == undo && a.changes(p, KubeAPI) { // this process may run with the new one
 		if err := a.Systemd.RestartSoon(ctx, unit(KubeAPI)); err != nil {
 			return err
 		}
@@ -284,35 +292,41 @@ func (a *Agent) endFilesLocked(ctx context.Context, st *state, end filesEnd, cau
 	return nil
 }
 
-// giveUpFiles goes back to the release of before, once its units are back: a release is installed whole
-// or not at all. Without one, only the files are given up.
+// giveUpFiles ends a change once the files of before are back. With a release's units its 2k8s-kube-api
+// goes too, if there is one of before: a release is installed whole or not at all.
 func (a *Agent) giveUpFiles(ctx context.Context, st *state) error {
 	p := st.Pending
-	previous, err := a.previousSelf(st)
-	if err != nil {
-		return err
+	failure, what, reason := &st.FilesFailure, "the systemd units of its release do", edgev1.ReasonRolledBack
+	if p.Component == NodeSettings {
+		failure, what, reason = &st.SettingsFailure, "the cluster's settings do", edgev1.ReasonConfigRolledBack
 	}
-	reason := fmt.Sprintf("the systemd units of its release do not work: %s; the previous ones were restored", p.RolledBack)
-	if previous != "" {
-		// The previous release may not know of these files, but it ends a rollback of its own kind.
-		reason = fmt.Sprintf("%s %s: %s", KubeAPI, st.Attempt.Target.KubeAPI, reason)
-		st.Pending = &pending{Component: KubeAPI, Previous: previous, RolledBack: reason}
-		if err := a.saveState(st); err != nil { // before the link: the previous one is to find it
+	msg := fmt.Sprintf("%s not work: %s; the previous ones were restored", what, p.RolledBack)
+	if p.Component == HostFiles {
+		previous, err := a.previousSelf(st)
+		if err != nil {
 			return err
 		}
-		return a.rollbackSelf(ctx, st, reason)
+		if previous != "" {
+			// The previous release may not know of these files, but it ends a rollback of its own kind.
+			msg = fmt.Sprintf("%s %s: %s", KubeAPI, st.Attempt.Target.KubeAPI, msg)
+			st.Pending = &pending{Component: KubeAPI, Previous: previous, RolledBack: msg}
+			if err := a.saveState(st); err != nil { // before the link: the previous one is to find it
+				return err
+			}
+			return a.rollbackSelf(ctx, st, msg)
+		}
 	}
-	if _, ok := p.Units[unit(KubeAPI)]; ok { // it may run with the new one
+	if a.changes(p, KubeAPI) { // it may run with the new ones
 		if err := a.Systemd.RestartSoon(ctx, unit(KubeAPI)); err != nil {
 			return err
 		}
 		a.restarting = true
 	}
 	retry := filesRetry
-	if f := st.FilesFailure; f != nil && f.Digest == p.Files {
+	if f := *failure; f != nil && f.Digest == p.Files {
 		retry = 2 * f.Retry
 	}
-	st.FilesFailure = &filesFailure{p.Files, a.Clock.Now(), retry, verdict{edgev1.ReasonRolledBack, reason}}
+	*failure = &filesFailure{p.Files, a.Clock.Now(), retry, verdict{reason, msg}}
 	st.Pending = nil
 	return a.saveState(st)
 }
@@ -363,31 +377,61 @@ func (a *Agent) previousSelf(st *state) (string, error) {
 
 func (a *Agent) unitPath(name string) string { return filepath.Join(a.UnitsDir, name) }
 
-// restoreUnits puts units back as they were, nil for one that was not there, and with restart also the
+// ofFiles reports whether the change is one of the host's files.
+func (p *pending) ofFiles() bool { return p.Files != "" }
+
+// reload has systemd read changed units. It reads an EnvironmentFile at each start.
+func (a *Agent) reload(ctx context.Context, p *pending) error {
+	if p.Component == NodeSettings {
+		return nil
+	}
+	return a.Systemd.Reload(ctx)
+}
+
+// changes reports whether a component must restart for the pending files. Of the settings the kubelet
+// reads only the CA of its clients, and that by itself.
+func (a *Agent) changes(p *pending, c Component) bool {
+	if p.Component == NodeSettings {
+		return c == KubeAPI
+	}
+	_, ok := p.Before[a.unitPath(unit(c))]
+	return ok
+}
+
+// writeHostFile keeps the mode of a file that is there: node.env may have a proxy's password.
+func writeHostFile(path string, b []byte) error {
+	mode := os.FileMode(0o644)
+	if fi, err := os.Stat(path); err == nil {
+		mode = fi.Mode().Perm()
+	}
+	return atomicfile.Write(path, b, mode)
+}
+
+// restoreFiles puts files back as they were, nil for one that was not there, and with restart also the
 // kubelet.
-func (a *Agent) restoreUnits(ctx context.Context, units map[string][]byte, restart bool) error {
-	for name, before := range units {
+func (a *Agent) restoreFiles(ctx context.Context, p *pending, restart bool) error {
+	for path, before := range p.Before {
 		// Where nothing can be written nothing was, and that is no error here.
-		have, err := os.ReadFile(a.unitPath(name))
+		have, err := os.ReadFile(path)
 		switch {
 		case before == nil && errors.Is(err, fs.ErrNotExist), before != nil && err == nil && bytes.Equal(have, before):
 			continue
 		case before == nil:
-			err = removeFile(a.unitPath(name))
+			err = removeFile(path)
 		default:
-			err = atomicfile.Write(a.unitPath(name), before, 0o644)
+			err = writeHostFile(path, before)
 		}
 		if err != nil {
 			return err
 		}
 	}
-	if err := a.Systemd.Reload(ctx); err != nil {
+	if err := a.reload(ctx, p); err != nil {
 		if restart || ctx.Err() != nil {
 			return err
 		}
-		log.FromContext(ctx).Error(err, "the units of before are back")
+		log.FromContext(ctx).Error(err, "the files of before are back")
 	}
-	if _, ok := units[unit(Kubelet)]; ok && restart {
+	if restart && a.changes(p, Kubelet) {
 		if err := a.Systemd.Restart(ctx, unit(Kubelet)); err != nil {
 			log.FromContext(ctx).Error(err, "restart with the unit of before")
 		}

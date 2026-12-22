@@ -12,7 +12,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
-	certutil "k8s.io/client-go/util/cert"
 	"k8s.io/client-go/util/retry"
 
 	"github.com/2youio/2k8s-edge/internal/pki"
@@ -147,21 +146,4 @@ func (s *Store) publish(ctx context.Context, ca *pki.CA, namespace string) error
 		return fmt.Errorf("ConfigMap %s/%s: %w", namespace, s.Name, err)
 	}
 	return nil
-}
-
-// Published reads the certificate that a Store has published, in PEM.
-func Published(ctx context.Context, client kubernetes.Interface, namespace, name string) ([]byte, error) {
-	cm, err := client.CoreV1().ConfigMaps(namespace).Get(ctx, name, metav1.GetOptions{})
-	if err != nil {
-		return nil, err
-	}
-	b := []byte(cm.Data[CertKey])
-	certs, err := certutil.ParseCertsPEM(b)
-	if err != nil {
-		return nil, fmt.Errorf("ConfigMap %s/%s: %w", namespace, name, err)
-	}
-	if !certs[0].IsCA {
-		return nil, fmt.Errorf("ConfigMap %s/%s: not a CA's certificate", namespace, name)
-	}
-	return b, nil
 }

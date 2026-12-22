@@ -664,7 +664,7 @@ func TestVersionNotReportedWhileASwitchIsPending(t *testing.T) {
 	h.pass()
 	h.install(Kubelet, newVersions.Kubelet) // linked, but the kubelet was not restarted
 	st := &state{Pending: &pending{Component: Kubelet, Previous: oldVersions.Kubelet}}
-	if err := h.agent().report(t.Context(), h.node(), st, &verdict{edgev1.ReasonInstallFailed, "I/O error"}); err != nil {
+	if err := h.agent().report(t.Context(), h.node(), st, "", &verdict{edgev1.ReasonInstallFailed, "I/O error"}); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := nodes.Reported(h.node()); got != oldVersions {

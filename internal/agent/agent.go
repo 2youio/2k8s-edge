@@ -4,6 +4,7 @@
 package agent
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -95,6 +96,9 @@ type Agent struct {
 	// leaves the host's alone.
 	Files    fs.FS
 	UnitsDir string
+	// Try checks settings of the cluster beside the tunnel that is there; nil leaves the host's alone.
+	Try func(context.Context, Settings) error
+	CAs CAFiles
 
 	Fetcher Fetcher
 	Systemd Systemd
@@ -109,6 +113,7 @@ type Agent struct {
 
 	// restarting is set once the agent has asked systemd to restart it.
 	restarting bool
+	cas        *publishedCAs
 	// saved is for tests, called when the state was written.
 	saved func()
 }
@@ -161,18 +166,32 @@ func (a *Agent) Reconcile(ctx context.Context) error {
 	if err := a.Client.Get(ctx, client.ObjectKey{Name: a.NodeName}, &n); err != nil {
 		return err
 	}
-	if err := a.applyFiles(ctx, &n, st); a.restarting || st.Pending != nil {
-		return a.reportError(ctx, err)
-	} else if err != nil {
+	filesErr := a.applyFiles(ctx, &n, st)
+	if a.restarting || st.Pending != nil {
+		return a.reportError(ctx, filesErr)
+	}
+	// Before the versions, which may need them, and also without the files: they are the way to the hub.
+	settings, setting, setErr := a.applySettings(ctx, &n, st)
+	if a.restarting || st.Pending != nil {
+		return a.reportError(ctx, errors.Join(filesErr, setErr))
+	}
+	if filesErr != nil {
 		if !a.replaces(&n) { // the versions are not reported without the files
-			return a.reportError(ctx, errors.Join(err, a.applyConfig(ctx, &n, st)))
+			if setting != nil {
+				setErr = errors.New(setting.Message)
+			}
+			return a.reportError(ctx, errors.Join(filesErr, setErr, a.applyConfig(ctx, &n, st)))
 		}
-		log.FromContext(ctx).Error(err, "the systemd units of this release")
+		log.FromContext(ctx).Error(filesErr, "the systemd units of this release")
+	}
+	if setErr != nil {
+		setting = &verdict{edgev1.ReasonInstallFailed, fmt.Sprintf("settings of the cluster: %v", setErr)}
 	}
 	problem, err := a.applyVersions(ctx, &n, st)
 	if err != nil || a.restarting {
-		return a.reportError(ctx, err)
+		return a.reportError(ctx, errors.Join(err, setErr))
 	}
+	problem = cmp.Or(problem, setting)
 	var cfgErr error
 	if st.Pending == nil { // else a switch hit an error: the next pass undoes it first
 		cfgErr = a.applyConfig(ctx, &n, st)
@@ -183,7 +202,7 @@ func (a *Agent) Reconcile(ctx context.Context) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	return errors.Join(cfgErr, a.report(ctx, &n, st, problem))
+	return errors.Join(setErr, cfgErr, a.report(ctx, &n, st, settings, problem))
 }
 
 // replaces reports whether the Node's target has another 2k8s-kube-api, which may do better than this.
@@ -383,7 +402,7 @@ func (a *Agent) rollbackLater(ctx context.Context) error {
 // made again when the target is read; the agent's own is what started this process.
 func (a *Agent) resume(ctx context.Context, st *state) error {
 	p := st.Pending
-	if p.Component == HostFiles {
+	if p.ofFiles() {
 		return a.resumeFiles(ctx, st)
 	}
 	if p.Component != KubeAPI {
@@ -447,7 +466,7 @@ func (a *Agent) resume(ctx context.Context, st *state) error {
 	return nil
 }
 
-// RollbackSelf restores the previous 2k8s-kube-api, or its units, unless the new one was found healthy.
+// RollbackSelf restores the previous 2k8s-kube-api, or its files, unless the new ones were found healthy.
 // The binary that ran before the change runs it from a timer; so does each one that is there, when
 // systemd has given up on 2k8s-kube-api.
 func (a *Agent) RollbackSelf(ctx context.Context) error {
@@ -459,7 +478,7 @@ func (a *Agent) RollbackSelf(ctx context.Context) error {
 	defer unlock()
 	switch p := st.Pending; {
 	case p == nil:
-	case p.Component == HostFiles: // also half way: without the units nobody else can go on
+	case p.ofFiles(): // also half way: without the units nobody else can go on
 		return a.endFilesLocked(ctx, st, giveUp, "2k8s-kube-api: not healthy in time")
 	case p.Component == KubeAPI && p.RolledBack == "":
 		return a.rollbackSelf(ctx, st, a.selfFailed(st, fmt.Sprintf("not healthy within %s", a.HealthTimeout)))
@@ -542,9 +561,10 @@ func (a *Agent) waitHealthy(ctx context.Context, c Component, timeout time.Durat
 	}
 }
 
-// report writes the condition, the running versions and the failed target. The condition
-// goes first: 2k8s-hub reads its reason when it sees the failed target.
-func (a *Agent) report(ctx context.Context, n *corev1.Node, st *state, problem *verdict) error {
+// report writes the condition, the running versions, the digest of the settings in use, "" for others than
+// the cluster's, and the failed target. The condition goes first: 2k8s-hub reads its reason when it sees
+// the failed target.
+func (a *Agent) report(ctx context.Context, n *corev1.Node, st *state, settings string, problem *verdict) error {
 	running, err := a.Running()
 	switch {
 	case st.Failure != nil:
@@ -552,6 +572,8 @@ func (a *Agent) report(ctx context.Context, n *corev1.Node, st *state, problem *
 	case problem != nil:
 	case st.FilesFailure != nil:
 		problem = &st.FilesFailure.verdict
+	case st.SettingsFailure != nil:
+		problem = &st.SettingsFailure.verdict
 	case err != nil:
 		problem = &verdict{edgev1.ReasonInstallFailed, err.Error()}
 	case st.ConfigFailure != nil:
@@ -569,6 +591,9 @@ func (a *Agent) report(ctx context.Context, n *corev1.Node, st *state, problem *
 	orig := n.DeepCopy()
 	if st.Pending == nil { // else the linked kubelet may not be the one that runs
 		nodes.SetAnnotation(n, edgev1.AnnotationVersion, nodes.Encode(running))
+	}
+	if settings != "" {
+		nodes.SetAnnotation(n, edgev1.AnnotationSettings, settings[:16])
 	}
 	if st.Failure != nil {
 		nodes.SetAnnotation(n, edgev1.AnnotationFailedTarget, nodes.Encode(st.Failure.Target))

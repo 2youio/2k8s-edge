@@ -36,7 +36,7 @@ set_value() {
     value=${1#*=}
     case $key in
     NODE_NAME | HUB_URL | HUB_CA | CLUSTER_CA | CLIENT_CA | TOKEN_FILE | KUBELET | KUBE_API | KUBELET_CONFIG) ;;
-    NODE_LABELS | NODE_TAINTS | RESOLV_CONF | POD_SIGNER | HTTPS_PROXY | NO_PROXY) ;;
+    NODE_LABELS | NODE_TAINTS | RESOLV_CONF | POD_SIGNER | RELEASES_URL | HTTPS_PROXY | NO_PROXY) ;;
     *) die "unknown key '$key'" ;;
     esac
     case $value in *[!][A-Za-z0-9._:/,=@%+~-]*) die "$key has a character that is not allowed" ;; esac
@@ -131,7 +131,7 @@ check() {
 join() {
     NODE_NAME='' HUB_URL='' HUB_CA='' CLUSTER_CA='' CLIENT_CA='' TOKEN_FILE='' KUBELET='' KUBE_API=''
     NODE_LABELS='' NODE_TAINTS='node-role.kubernetes.io/edge:NoSchedule'
-    KUBELET_CONFIG=$src/kubelet-config.yaml RESOLV_CONF='' POD_SIGNER='' HTTPS_PROXY='' NO_PROXY=''
+    KUBELET_CONFIG=$src/kubelet-config.yaml RESOLV_CONF='' POD_SIGNER='' RELEASES_URL='' HTTPS_PROXY='' NO_PROXY=''
     unset https_proxy no_proxy # the service will not have them
     while [ $# -gt 0 ]; do
         if [ "$1" = -f ]; then
@@ -150,6 +150,7 @@ join() {
     printf '%s\n' "$NODE_NAME" | grep -Eqx '[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?' || die "NODE_NAME must be one lower-case DNS label"
     case $NODE_NAME in localhost | kubernetes) die "NODE_NAME: $NODE_NAME is another server's name" ;; esac
     case $HUB_URL in wss://?*) ;; *) die "HUB_URL must start with wss://" ;; esac
+    case $RELEASES_URL in *@*) die "RELEASES_URL must have no user" ;; '' | https://?*) ;; *) die "RELEASES_URL must start with https://" ;; esac
     is_pem "$HUB_CA" || die "HUB_CA: no certificate in $HUB_CA"
     is_pem "$CLUSTER_CA" || die "CLUSTER_CA: no certificate in $CLUSTER_CA"
     CLIENT_CA=${CLIENT_CA:-$CLUSTER_CA}
@@ -183,6 +184,11 @@ join() {
         die "this host cannot join"
     }
 
+    # Later, a change that the node agent has not finished would put files back over those of this join. An
+    # upgrade that is not finished ends too.
+    if [ -n "$joined" ] && [ -x "$opt/bin/2k8s-kube-api" ]; then
+        timeout -k 10 180 "$opt/bin/2k8s-kube-api" rollback || log "a change of the node agent was not ended"
+    fi
     put "$etc/hub-ca.crt" 644 <"$HUB_CA"
     put "$etc/cluster-ca.crt" 644 <"$CLUSTER_CA"
     put "$etc/client-ca.crt" 644 <"$CLIENT_CA"
@@ -197,6 +203,7 @@ NODE_TAINTS=edge.2you.io/pod-cidr-pending:NoSchedule${NODE_TAINTS:+,$NODE_TAINTS
 RESOLV_CONF=$RESOLV_CONF
 HUB_URL=$HUB_URL
 POD_SIGNER=$POD_SIGNER
+RELEASES_URL=$RELEASES_URL
 HTTPS_PROXY=$HTTPS_PROXY
 NO_PROXY=$NO_PROXY
 END

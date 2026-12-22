@@ -12,6 +12,8 @@ const (
 	// KubeletConfigName has the KubeletConfiguration under KubeletConfigKey, as kubeadm's has.
 	KubeletConfigName = "kubelet-config"
 	KubeletConfigKey  = "kubelet"
+	// NodeSettingsName has what nodes know of the cluster: hub-url, pod-signer and releases-url.
+	NodeSettingsName = "node-settings"
 )
 
 // Labels, annotations and conditions shared by 2k8s-hub and the node agent.
@@ -35,6 +37,9 @@ const (
 	AnnotationVersion = "edge.2you.io/version"
 	// AnnotationFailedTarget is the JSON Target the agent failed to install; it does not retry it.
 	AnnotationFailedTarget = "edge.2you.io/failed-target"
+	// AnnotationSettings is a hash of the cluster's settings and CAs that the node works with. It is the
+	// same on all nodes that have the current ones.
+	AnnotationSettings = "edge.2you.io/settings"
 	// AnnotationUpgrade is 2k8s-hub's JSON record of the upgrade working on the node.
 	AnnotationUpgrade = "edge.2you.io/upgrade"
 

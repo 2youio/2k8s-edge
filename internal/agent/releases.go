@@ -223,9 +223,9 @@ func (d *download) open() error {
 	return nil
 }
 
-// from names the host of an error when a redirect led there, and drops from the error what
-// differs from one try to the next: ports, resolvers, the time.
-func (d *download) from(host string, err error) error {
+// Steady drops from the error of a request what differs from one try to the next: ports, resolvers, the
+// time. Else a condition would change each time.
+func Steady(err error) error {
 	if e, ok := errors.AsType[*net.DNSError](err); ok {
 		cause := "the name server failed"
 		if e.IsTimeout {
@@ -233,12 +233,18 @@ func (d *download) from(host string, err error) error {
 		} else if e.IsNotFound {
 			cause = "no such host"
 		}
-		err = fmt.Errorf("lookup %s: %s", e.Name, cause)
+		return fmt.Errorf("lookup %s: %s", e.Name, cause)
 	} else if e, ok := errors.AsType[*net.OpError](err); ok && e.Source != nil {
-		err = fmt.Errorf("%s: %w", e.Op, e.Err)
+		return fmt.Errorf("%s: %w", e.Op, e.Err)
 	} else if e, ok := errors.AsType[x509.CertificateInvalidError](err); ok && e.Reason == x509.Expired {
-		err = permanent{errors.New("the certificate has expired or is not yet valid, or this node's clock is wrong")}
+		return permanent{errors.New("the certificate has expired or is not yet valid, or this node's clock is wrong")}
 	}
+	return err
+}
+
+// from names the host of an error when a redirect led there.
+func (d *download) from(host string, err error) error {
+	err = Steady(err)
 	if host == d.url.Host {
 		return err
 	}

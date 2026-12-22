@@ -1,16 +1,14 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"flag"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"net/url"
-	"os"
 	"path/filepath"
 	"time"
 
@@ -22,8 +20,6 @@ import (
 	certutil "k8s.io/client-go/util/cert"
 
 	edgev1 "github.com/2youio/2k8s-edge/api/edge/v1alpha1"
-	"github.com/2youio/2k8s-edge/internal/atomicfile"
-	"github.com/2youio/2k8s-edge/internal/castore"
 	"github.com/2youio/2k8s-edge/internal/kubeapi/serving"
 	"github.com/2youio/2k8s-edge/internal/kubeapi/upstream"
 	"github.com/2youio/2k8s-edge/internal/tunnel"
@@ -31,8 +27,6 @@ import (
 
 // checkCommand opens the tunnel once: the node's join script runs it before it starts anything.
 const checkCommand = "check"
-
-const hubCAPeriod = 12 * time.Hour
 
 // tunnelFlags are what the tunnel is dialled with.
 type tunnelFlags struct {
@@ -42,7 +36,7 @@ type tunnelFlags struct {
 func addTunnelFlags(fs *flag.FlagSet) *tunnelFlags {
 	f := &tunnelFlags{}
 	fs.StringVar(&f.hubURL, "hub-url", "", "tunnel URL, wss://<hub or load balancer>:<port>"+tunnel.Path)
-	fs.StringVar(&f.hubCA, "hub-ca", defaultHubCA, "CA of the hub's serving certificate; kept up to date")
+	fs.StringVar(&f.hubCA, "hub-ca", defaultHubCA, "CA of the hub's serving certificate")
 	fs.StringVar(&f.cert, "cert", kubeletCert, "the kubelet's client certificate; need not exist yet")
 	fs.StringVar(&f.key, "key", kubeletCert, "the kubelet's client key")
 	fs.StringVar(&f.tokenFile, "bootstrap-token-file", "", "bootstrap token, used while there is no valid --cert")
@@ -85,8 +79,13 @@ func (f *apiserverFlags) transport(tun *tunnel.Client) (*url.URL, *http.Transpor
 	if err != nil {
 		return nil, nil, err
 	}
-	return &url.URL{Scheme: "https", Host: f.name},
-		upstream.Transport(tun, &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: pool, ServerName: f.name}), nil
+	return f.url(), f.transportWith(tun, pool), nil
+}
+
+func (f *apiserverFlags) url() *url.URL { return &url.URL{Scheme: "https", Host: f.name} }
+
+func (f *apiserverFlags) transportWith(tun *tunnel.Client, roots *x509.CertPool) *http.Transport {
+	return upstream.Transport(tun, &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots, ServerName: f.name})
 }
 
 func check(ctx context.Context, args []string) error {
@@ -203,34 +202,3 @@ func getNode(ctx context.Context, host, via string, tr http.RoundTripper, cert *
 type refused string
 
 func (r refused) Error() string { return string(r) }
-
-// refreshHubCA keeps file, the CA of the hubs, as the cluster publishes it. This process goes
-// on with what it read at its start: a renewed CA has the same key, and years of overlap.
-func refreshHubCA(ctx context.Context, client kubernetes.Interface, file string) {
-	tunnel.Retry(ctx, tunnel.Backoff{Min: time.Minute, Max: time.Hour}, func(ctx context.Context, up func()) error {
-		for {
-			if err := updateHubCA(ctx, client, file); err != nil {
-				return err
-			}
-			up()
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(wait.Jitter(hubCAPeriod, 0.2)):
-			}
-		}
-	}, func(err error, d time.Duration) { slog.Warn("CA of the hubs not refreshed", "err", err, "retry_in", d) })
-}
-
-func updateHubCA(ctx context.Context, client kubernetes.Interface, file string) error {
-	ctx, cancel := context.WithTimeout(ctx, agentRequestTimeout)
-	defer cancel()
-	b, err := castore.Published(ctx, client, edgev1.Namespace, castore.HubCA)
-	if err != nil {
-		return err
-	}
-	if have, err := os.ReadFile(file); err == nil && bytes.Equal(have, b) {
-		return nil
-	}
-	return atomicfile.Write(file, b, 0o644)
-}

@@ -131,7 +131,7 @@ func (h *host) link(name string) string {
 
 func TestJoinAFreshHost(t *testing.T) {
 	h := newHost(t)
-	h.mustJoin("NODE_LABELS=a.example/site=berlin", "POD_SIGNER=example.com/serving", "HTTPS_PROXY=http://proxy.example:3128")
+	h.mustJoin("NODE_LABELS=a.example/site=berlin", "POD_SIGNER=example.com/serving", "RELEASES_URL=https://mirror.example/x", "HTTPS_PROXY=http://proxy.example:3128")
 
 	for link, want := range map[string]string{"bin/kubelet": "kubelet-v1.34.2", "bin/2k8s-kube-api": "2k8s-kube-api-0.9.0", "etc/kubelet-config": "kubelet-config-first"} {
 		if got := h.link(link); got != want {
@@ -148,6 +148,7 @@ NODE_TAINTS=edge.2you.io/pod-cidr-pending:NoSchedule,node-role.kubernetes.io/edg
 RESOLV_CONF=/run/systemd/resolve/resolv.conf
 HUB_URL=wss://hub.example:443/tunnel
 POD_SIGNER=example.com/serving
+RELEASES_URL=https://mirror.example/x
 HTTPS_PROXY=http://proxy.example:3128
 NO_PROXY=
 `
@@ -528,5 +529,21 @@ func TestAgentKnowsTheTree(t *testing.T) {
 	got, err := a.Running()
 	if want := (edgev1.Versions{Kubelet: "v1.34.2", KubeAPI: "0.9.0"}); err != nil || got != want {
 		t.Errorf("%+v, %v", got, err)
+	}
+}
+
+// TestJoinAgainEndsAChange: what the node agent has not finished must not undo the join later.
+func TestJoinAgainEndsAChange(t *testing.T) {
+	h := newHost(t)
+	h.mustJoin()
+	if strings.Contains(h.log(), "rollback") {
+		t.Errorf("on a fresh host:\n%s", h.log())
+	}
+	h.mustJoin("RELEASES_URL=https://mirror.example")
+	if back, start := strings.Index(h.log(), "2k8s-kube-api rollback"), strings.Index(h.log(), "restart 2k8s-kube-api.service"); back < 0 || back > start {
+		t.Errorf("not before the start:\n%s", h.log())
+	}
+	if h.run("", append(h.args(), "RELEASES_URL=http://mirror.example")...) || !strings.Contains(h.lastOutput, "must start with https://") {
+		t.Errorf("a mirror without TLS: %s", h.lastOutput)
 	}
 }

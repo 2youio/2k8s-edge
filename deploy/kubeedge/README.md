@@ -28,6 +28,9 @@ labels, taints and site; its pods are made again, and it may get another podCIDR
 | `client-ca.crt` | the certificates of `CLIENT_CA`, if the cluster has another CA for clients |
 | `releases-url` | a mirror of the releases, with a certificate that the hosts trust |
 
+After the conversion a node takes `hub-url`, `pod-signer` and `releases-url` from the ConfigMap
+[`node-settings`](../node/README.md#another-hub-address-signer-mirror-or-ca), if they are there: keep both the same.
+
 The kubelet's config is that of the ConfigMap `kubelet-config`, as for every node.
 
 ## podCIDRs

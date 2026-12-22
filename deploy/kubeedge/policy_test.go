@@ -164,7 +164,7 @@ func TestTokenPolicy(t *testing.T) {
 
 func TestInputPolicy(t *testing.T) {
 	refusal := policy.Load(t, "2k8s-hub-convert-inputs")
-	for name, refused := range map[string]bool{convert.SettingsName: true, edgev1.ArtifactsName: true, edgev1.KubeletConfigName: true,
+	for name, refused := range map[string]bool{convert.SettingsName: true,
 		"kubeedge-nodes": false, "2k8s-hub-ca": false} {
 		cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: edgev1.Namespace, Name: name}}
 		if got := refusal(policy.HubUser, cm, nil); (got != "") != refused {

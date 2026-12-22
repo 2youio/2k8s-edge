@@ -21,6 +21,7 @@ import (
 	certutil "k8s.io/client-go/util/cert"
 
 	"github.com/2youio/2k8s-edge/internal/agent"
+	"github.com/2youio/2k8s-edge/internal/joinenv"
 	"github.com/2youio/2k8s-edge/internal/kubeapi/cache"
 	"github.com/2youio/2k8s-edge/internal/kubeapi/discovery"
 	"github.com/2youio/2k8s-edge/internal/kubeapi/podaccess"
@@ -90,7 +91,8 @@ func serve(ctx context.Context, args []string) error {
 		kubeletHealth = fs.String("kubelet-health-url", "http://127.0.0.1:10248/healthz", "the kubelet's health endpoint")
 		podListen     = fs.String("pod-listen", podaccess.DefaultListen, "where pods reach this API as kubernetes.default: a link-local IPv4 address of no other use, and a port; empty for not at all")
 		podSigner     = fs.String("pod-signer", "", "signer of the certificate for kubernetes.default, the same as 2k8s-hub's --pod-signer (default "+certv1.KubeletServingSignerName+")")
-		releasesURL   = fs.String("releases-url", agent.ReleasesURL, "https:// URL of the releases' files or a mirror, with <tag>/<file> below it")
+		// Not a flag in the unit: the release before would not take an empty one, on the way back to it.
+		releasesURL = fs.String("releases-url", cmp.Or(os.Getenv(joinenv.ReleasesURL), agent.ReleasesURL), "https:// URL of the releases' files or a mirror, with <tag>/<file> below it")
 	)
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -184,10 +186,10 @@ func serve(ctx context.Context, args []string) error {
 			return // agentCtx ended
 		}
 		wg.Go(func() { certs.Run(agentCtx, node) })
-		wg.Go(func() { refreshHubCA(agentCtx, nodeClient, tf.hubCA) })
 		runAgent(agentCtx, agentConfig{
 			dir: *agentDir, apiserver: apiserver, transport: kubeletTransport, watcher: nodeClient, node: node,
 			health: healthChecks(*kubeletHealth, ln.Addr().String(), kubelet), releases: releases,
+			try: trial{tf, af, tun, kubelet}.run, cas: agent.CAFiles{Hub: tf.hubCA, Cluster: af.caFile, Client: *clientCA},
 		})
 	})
 	wg.Go(func() { docs.Run(agentCtx, c) })

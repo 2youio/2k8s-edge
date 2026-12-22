@@ -1,4 +1,4 @@
-# The node agent reads the kubelets' config and the sums of the builds' binaries as its node; the
+# The node agent reads the cluster's settings, its CAs and the sums of the builds' binaries as its node; the
 # node authorizer allows a node only the ConfigMaps of its pods. Its own Node it reads and patches
 # by the node authorizer.
 apiVersion: rbac.authorization.k8s.io/v1
@@ -9,16 +9,11 @@ metadata:
 rules:
   - apiGroups: [""]
     resources: [configmaps]
-    resourceNames: [kubelet-config]
+    resourceNames: [kubelet-config, node-settings]
     verbs: [get, list, watch]
   - apiGroups: [""]
     resources: [configmaps]
-    resourceNames: [edge-artifacts]
-    verbs: [get]
-  # 2k8s-kube-api reads the hubs' CA.
-  - apiGroups: [""]
-    resources: [configmaps]
-    resourceNames: [2k8s-hub-ca]
+    resourceNames: [edge-artifacts, 2k8s-hub-ca, kube-root-ca.crt]
     verbs: [get]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -26,6 +21,32 @@ kind: RoleBinding
 metadata:
   name: 2k8s-edge-node
   namespace: 2k8s-edge
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: 2k8s-edge-node
+subjects:
+  - apiGroup: rbac.authorization.k8s.io
+    kind: Group
+    name: system:nodes
+---
+# The CA of client certificates, which 2k8s-hub cannot write.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: 2k8s-edge-node
+  namespace: kube-system
+rules:
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [extension-apiserver-authentication]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: 2k8s-edge-node
+  namespace: kube-system
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role

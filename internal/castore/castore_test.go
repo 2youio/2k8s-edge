@@ -45,26 +45,6 @@ func TestHubsShareOneCA(t *testing.T) {
 	}
 }
 
-func TestPublished(t *testing.T) {
-	ca, err := pki.NewCA("a", pki.AnyName)
-	if err != nil {
-		t.Fatal(err)
-	}
-	leaf, err := ca.NewLeaf(pki.Leaf{CommonName: "a"}, time.Hour)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for name, c := range map[string]struct {
-		data string
-		ok   bool
-	}{"CA": {string(pki.EncodeCerts(ca.Cert)), true}, "empty": {}, "garbage": {data: "garbage"}, "leaf": {data: string(pki.EncodeCerts(leaf.Leaf))}} {
-		client := fake.NewClientset(&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "a", Name: HubCA}, Data: map[string]string{CertKey: c.data}})
-		if b, err := Published(t.Context(), client, "a", HubCA); (err == nil) != c.ok || string(b) != c.data && c.ok {
-			t.Errorf("%s: %q, %v", name, b, err)
-		}
-	}
-}
-
 func TestRenewsInPlace(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := newStore()

@@ -1,6 +1,6 @@
 # shellcheck shell=sh disable=SC2154 # the variables are run.sh's
-# Read by run.sh --with upgrade: gives edge-1 a new 2k8s-kube-api with new units, then one whose unit does
-# not work, one that does not start, and then host steps.
+# Read by run.sh --with upgrade: gives edge-1 other settings, a new 2k8s-kube-api with new units, one whose
+# unit does not work, one that does not start, and then host steps.
 
 # shellcheck source=/dev/null
 . "$here/releases.sh"
@@ -31,16 +31,49 @@ add_release "v$broken" "2k8s-kube-api-$broken" "$work/broken" >"$work/sums-broke
 add_release "v$bad_unit" "2k8s-kube-api-$bad_unit" "$work/bad-unit" >"$work/sums-bad-unit"
 serve_releases "$edge"
 kubectl -n 2k8s-edge create configmap edge-artifacts --from-file=good="$work/sums-good" --from-file=broken="$work/sums-broken" --from-file=bad-unit="$work/sums-bad-unit"
-# As docs/releases.md has it for a mirror.
-docker exec -i "$edge" sh -c 'mkdir -p /etc/systemd/system/2k8s-kube-api.service.d && cat >/etc/systemd/system/2k8s-kube-api.service.d/mirror.conf' <<END
-[Service]
-ExecStart=
-$(sed -n '/^ExecStart=/,/[^\\]$/p' deploy/node/2k8s-kube-api.service | sed "\$s|\$| --releases-url=$releases_url|")
-END
-on_edge systemctl daemon-reload
-on_edge systemctl restart 2k8s-kube-api.service
 # A drain does not take pods that nobody would make again.
 kubectl delete -f "$here/workload.yaml" -f "$here/from-core.yaml"
+
+step "settings of the cluster"
+settings_of() { node '.metadata.annotations.edge\.2you\.io/settings'; }
+software() { node '.status.conditions[?(@.type=="EdgeSoftwareCurrent")].message'; }
+# set_nodes <key> <value> gives all nodes a setting.
+set_nodes() {
+    settings=$(settings_of)
+    kubectl -n 2k8s-edge patch configmap node-settings --type merge -p "{\"data\":{\"$1\":\"$2\"}}"
+}
+# has_new <line of node.env>: edge-1 has other settings than before, and works with them.
+has_new() {
+    now=$(settings_of) && [ -n "$now" ] && [ "$now" != "$settings" ] &&
+        on_edge grep -qxF "$1" /opt/2k8s-edge/etc/node.env
+}
+says() { software | grep -F "$1"; }
+wait_for 60 kubectl wait --for=condition=EdgeConnected node/edge-1 --timeout=5s
+containers >"$work/before"
+[ -s "$work/before" ] || fail "edge-1 has no containers"
+pid_of_api() { on_edge systemctl show -p MainPID --value 2k8s-kube-api.service; }
+set_nodes releases-url "$releases_url"
+wait_for 360 has_new "RELEASES_URL=$releases_url"
+
+pid=$(pid_of_api)
+set_nodes hub-url "wss://$gateway:1/tunnel"
+wait_for 120 says "no hub at wss://$gateway:1/tunnel"
+set_nodes hub-url "wss://$gateway:10443" # without the path
+wait_for 120 says "it answers 404"
+on_edge grep -qxF "HUB_URL=wss://$gateway:10443/tunnel" /opt/2k8s-edge/etc/node.env || fail "edge-1 has the address of no hub"
+[ "$(pid_of_api)" = "$pid" ] || fail "2k8s-kube-api was started again for the address of no hub"
+
+# Another name of the hubs, first beside the old one, as deploy/node/README.md has it.
+address=$(on_edge getent hosts "$gateway") || fail "edge-1 does not know $gateway"
+address=$(echo "$address" | awk 'NR == 1 {print $1}')
+docker exec "$edge" sh -c "echo '$address new-$gateway' >>/etc/hosts"
+kubectl -n 2k8s-edge patch configmap 2k8s-hub-settings --type merge -p "{\"data\":{\"tunnel-names\":\"$gateway,new-$gateway\"}}"
+kubectl -n 2k8s-edge rollout restart daemonset/2k8s-hub
+kubectl -n 2k8s-edge rollout status daemonset/2k8s-hub --timeout=180s
+set_nodes hub-url "wss://new-$gateway:10443/tunnel"
+wait_for 360 has_new "HUB_URL=wss://new-$gateway:10443/tunnel"
+wait_for 120 kubectl wait --for=condition=EdgeSoftwareCurrent node/edge-1 --timeout=5s
+is_well
 
 kubelet_version=$(node .status.nodeInfo.kubeletVersion)
 # upgrade <build> <2k8s-kube-api version>
@@ -67,9 +100,6 @@ same_containers() {
     containers >"$work/after"
     diff "$work/before" "$work/after" || fail "the containers have changed"
 }
-wait_for 60 kubectl wait --for=condition=EdgeConnected node/edge-1 --timeout=5s
-containers >"$work/before"
-[ -s "$work/before" ] || fail "edge-1 has no containers"
 
 step "a new version"
 upgrade good "$good"

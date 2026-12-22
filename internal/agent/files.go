@@ -32,6 +32,8 @@ type state struct {
 	ConfigFailure *configFailure `json:"configFailure,omitempty"`
 	// FilesFailure is a release's files that did not work.
 	FilesFailure *filesFailure `json:"filesFailure,omitempty"`
+	// SettingsFailure is the same of the cluster's settings.
+	SettingsFailure *filesFailure `json:"settingsFailure,omitempty"`
 	// FilesUndone counts the interrupted changes of the host's files since the last one that ended.
 	FilesUndone int `json:"filesUndone,omitempty"`
 }
@@ -47,14 +49,14 @@ type attempt struct {
 type pending struct {
 	Component Component `json:"component"`
 	Previous  string    `json:"previous,omitempty"`
-	// RolledBack is why the previous 2k8s-kube-api, or the previous units, were put back.
+	// RolledBack is why the previous 2k8s-kube-api, or the previous files, were put back.
 	RolledBack string `json:"rolledBack,omitempty"`
-	// Files and Units are of HostFiles: the digest of the set, and what the units it changes were
-	// before, null for one that was not there. Judge is true once all is done but the agent's restart,
-	// and its next start is to see whether they work.
-	Files string            `json:"files,omitempty"`
-	Units map[string][]byte `json:"units,omitempty"`
-	Judge bool              `json:"judge,omitempty"`
+	// Files is the digest of a set of HostFiles or NodeSettings, and Before what the files that it changes
+	// were, by path, null for one that was not there. Judge is true once all is done but the agent's
+	// restart, and its next start is to see whether they work.
+	Files  string            `json:"files,omitempty"`
+	Before map[string][]byte `json:"before,omitempty"`
+	Judge  bool              `json:"judge,omitempty"`
 }
 
 type failure struct {

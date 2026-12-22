@@ -106,8 +106,8 @@ spec:
   policyName: 2k8s-hub-bootstrap-tokens
   validationActions: [Deny]
 ---
-# Else 2k8s-hub, which may create ConfigMaps for its CAs, could choose what the Jobs run where
-# one of these is missing.
+# Else 2k8s-hub, which may create ConfigMaps for its CAs, could choose what the Jobs run where this one is
+# missing. 2k8s-hub-node-inputs has the others.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -127,7 +127,7 @@ spec:
     - message: 2k8s-hub may not say what conversions run
       expression: >-
         object.metadata.namespace != '2k8s-edge'
-        || !(object.metadata.name in ['convert-settings', 'edge-artifacts', 'kubelet-config'])
+        || object.metadata.name != 'convert-settings'
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding

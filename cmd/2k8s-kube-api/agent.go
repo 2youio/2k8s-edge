@@ -43,6 +43,8 @@ type agentConfig struct {
 	node      string
 	health    agent.Health
 	releases  *url.URL
+	try       func(context.Context, agent.Settings) error
+	cas       agent.CAFiles
 }
 
 // newAgent returns an Agent without what only a running one needs.
@@ -72,7 +74,7 @@ func nodeConfig(apiserver *url.URL, transport http.RoundTripper) *rest.Config {
 // runAgent runs the node agent until ctx ends.
 func runAgent(ctx context.Context, cfg agentConfig) {
 	a := newAgent(cfg.dir)
-	a.NodeName, a.Health = cfg.node, cfg.health
+	a.NodeName, a.Health, a.Try, a.CAs = cfg.node, cfg.health, cfg.try, cfg.cas
 	rc := nodeConfig(cfg.apiserver, cfg.transport)
 	rc.Timeout = agentRequestTimeout // not for the watches
 	var err error
