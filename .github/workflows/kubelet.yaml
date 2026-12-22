@@ -16,11 +16,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Install cosign
+        run: |
+          curl -fsSL --proto '=https' --retry 5 -o cosign https://github.com/sigstore/cosign/releases/download/v3.1.7/cosign-linux-amd64
+          echo '51c91de4d1a42872db0067b48518175e8cb08f6c1d53c21bdc8cb1c552f53afe  cosign' | sha256sum -c
+          sudo install cosign /usr/local/bin/cosign
+          rm cosign
       - run: hack/kubelet.sh "${GITHUB_REF_NAME#kubelet-}"
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           hack/publish.sh "$GITHUB_REF_NAME" \
-            "The kubelet of Kubernetes ${GITHUB_REF_NAME#kubelet-}, unchanged, from dl.k8s.io (Apache License 2.0)." \
+            "The kubelet of Kubernetes ${GITHUB_REF_NAME#kubelet-}, unchanged, from dl.k8s.io. Apache License 2.0; it and the licenses of the libraries in it are in the licenses file." \
             --latest=false dist/kubelet-* dist/SHA256SUMS

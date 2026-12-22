@@ -3,7 +3,7 @@
 | Tag | Workflow | What it publishes |
 |---|---|---|
 | `v<version>` | `release.yaml` | GitHub release with `2k8s-kube-api-<version>-linux-{amd64,arm64}`, `SHA256SUMS`, `2k8s-hub-image.txt`, `2k8s-edge-convert-image.txt` and the manifests that [install.md](install.md) names; images `ghcr.io/2youio/2k8s-hub:<version>` and `2k8s-edge-convert:<version>` |
-| `kubelet-v<version>` | `kubelet.yaml` | GitHub release with the upstream kubelet as `kubelet-v<version>-linux-{amd64,arm64}`, and `SHA256SUMS` |
+| `kubelet-v<version>` | `kubelet.yaml` | GitHub release with the upstream kubelet as `kubelet-v<version>-linux-{amd64,arm64}`, unchanged and with its signature checked, `SHA256SUMS`, and the licenses of what is in it |
 
 A workflow that failed can be run again on the same tag: it finishes the release, and replaces
 nothing that is published. A mistake gets a new version. `hack/build.sh <version>` gives the same
