@@ -9,10 +9,12 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/kubernetes"
@@ -67,6 +69,26 @@ func (f *tunnelFlags) config() (tunnel.ClientConfig, error) {
 	return cfg, nil
 }
 
+// apiserverFlags are how the apiserver is known at the end of the tunnel.
+type apiserverFlags struct{ caFile, name string }
+
+func addAPIServerFlags(fs *flag.FlagSet) *apiserverFlags {
+	f := &apiserverFlags{}
+	fs.StringVar(&f.caFile, "apiserver-ca", defaultAPIServerCA, "CA of the apiserver's serving certificate")
+	fs.StringVar(&f.name, "apiserver-name", "kubernetes.default.svc", "a name in the apiserver's serving certificate")
+	return f
+}
+
+// transport returns the apiserver's URL, and a transport to it that has no identity yet.
+func (f *apiserverFlags) transport(tun *tunnel.Client) (*url.URL, *http.Transport, error) {
+	pool, err := certutil.NewPool(f.caFile)
+	if err != nil {
+		return nil, nil, err
+	}
+	return &url.URL{Scheme: "https", Host: f.name},
+		upstream.Transport(tun, &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: pool, ServerName: f.name}), nil
+}
+
 func check(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet(checkCommand, flag.ContinueOnError)
 	tf := addTunnelFlags(fs)
@@ -74,8 +96,14 @@ func check(ctx context.Context, args []string) error {
 	waitNode := fs.Bool("wait-for-node", false, "only wait until the kubelet has a certificate, and its Node is there through --listen")
 	listen := fs.String("listen", defaultListen, "the local listener of 2k8s-kube-api")
 	pkiDir := fs.String("pki-dir", defaultPKIDir, "directory of "+serving.LocalCAFile)
+	readyAs := fs.String("ready-as", "", "with --wait-for-node, wait until the Node is Ready with a kubelet version that matches this pattern")
+	direct := fs.Bool("direct", false, "with --wait-for-node, get the Node through a tunnel of this command, not through --listen")
+	af := addAPIServerFlags(fs)
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if !*waitNode && (*readyAs != "" || *direct) {
+		return errors.New("--ready-as and --direct need --wait-for-node")
 	}
 	cfg, err := tf.config()
 	if err != nil {
@@ -99,6 +127,14 @@ func check(ctx context.Context, args []string) error {
 		}
 	}
 	if *waitNode {
+		get := localNode(*listen, filepath.Join(*pkiDir, serving.LocalCAFile))
+		if *direct {
+			tunnelCtx, stop := context.WithCancel(ctx)
+			defer stop()
+			if get, err = openDirect(tunnelCtx, cfg, af, tf.kubelet()); err != nil {
+				return err
+			}
+		}
 		try = func(ctx context.Context) error {
 			cert, err := usable()
 			if err != nil {
@@ -107,7 +143,11 @@ func check(ctx context.Context, args []string) error {
 			if cert == nil {
 				return errors.New("the kubelet has no certificate")
 			}
-			return findNode(ctx, *listen, filepath.Join(*pkiDir, serving.LocalCAFile), cert)
+			n, err := get(ctx, cert)
+			if err != nil || *readyAs == "" {
+				return err
+			}
+			return checkReady(n, *readyAs)
 		}
 	}
 	var last error
@@ -127,25 +167,36 @@ func check(ctx context.Context, args []string) error {
 	return err
 }
 
-// findNode gets the kubelet's own Node as the kubelet does. A certificate alone does not make
+// nodeGetter gets the kubelet's own Node with its certificate. A certificate alone does not make
 // a node: without its Node the hub soon refuses it.
-func findNode(ctx context.Context, listen, caFile string, cert *tls.Certificate) error {
+type nodeGetter func(context.Context, *tls.Certificate) (*corev1.Node, error)
+
+// localNode gets the Node as the kubelet does.
+func localNode(listen, caFile string) nodeGetter {
+	return func(ctx context.Context, cert *tls.Certificate) (*corev1.Node, error) {
+		pool, err := certutil.NewPool(caFile)
+		if err != nil {
+			return nil, err
+		}
+		tr := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, Certificates: []tls.Certificate{*cert}}}
+		defer tr.CloseIdleConnections()
+		return getNode(ctx, "https://"+listen, "2k8s-kube-api", tr, cert)
+	}
+}
+
+// getNode gets the Node of a kubelet's certificate, through what via names.
+func getNode(ctx context.Context, host, via string, tr http.RoundTripper, cert *tls.Certificate) (*corev1.Node, error) {
 	name, _ := edgev1.NodeOfUser(cert.Leaf.Subject.CommonName)
-	pool, err := certutil.NewPool(caFile)
-	if err != nil {
-		return err
-	}
-	tr := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, Certificates: []tls.Certificate{*cert}}}
-	defer tr.CloseIdleConnections()
 	// No rate limit: near the deadline its own error would hide the last answer.
-	client, err := kubernetes.NewForConfig(&rest.Config{Host: "https://" + listen, Transport: tr, Timeout: 10 * time.Second, QPS: -1})
+	client, err := kubernetes.NewForConfig(&rest.Config{Host: host, Transport: tr, Timeout: 10 * time.Second, QPS: -1})
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if _, err := client.CoreV1().Nodes().Get(ctx, name, metav1.GetOptions{}); err != nil {
-		return fmt.Errorf("the Node through 2k8s-kube-api: %w", err)
+	n, err := client.CoreV1().Nodes().Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("the Node through %s: %w", via, err)
 	}
-	return nil
+	return n, nil
 }
 
 // refused is an answer that trying again does not change.

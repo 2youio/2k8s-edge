@@ -2,7 +2,8 @@
 # Makes this host a 2k8s-edge node, or takes it out again. See README.md.
 #
 #   join.sh [-f <file>] [KEY=value ...]
-#   join.sh reset
+#   join.sh reset [--keep-pods]
+#   join.sh stop     stops all units of the node, for deploy/kubeedge/convert.sh
 #
 # It can run again at any time: a node that has joined keeps the versions and the kubelet config
 # that the node agent has installed since.
@@ -221,6 +222,10 @@ stop_units() {
     done
 }
 
+# stop_rest stops all but the kubelet, and then the kubelet once more: the node agent may have
+# started it again.
+stop_rest() { stop_units 2k8s-kube-api-rollback.timer 2k8s-kube-api-failed.service 2k8s-kube-api.service kubelet.service; }
+
 # mounts_below lists the mounts below a directory, the last one first.
 mounts_below() {
     # A blank is \040 there; printf %b wants \0040.
@@ -236,8 +241,21 @@ clear() {
     [ ! -L "$1" ] || mkdir -p "$real"
 }
 
+remove_pods() {
+    if ! command -v crictl >/dev/null; then
+        log "no crictl: the pods are left in containerd"
+    elif ! crictl --runtime-endpoint unix:///run/containerd/containerd.sock rmp --all --force >/dev/null; then
+        log "some pods are left in containerd"
+    fi
+}
+
+# reset with --keep-pods is for another kubelet that takes over the pods, such as KubeEdge's.
 reset() {
-    [ $# -eq 0 ] || die "reset takes no arguments"
+    case "$*" in
+    '') keep= ;;
+    --keep-pods) keep=yes ;;
+    *) die "reset takes nothing but --keep-pods" ;;
+    esac
     for dir in "$kubelet_dir" "$state" "$etc" "$opt"; do
         [ ! -L "$dir" ] || [ -d "$dir" ] || die "$dir links to no directory: is its volume mounted?"
     done
@@ -246,28 +264,27 @@ reset() {
     case $real in / | *[!A-Za-z0-9._/-]*) die "$kubelet_dir links to '$real', which this script does not reset" ;; esac
     stop_units kubelet.service
     # With 2k8s-kube-api still there: the CNI plugin may need the API.
-    if ! command -v crictl >/dev/null; then
-        log "no crictl: the pods are left in containerd"
-    elif ! crictl --runtime-endpoint unix:///run/containerd/containerd.sock rmp --all --force >/dev/null; then
-        log "some pods are left in containerd"
-    fi
-    # The kubelet once more: the node agent may have started it again.
-    stop_units 2k8s-kube-api-rollback.timer 2k8s-kube-api-failed.service 2k8s-kube-api.service kubelet.service
+    [ -n "$keep" ] || remove_pods
+    stop_rest
     systemctl disable --quiet kubelet.service 2k8s-kube-api.service 2>/dev/null || :
-    mounts_below "$real" | while IFS= read -r dir; do
-        umount "$dir" || die "cannot unmount $dir; nothing was deleted"
-    done
-    for link in dummy-2k8s-edge dummy-edge-dns; do # the node's virtual address and its DNS's
-        ip link delete "$link" 2>/dev/null || :
-    done
-    for dir in "$kubelet_dir" "$state" "$etc" "$opt"; do
+    if [ -n "$keep" ]; then
+        rm -f "${kubelet_dir:?}/kubeconfig" "${kubelet_dir:?}"/pki/kubelet-client-* "${kubelet_dir:?}"/pki/kubelet-server-*
+    else
+        mounts_below "$real" | while IFS= read -r dir; do
+            umount "$dir" || die "cannot unmount $dir; nothing was deleted"
+        done
+        clear "$kubelet_dir"
+        ip link delete dummy-edge-dns 2>/dev/null || : # with --keep-pods the DNS's pod still needs it
+    fi
+    ip link delete dummy-2k8s-edge 2>/dev/null || : # of the node's virtual address
+    for dir in "$state" "$etc" "$opt"; do
         clear "$dir"
     done
     for unit in $units; do
         rm -f "${units_dir:?}/${unit:?}"
     done
     systemctl daemon-reload
-    log "this host is reset; delete its Node in the cluster too"
+    [ -n "$keep" ] || log "this host is reset; delete its Node in the cluster too"
 }
 
 [ -n "$ROOT" ] || [ "$(id -u)" = 0 ] || die "must run as root"
@@ -275,6 +292,10 @@ case ${1:-} in
 reset)
     shift
     reset "$@"
+    ;;
+stop)
+    stop_units kubelet.service
+    stop_rest
     ;;
 *) join "$@" ;;
 esac

@@ -39,6 +39,9 @@ import (
 	"github.com/2youio/2k8s-edge/internal/tunnel/tunneltest"
 )
 
+// arg returns the value of a flag that 2k8s-kube-api was started with.
+func (e *edge) arg(flag string) string { return e.args[slices.Index(e.args, flag)+1] }
+
 // checkArgs are the arguments of a check: serve's that say how to reach the hub, which come first.
 func (e *edge) checkArgs() []string {
 	return append([]string{checkCommand}, e.args[:slices.Index(e.args, "-listen")]...)
@@ -78,9 +81,8 @@ func TestCheck(t *testing.T) {
 	if err := run(t.Context(), flags("-bootstrap-token-file", stale)); err != nil {
 		t.Fatalf("with the kubelet's certificate: %v", err)
 	}
-	arg := func(flag string) string { return e.args[slices.Index(e.args, flag)+1] }
 	wait := func(timeout string) []string {
-		return flags("-wait-for-node", "-listen", arg("-listen"), "-pki-dir", arg("-pki-dir"), "-timeout", timeout)
+		return flags("-wait-for-node", "-listen", e.arg("-listen"), "-pki-dir", e.arg("-pki-dir"), "-timeout", timeout)
 	}
 	fails("local-ca", wait("300ms"))
 	e.api.Delete(apitest.Nodes, "", "edge-1")
@@ -97,7 +99,7 @@ func TestCheck(t *testing.T) {
 func TestRefreshesTheHubCA(t *testing.T) {
 	e := newEdge(t)
 	e.join()
-	file := e.args[slices.Index(e.args, "-hub-ca")+1]
+	file := e.arg("-hub-ca")
 	before, _ := os.ReadFile(file)
 	published := func(data string) *corev1.ConfigMap {
 		return &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: agent.ConfigNamespace, Name: castore.HubCA}, Data: map[string]string{castore.CertKey: data}}

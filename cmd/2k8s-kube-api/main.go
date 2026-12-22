@@ -4,13 +4,11 @@ package main
 
 import (
 	"context"
-	"crypto/tls"
 	"flag"
 	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"os/signal"
 	"sync"
@@ -25,7 +23,6 @@ import (
 	"github.com/2youio/2k8s-edge/internal/kubeapi/discovery"
 	"github.com/2youio/2k8s-edge/internal/kubeapi/serving"
 	"github.com/2youio/2k8s-edge/internal/kubeapi/sitelocal"
-	"github.com/2youio/2k8s-edge/internal/kubeapi/upstream"
 	"github.com/2youio/2k8s-edge/internal/logs"
 	"github.com/2youio/2k8s-edge/internal/tunnel"
 )
@@ -66,6 +63,8 @@ func run(ctx context.Context, args []string) error {
 			return rollback(ctx, args[1:])
 		case checkCommand:
 			return check(ctx, args[1:])
+		case fetchCommand:
+			return fetch(ctx, args[1:])
 		case "version":
 			fmt.Println(version)
 			return nil
@@ -82,8 +81,7 @@ func serve(ctx context.Context, args []string) error {
 		listen        = fs.String("listen", defaultListen, "local listener")
 		pkiDir        = fs.String("pki-dir", defaultPKIDir, "directory of the local listener's certificates, and of "+serving.LocalCAFile+", which the kubelet trusts")
 		clientCA      = fs.String("client-ca", defaultClientCA, "CA that signs the cluster's client certificates, the kubelet's too")
-		apiserverCA   = fs.String("apiserver-ca", defaultAPIServerCA, "CA of the apiserver's serving certificate")
-		apiserverName = fs.String("apiserver-name", "kubernetes.default.svc", "a name in the apiserver's serving certificate")
+		af            = addAPIServerFlags(fs)
 		storePath     = fs.String("store", "/var/lib/2k8s-kube-api/cache.db", "cache file")
 		agentDir      = agentDirFlag(fs)
 		kubeletAddr   = fs.String("kubelet-address", "127.0.0.1:10250", "the kubelet's API, for the core's exec, logs, port-forward and metrics")
@@ -102,13 +100,13 @@ func serve(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	apiserverPool, err := certutil.NewPool(*apiserverCA)
-	if err != nil {
-		return err
-	}
 	// TLS is the apiserver's with the kubelet; only bytes are copied here.
 	tunnelConfig.Handlers = map[string]tunnel.StreamHandler{tunnel.TargetKubelet: tunnel.ToLocal(*kubeletAddr)}
 	tun := tunnel.NewClient(tunnelConfig)
+	apiserver, transport, err := af.transport(tun)
+	if err != nil {
+		return err
+	}
 
 	// The tunnel outlives ctx: the last requests still need it.
 	tunnelCtx, stopTunnel := context.WithCancel(context.WithoutCancel(ctx))
@@ -120,8 +118,6 @@ func serve(ctx context.Context, args []string) error {
 		return err
 	}
 	defer store.Close()
-	apiserver := &url.URL{Scheme: "https", Host: *apiserverName}
-	transport := upstream.Transport(tun, &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: apiserverPool, ServerName: *apiserverName})
 	kubeletTransport := cache.KubeletTransport(kubelet, transport)
 	docs := discovery.New(discovery.Config{Store: store, Tunnel: tun.State})
 	c, err := cache.New(cache.Config{

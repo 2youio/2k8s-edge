@@ -20,12 +20,13 @@ import (
 	"k8s.io/apimachinery/pkg/util/wait"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	edgev1 "github.com/2youio/2k8s-edge/api/edge/v1alpha1"
 	"github.com/2youio/2k8s-edge/internal/tunnel"
 )
 
 // ArtifactsName is the ConfigMap, in ConfigNamespace, with the SHA-256 sums of the builds'
 // binaries. Each key is a build, each value its sums as sha256sum prints them.
-const ArtifactsName = "edge-artifacts"
+const ArtifactsName = edgev1.ArtifactsName
 
 // ReleasesURL is where GitHub serves the files of this repository's releases.
 const ReleasesURL = "https://github.com/2youio/2k8s-edge/releases/download"
@@ -121,13 +122,22 @@ func (r *Releases) Digest(ctx context.Context, build string, a Artifact) (string
 	if !ok {
 		return "", fmt.Errorf("%s has no build %q", where, build)
 	}
-	sums, err := parseSums(data)
+	sum, err := r.sumOf(data, a)
 	if err != nil {
 		return "", fmt.Errorf("%s, build %s: %w", where, build, err)
 	}
+	return sum, nil
+}
+
+// sumOf finds an artefact in the sums of a build.
+func (r *Releases) sumOf(data string, a Artifact) (string, error) {
+	sums, err := parseSums(data)
+	if err != nil {
+		return "", err
+	}
 	sum, ok := sums[r.file(a)]
 	if !ok {
-		return "", fmt.Errorf("%s, build %s: no sum for %s", where, build, r.file(a))
+		return "", fmt.Errorf("no sum for %s", r.file(a))
 	}
 	return sum, nil
 }

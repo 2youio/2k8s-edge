@@ -340,6 +340,34 @@ func TestReset(t *testing.T) {
 	h.mustJoin()
 }
 
+// TestResetForAnotherKubelet: the pods, with their mounts, go on under it.
+func TestResetForAnotherKubelet(t *testing.T) {
+	h := newHost(t)
+	h.mustJoin()
+	h.write("root/var/lib/kubelet/pods/a/file", "")
+	h.write("mounts", "tmpfs "+filepath.Join(h.root, "var/lib/kubelet")+"/pods/a tmpfs rw 0 0\n")
+	if h.run("", "reset", "--bogus") {
+		t.Fatal("an unknown option is taken")
+	}
+	before := len(h.log())
+	if !h.run("", "reset", "--keep-pods") {
+		t.Fatal(h.lastOutput)
+	}
+	if log := h.log()[before:]; strings.Contains(log, "umount") || strings.Contains(log, "crictl") {
+		t.Errorf("the pods were touched:\n%s", log)
+	}
+	if !h.exists("var/lib/kubelet/pods/a/file") {
+		t.Error("a pod's file is gone")
+	}
+	for _, f := range []string{"var/lib/kubelet/kubeconfig", "var/lib/kubelet/pki/kubelet-client-current.pem", "var/lib/2k8s-kube-api", "etc/2k8s-kube-api", "opt/2k8s-edge",
+		"etc/systemd/system/kubelet.service"} {
+		if h.exists(f) {
+			t.Errorf("%s is left", f)
+		}
+	}
+	h.mustJoin()
+}
+
 // TestResetKeepsASymlink: the kubelet's directory is often on a volume of its own.
 func TestResetKeepsASymlink(t *testing.T) {
 	h := newHost(t)

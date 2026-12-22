@@ -96,10 +96,15 @@ func (a *Agent) fetch(ctx context.Context, build string, art Artifact) error {
 		}
 		return err
 	}
+	return install(ctx, a.Fetcher, path, want, art)
+}
+
+// install makes path the binary with the digest want, unless it is that already.
+func install(ctx context.Context, f Fetcher, path, want string, art Artifact) error {
 	if have, err := fileDigest(path); err == nil && have == want {
 		return nil
 	}
-	r, err := a.Fetcher.Fetch(ctx, art)
+	r, err := f.Fetch(ctx, art)
 	if err != nil {
 		return err
 	}
