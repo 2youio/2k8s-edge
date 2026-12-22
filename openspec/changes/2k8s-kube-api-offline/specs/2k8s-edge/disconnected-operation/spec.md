@@ -42,10 +42,9 @@ first seen offline. A token whose `exp` has passed SHALL get `401`.
 
 ### Requirement: A node restarts without the core
 On 2k8s-edge nodes, Calico CNI SHALL take pod addresses from `host-local` IPAM on the node's
-`spec.podCIDR`. `2k8s-kube-api` SHALL start and serve from its disk cache with no tunnel. Offline, it SHALL answer a
-kubelet TokenRequest with the last token issued for the same pod UID, ServiceAccount and audience
-while that token has more than 1 hour left. The kubelet SHALL then start the node's hostNetwork
-pods from the cache, and every other pod whose image containerd holds, pod network included.
+`spec.podCIDR`. `2k8s-kube-api` SHALL start and serve from its disk cache with no tunnel. The
+kubelet SHALL then start the node's hostNetwork pods from the cache, and every other pod whose
+image containerd holds, pod network included.
 
 #### Scenario: Reboot during an outage
 - **WHEN** an edge node reboots 20 hours into an outage
@@ -58,6 +57,20 @@ pods from the cache, and every other pod whose image containerd holds, pod netwo
 #### Scenario: Image not on the node
 - **WHEN** a pod restarted offline has `imagePullPolicy: Always`, or an image containerd does not hold
 - **THEN** it waits in `ImagePullBackOff` until the tunnel is back
+
+### Requirement: The kubelet gets the last issued token offline
+Offline, `2k8s-kube-api` SHALL answer a kubelet TokenRequest with the last token issued for the
+same pod UID, ServiceAccount and audience while the token's own `exp` claim is more than 1 hour
+away. It SHALL NOT decide by `status.expirationTimestamp`, which for a default token says 1 hour
+although the token is valid for longer.
+
+#### Scenario: Default token after a reboot
+- **WHEN** a node reboots 20 hours into an outage and runs a pod with the default token volume (`expirationSeconds: 3607`), whose token's `exp` is still more than 1 hour away
+- **THEN** the pod starts with that token mounted, and its cached reads are answered
+
+#### Scenario: Token about to expire
+- **WHEN** the last issued token's `exp` is less than 1 hour away
+- **THEN** the TokenRequest gets `503`, and the pod waits for the tunnel
 
 ### Requirement: Writes are refused, not queued
 While the tunnel is down, `2k8s-kube-api` SHALL answer every write with `503` and `Retry-After`,
