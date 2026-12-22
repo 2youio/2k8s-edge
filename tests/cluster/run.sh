@@ -118,10 +118,12 @@ collect() {
     save 2k8s-hub kubectl -n 2k8s-edge logs ds/2k8s-hub --all-containers --prefix --tail=-1
     save 2k8s-hub-previous kubectl -n 2k8s-edge logs ds/2k8s-hub --all-containers --prefix --previous
     if [ "$distribution" = kind ]; then
-        save control-plane docker exec "$core" sh -c 'tail -n +1 /var/log/pods/kube-system_kube-*/*/*.log'
+        save control-plane docker exec "$core" sh -c 'tail -n +1 /var/log/pods/kube-system_kube-*/*/*.log /var/log/pods/2k8s-edge_*/*/*.log'
         save core-nft docker exec "$core" nft list ruleset
     else
         save k3s docker logs "$core"
+        # kubectl logs needs the hub here.
+        save core-pods docker exec "$core" sh -c 'tail -n +1 /var/log/pods/*/*/*.log'
     fi
     save edge-journal on_edge journalctl --no-pager
     save edge-host on_edge sh -c 'ip addr; ip route; iptables-save; cat /etc/cni/net.d/*; crictl ps -a; systemctl --failed'
@@ -376,9 +378,9 @@ step "removal"
 kubectl delete -f $here/workload.yaml --wait=false
 on_edge sh /root/join/join.sh reset
 kubectl delete node edge-1
-kubectl delete -f dist/2k8s-edge-daemonsets.yaml --wait=false
-kubectl delete -f "dist/2k8s-edge-$preset.yaml" --timeout=180s
-if [ "$distribution" = kind ] && docker exec "$core" nft list table ip 2k8s-hub; then
+kubectl delete --ignore-not-found -f dist/2k8s-edge-daemonsets.yaml --wait=false
+kubectl delete --ignore-not-found -f "dist/2k8s-edge-$preset.yaml" --timeout=180s
+if [ "$distribution" = kind ] && docker exec "$core" nft list table ip edge-hub; then
     fail "the redirect stays on the host"
 fi
 if on_edge ip link show type dummy | grep -E 'dummy-(2k8s-edge|edge-dns)'; then

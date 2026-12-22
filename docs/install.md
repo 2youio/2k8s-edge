@@ -170,7 +170,7 @@ A node: `join.sh reset` on the host, then `kubectl delete node <name>`. Then del
 2k8s-edge, after the last node:
 
 ```sh
-kubectl delete -f 2k8s-edge-daemonsets.yaml -f 2k8s-edge-kubeadm.yaml
+kubectl delete --ignore-not-found -f 2k8s-edge-daemonsets.yaml -f 2k8s-edge-kubeadm.yaml
 ```
 
 This deletes the CRDs with all `Site`s and `EdgeNodeUpgrade`s, and the hubs' CAs. With an egress selector **first**
