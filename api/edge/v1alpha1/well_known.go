@@ -25,6 +25,10 @@ const (
 	AnnotationAutonomySeconds = "edge.2you.io/autonomy-seconds"
 	AnnotationSiteLocal       = "edge.2you.io/site-local"
 
+	// LabelServiceSiteLocal on a Service, with the value "false", shows its endpoints of every
+	// site on edge nodes.
+	LabelServiceSiteLocal = "service.2you.io/site-local"
+
 	// LabelClusterDNS and LabelNodeIP give per-node kubelet values, each one IPv4 address.
 	LabelClusterDNS = "edge.2you.io/cluster-dns"
 	LabelNodeIP     = "edge.2you.io/node-ip"
