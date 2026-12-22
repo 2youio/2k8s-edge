@@ -439,7 +439,7 @@ in-cluster config, are part of what a conformant cluster does.
 | # | Stage | Requirements | Needs | Change |
 |---|---|---|---|---|
 | S1 | `2k8s-hub`: tunnel server, authentication, HA peer registry; the edge's end of the tunnel | R1, R2, R10, R11 | — | [`2k8s-hub-tunnel`](../../changes/2k8s-hub-tunnel/) |
-| S2 | Edge join: stock kubelet + containerd through `2k8s-kube-api` | R9, R10 | S1 | [`2k8s-edge-join`](../../changes/2k8s-edge-join/) |
+| S2 | Edge join: stock kubelet + containerd through `2k8s-kube-api` | R9, R10 | S1 | archived: [`2k8s-edge-join`](../../changes/archive/2026-12-22-2k8s-edge-join/), spec [`node-join`](../../specs/2k8s-edge/node-join/spec.md) |
 | S3 | Kubelet API: exec, logs, attach, port-forward, metrics through one port of all edge kubelets | R3 | S2 | [`2k8s-hub-kubelet-access`](../../changes/2k8s-hub-kubelet-access/) |
 | S4 | Caching proxy: get/list/watch from a disk cache per identity, JSON and protobuf | R4, R6, R10 | S2 | [`2k8s-kube-api-cache`](../../changes/2k8s-kube-api-cache/) |
 | S5 | Discovery and OpenAPI from the cache | R5 | S4 | [`2k8s-kube-api-discovery`](../../changes/2k8s-kube-api-discovery/) |
