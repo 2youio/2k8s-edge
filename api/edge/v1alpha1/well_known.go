@@ -5,6 +5,15 @@ import "strings"
 // Namespace is where 2k8s-hub runs, and where edge nodes read the ConfigMaps meant for them.
 const Namespace = "2k8s-edge"
 
+// ConfigMaps in Namespace that edge nodes read.
+const (
+	// ArtifactsName has the SHA-256 sums of the builds' binaries: a key per build.
+	ArtifactsName = "edge-artifacts"
+	// KubeletConfigName has the KubeletConfiguration under KubeletConfigKey, as kubeadm's has.
+	KubeletConfigName = "kubelet-config"
+	KubeletConfigKey  = "kubelet"
+)
+
 // Labels, annotations and conditions shared by 2k8s-hub and the node agent.
 const (
 	// LabelSite names a node's site; a Site of the same name holds its settings.
@@ -17,6 +26,9 @@ const (
 
 	// AnnotationUpgradeCordon marks a cordon as an upgrade's; its value names the upgrade.
 	AnnotationUpgradeCordon = "2you.io/upgrade-cordon"
+	// TaintMaintenance keeps the pods of DaemonSets off a node while it is worked on. 2k8s-hub's
+	// --maintenance-taint can name another.
+	TaintMaintenance = "edge.2you.io/maintenance"
 	// AnnotationTargetVersion is the JSON Target the agent installs.
 	AnnotationTargetVersion = "edge.2you.io/target-version"
 	// AnnotationVersion is the JSON Versions the agent runs.
@@ -25,6 +37,12 @@ const (
 	AnnotationFailedTarget = "edge.2you.io/failed-target"
 	// AnnotationUpgrade is 2k8s-hub's JSON record of the upgrade working on the node.
 	AnnotationUpgrade = "edge.2you.io/upgrade"
+
+	// AnnotationConversion is 2k8s-hub's JSON record of a node that is or was converted from
+	// KubeEdge, with what a revert takes off it again.
+	AnnotationConversion = "edge.2you.io/conversion"
+	// AnnotationNodeGroup is the KubeEdge NodeGroup that the node's site was last in step with.
+	AnnotationNodeGroup = "edge.2you.io/nodegroup"
 
 	// Site values copied onto nodes; a node label of the same name overrides them.
 	AnnotationAutonomySeconds = "edge.2you.io/autonomy-seconds"
@@ -45,9 +63,21 @@ const (
 	// where kube-apiserver has no egress selector. NodeRestriction keeps kubelets from writing it.
 	LabelVirtualIP = "edge.2you.io.node-restriction.kubernetes.io/virtual-ip"
 
+	// LabelConversion marks a node that was given to a conversion from KubeEdge. It is a hash of
+	// AnnotationConversion, which a kubelet could write: a record with another hash is not used.
+	// It ends in -switching while the node may change sides.
+	LabelConversion = "edge.2you.io.node-restriction.kubernetes.io/conversion"
+
+	// LabelSwitch is the UID of the EdgeNodeUpgrade that is switching the node. It vouches for
+	// AnnotationUpgrade, which a kubelet could write to get a bootstrap token. Once the Job may
+	// work, "." and the Unix time follow by when the host has decided.
+	LabelSwitch = "edge.2you.io.node-restriction.kubernetes.io/switch"
+
 	// TaintPodCIDRPending keeps pods off a node until 2k8s-hub has set its podCIDR.
 	TaintPodCIDRPending = "edge.2you.io/pod-cidr-pending"
 
+	// ConditionEdgeConnected says whether the node has a tunnel.
+	ConditionEdgeConnected = "EdgeConnected"
 	// ConditionEdgeSoftwareCurrent says whether the node runs its target versions and config.
 	ConditionEdgeSoftwareCurrent = "EdgeSoftwareCurrent"
 

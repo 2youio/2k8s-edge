@@ -17,6 +17,9 @@ spec:
   scope: Cluster
   versions:
   - additionalPrinterColumns:
+    - jsonPath: .spec.mode
+      name: Mode
+      type: string
     - jsonPath: .spec.build
       name: Build
       type: string
@@ -35,8 +38,9 @@ spec:
     name: v1alpha1
     schema:
       openAPIV3Schema:
-        description: EdgeNodeUpgrade upgrades the kubelet and 2k8s-kube-api of 2k8s-edge
-          nodes, group by group.
+        description: |-
+          EdgeNodeUpgrade upgrades the kubelet and 2k8s-kube-api of 2k8s-edge nodes, group by group, or
+          switches nodes between KubeEdge and 2k8s-edge.
         properties:
           apiVersion:
             description: |-
@@ -62,13 +66,23 @@ spec:
             properties:
               build:
                 description: Build is the 2k8s build; nodes get it as the label 2you.io/version
-                  when upgraded.
+                  when upgraded or converted.
                 maxLength: 63
                 minLength: 1
                 pattern: ^[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$
                 type: string
                 x-kubernetes-validations:
                 - message: build is immutable
+                  rule: self == oldSelf
+              concurrency:
+                description: |-
+                  Concurrency is how many nodes of the last group, those in none of the groups, are worked on at
+                  a time; 1 when unset.
+                format: int32
+                minimum: 1
+                type: integer
+                x-kubernetes-validations:
+                - message: concurrency is immutable
                   rule: self == oldSelf
               drainTimeout:
                 description: DrainTimeout limits the drain of each node; 10m when
@@ -77,12 +91,18 @@ spec:
                 x-kubernetes-validations:
                 - message: drainTimeout must be a duration such as 10m or 1h30m
                   rule: duration(self) >= duration('0s')
+              evictApplications:
+                description: |-
+                  EvictApplications also takes the pods of DaemonSets off a node, after the drain, with 2k8s-hub's
+                  NoExecute taint for maintenance. They come back after the work, and must be Ready before the next
+                  node starts. It is for work that restarts containers; modes Convert and Revert always do it.
+                type: boolean
               groups:
                 description: |-
-                  Groups are upgraded in parallel; a node is in the first group that selects it,
-                  and nodes no group selects form a last group.
+                  Groups are worked on in parallel; a node is in the first group that selects it, and nodes no
+                  group selects form a last group. With mode Convert or Revert, and no nodes given, these are left alone.
                 items:
-                  description: UpgradeGroup is a group of nodes, upgraded in parallel
+                  description: UpgradeGroup is a group of nodes, worked on in parallel
                     with the other groups.
                   properties:
                     concurrency:
@@ -105,16 +125,30 @@ spec:
                 x-kubernetes-validations:
                 - message: groups are immutable
                   rule: self == oldSelf
+              mode:
+                description: |-
+                  Mode is Upgrade when unset. Convert switches KubeEdge nodes to 2k8s-edge, and Revert switches
+                  converted ones back; both work only on a cluster with KubeEdge.
+                enum:
+                - Upgrade
+                - Convert
+                - Revert
+                type: string
+                x-kubernetes-validations:
+                - message: mode is immutable
+                  rule: self == oldSelf
               nodeTimeout:
-                description: NodeTimeout limits the wait for a node to report the
-                  target versions and be Ready; 20m when unset.
+                description: |-
+                  NodeTimeout limits the wait for a node to be Ready on the target versions, or as what it was
+                  switched to; 20m when unset.
                 type: string
                 x-kubernetes-validations:
                 - message: nodeTimeout must be a duration such as 10m or 1h30m
                   rule: duration(self) >= duration('0s')
               nodes:
-                description: Nodes, when set, are the only nodes upgraded; empty means
-                  every 2k8s-edge node.
+                description: |-
+                  Nodes, when set, are the only nodes worked on; empty means every 2k8s-edge node, or with mode
+                  Convert or Revert those that the groups select.
                 items:
                   maxLength: 253
                   type: string
@@ -124,6 +158,13 @@ spec:
                 x-kubernetes-validations:
                 - message: nodes are immutable
                   rule: self == oldSelf
+              settleTime:
+                description: SettleTime is the wait once these DaemonSets are Ready
+                  again, such as for health checks; 90s when unset.
+                type: string
+                x-kubernetes-validations:
+                - message: settleTime must be a duration such as 90s or 2m
+                  rule: duration(self) >= duration('0s')
               stop:
                 description: Stop, once true, starts no further node; nodes in progress
                   end as usual.
@@ -150,14 +191,26 @@ spec:
                 x-kubernetes-validations:
                 - message: versions are immutable
                   rule: self == oldSelf
-            required:
-            - build
-            - versions
             type: object
             x-kubernetes-validations:
             - message: groups and nodes cannot be changed
               rule: has(self.groups) == has(oldSelf.groups) && has(self.nodes) ==
                 has(oldSelf.nodes)
+            - message: mode, build, versions and concurrency cannot be changed
+              rule: has(self.mode) == has(oldSelf.mode) && has(self.build) == has(oldSelf.build)
+                && has(self.versions) == has(oldSelf.versions) && has(self.concurrency)
+                == has(oldSelf.concurrency)
+            - message: build and versions are required, but not allowed with mode
+                Revert
+              rule: 'has(self.mode) && self.mode == ''Revert'' ? !has(self.build)
+                && !has(self.versions) : has(self.build) && has(self.versions)'
+            - message: modes Convert and Revert need nodes or groups
+              rule: '!has(self.mode) || self.mode == ''Upgrade'' || has(self.nodes)
+                && size(self.nodes) > 0 || has(self.groups) && size(self.groups) >
+                0'
+            - message: evictApplications cannot be changed
+              rule: (has(self.evictApplications) && self.evictApplications) == (has(oldSelf.evictApplications)
+                && oldSelf.evictApplications)
             - message: stop cannot be undone
               rule: '!(has(oldSelf.stop) && oldSelf.stop) || (has(self.stop) && self.stop)'
           status:
@@ -228,8 +281,8 @@ spec:
                   Failed lists the nodes that failed or were not upgraded, with the reason. It is atomic
                   as managedFields would double its size: it can hold every node.
                 items:
-                  description: NodeFailure is a node that was not upgraded, with the
-                    reason.
+                  description: NodeFailure is a node that was not upgraded or switched,
+                    with the reason.
                   properties:
                     node:
                       maxLength: 253
@@ -278,15 +331,17 @@ spec:
                 format: int64
                 type: integer
               pending:
-                description: Pending lists the nodes skipped because they have no
-                  tunnel.
+                description: |-
+                  Pending lists the nodes skipped because they have no tunnel, or with mode Convert or Revert
+                  because they are not Ready.
                 items:
                   type: string
                 type: array
                 x-kubernetes-list-type: atomic
               upgraded:
-                description: Upgraded counts the nodes that run the target versions
-                  under this upgrade's build.
+                description: |-
+                  Upgraded counts the nodes that run the target versions under this upgrade's build, or with
+                  mode Convert or Revert what they were to be switched to.
                 format: int32
                 type: integer
             type: object

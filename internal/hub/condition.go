@@ -22,12 +22,13 @@ import (
 	"k8s.io/client-go/util/workqueue"
 	"k8s.io/utils/ptr"
 
+	edgev1 "github.com/2youio/2k8s-edge/api/edge/v1alpha1"
 	"github.com/2youio/2k8s-edge/internal/controller/nodes"
 )
 
 // EdgeConnected condition (D13).
 const (
-	ConditionEdgeConnected corev1.NodeConditionType = "EdgeConnected"
+	ConditionEdgeConnected corev1.NodeConditionType = edgev1.ConditionEdgeConnected
 	ReasonTunnelUp                                  = "TunnelUp"
 	ReasonAutonomous                                = "Autonomous"
 	ReasonAutonomyExpired                           = "AutonomyExpired"

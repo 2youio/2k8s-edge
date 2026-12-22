@@ -79,6 +79,11 @@ func (in *EdgeNodeUpgradeSpec) DeepCopyInto(out *EdgeNodeUpgradeSpec) {
 			(*in)[i].DeepCopyInto(&(*out)[i])
 		}
 	}
+	if in.Concurrency != nil {
+		in, out := &in.Concurrency, &out.Concurrency
+		*out = new(int32)
+		**out = **in
+	}
 	if in.Nodes != nil {
 		in, out := &in.Nodes, &out.Nodes
 		*out = make([]string, len(*in))
@@ -91,6 +96,11 @@ func (in *EdgeNodeUpgradeSpec) DeepCopyInto(out *EdgeNodeUpgradeSpec) {
 	}
 	if in.NodeTimeout != nil {
 		in, out := &in.NodeTimeout, &out.NodeTimeout
+		*out = new(v1.Duration)
+		**out = **in
+	}
+	if in.SettleTime != nil {
+		in, out := &in.SettleTime, &out.SettleTime
 		*out = new(v1.Duration)
 		**out = **in
 	}

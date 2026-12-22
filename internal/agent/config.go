@@ -22,9 +22,9 @@ import (
 // The ConfigMap with the KubeletConfiguration of every 2k8s-edge node.
 const (
 	ConfigNamespace = edgev1.Namespace
-	ConfigName      = "kubelet-config"
+	ConfigName      = edgev1.KubeletConfigName
 	// ConfigKey is the key of the KubeletConfiguration, as in kubeadm's ConfigMap.
-	ConfigKey = "kubelet"
+	ConfigKey = edgev1.KubeletConfigKey
 )
 
 // The files of a KubeletConfig version. The kubelet's unit reads them through the link:

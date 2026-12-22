@@ -1,6 +1,7 @@
 package v1alpha1
 
 import (
+	"cmp"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -25,12 +26,30 @@ const (
 	ReasonInvalidSelector = "InvalidSelector"
 	ReasonDuplicate       = "DuplicateSelector"
 	ReasonConflict        = "Conflict"
+	// ReasonNoKubeEdge: a conversion without KubeEdge's CRDs, or the right to read them.
+	ReasonNoKubeEdge = "NoKubeEdge"
+	// ReasonNotConfigured: a conversion without usable settings, see deploy/kubeedge.
+	ReasonNotConfigured = "NotConfigured"
+)
+
+// UpgradeMode is what an EdgeNodeUpgrade does with its nodes.
+// +kubebuilder:validation:Enum=Upgrade;Convert;Revert
+type UpgradeMode string
+
+const (
+	// ModeUpgrade installs other versions on 2k8s-edge nodes.
+	ModeUpgrade UpgradeMode = "Upgrade"
+	// ModeConvert makes KubeEdge nodes 2k8s-edge nodes.
+	ModeConvert UpgradeMode = "Convert"
+	// ModeRevert makes converted nodes KubeEdge nodes again.
+	ModeRevert UpgradeMode = "Revert"
 )
 
 // Defaults of EdgeNodeUpgradeSpec.
 const (
 	DefaultDrainTimeout = 10 * time.Minute
 	DefaultNodeTimeout  = 20 * time.Minute
+	DefaultSettleTime   = 90 * time.Second
 )
 
 // Versions names the edge software of a build.
@@ -47,7 +66,7 @@ type Versions struct {
 	KubeAPI string `json:"kubeApi"`
 }
 
-// UpgradeGroup is a group of nodes, upgraded in parallel with the other groups.
+// UpgradeGroup is a group of nodes, worked on in parallel with the other groups.
 type UpgradeGroup struct {
 	// Selector is a label selector in kubectl syntax, such as `inventory.2you.io/country_code in (NL,DE)`.
 	// +kubebuilder:validation:MinLength=1
@@ -62,27 +81,47 @@ type UpgradeGroup struct {
 // EdgeNodeUpgradeSpec is the upgrade asked for. Only the timeouts and stop may change, stop
 // only to true.
 // +kubebuilder:validation:XValidation:rule="has(self.groups) == has(oldSelf.groups) && has(self.nodes) == has(oldSelf.nodes)",message="groups and nodes cannot be changed"
+// +kubebuilder:validation:XValidation:rule="has(self.mode) == has(oldSelf.mode) && has(self.build) == has(oldSelf.build) && has(self.versions) == has(oldSelf.versions) && has(self.concurrency) == has(oldSelf.concurrency)",message="mode, build, versions and concurrency cannot be changed"
+// +kubebuilder:validation:XValidation:rule="has(self.mode) && self.mode == 'Revert' ? !has(self.build) && !has(self.versions) : has(self.build) && has(self.versions)",message="build and versions are required, but not allowed with mode Revert"
+// +kubebuilder:validation:XValidation:rule="!has(self.mode) || self.mode == 'Upgrade' || has(self.nodes) && size(self.nodes) > 0 || has(self.groups) && size(self.groups) > 0",message="modes Convert and Revert need nodes or groups"
+// +kubebuilder:validation:XValidation:rule="(has(self.evictApplications) && self.evictApplications) == (has(oldSelf.evictApplications) && oldSelf.evictApplications)",message="evictApplications cannot be changed"
 // +kubebuilder:validation:XValidation:rule="!(has(oldSelf.stop) && oldSelf.stop) || (has(self.stop) && self.stop)",message="stop cannot be undone"
 type EdgeNodeUpgradeSpec struct {
-	// Build is the 2k8s build; nodes get it as the label 2you.io/version when upgraded.
+	// Mode is Upgrade when unset. Convert switches KubeEdge nodes to 2k8s-edge, and Revert switches
+	// converted ones back; both work only on a cluster with KubeEdge.
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="mode is immutable"
+	// +optional
+	Mode UpgradeMode `json:"mode,omitempty"`
+
+	// Build is the 2k8s build; nodes get it as the label 2you.io/version when upgraded or converted.
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=63
 	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$`
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="build is immutable"
-	Build string `json:"build"`
+	// +optional
+	Build string `json:"build,omitempty"`
 
 	// Versions are the target versions of the build.
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="versions are immutable"
-	Versions Versions `json:"versions"`
+	// +optional
+	Versions Versions `json:"versions,omitzero"`
 
-	// Groups are upgraded in parallel; a node is in the first group that selects it,
-	// and nodes no group selects form a last group.
+	// Groups are worked on in parallel; a node is in the first group that selects it, and nodes no
+	// group selects form a last group. With mode Convert or Revert, and no nodes given, these are left alone.
 	// +kubebuilder:validation:MaxItems=64
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="groups are immutable"
 	// +optional
 	Groups []UpgradeGroup `json:"groups,omitempty"`
 
-	// Nodes, when set, are the only nodes upgraded; empty means every 2k8s-edge node.
+	// Concurrency is how many nodes of the last group, those in none of the groups, are worked on at
+	// a time; 1 when unset.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="concurrency is immutable"
+	// +optional
+	Concurrency *int32 `json:"concurrency,omitempty"`
+
+	// Nodes, when set, are the only nodes worked on; empty means every 2k8s-edge node, or with mode
+	// Convert or Revert those that the groups select.
 	// +listType=set
 	// +kubebuilder:validation:MaxItems=20000
 	// +kubebuilder:validation:items:MaxLength=253
@@ -95,17 +134,29 @@ type EdgeNodeUpgradeSpec struct {
 	// +optional
 	DrainTimeout *metav1.Duration `json:"drainTimeout,omitempty"`
 
-	// NodeTimeout limits the wait for a node to report the target versions and be Ready; 20m when unset.
+	// NodeTimeout limits the wait for a node to be Ready on the target versions, or as what it was
+	// switched to; 20m when unset.
 	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('0s')",message="nodeTimeout must be a duration such as 10m or 1h30m"
 	// +optional
 	NodeTimeout *metav1.Duration `json:"nodeTimeout,omitempty"`
+
+	// EvictApplications also takes the pods of DaemonSets off a node, after the drain, with 2k8s-hub's
+	// NoExecute taint for maintenance. They come back after the work, and must be Ready before the next
+	// node starts. It is for work that restarts containers; modes Convert and Revert always do it.
+	// +optional
+	EvictApplications bool `json:"evictApplications,omitempty"`
+
+	// SettleTime is the wait once these DaemonSets are Ready again, such as for health checks; 90s when unset.
+	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('0s')",message="settleTime must be a duration such as 90s or 2m"
+	// +optional
+	SettleTime *metav1.Duration `json:"settleTime,omitempty"`
 
 	// Stop, once true, starts no further node; nodes in progress end as usual.
 	// +optional
 	Stop bool `json:"stop,omitempty"`
 }
 
-// NodeFailure is a node that was not upgraded, with the reason.
+// NodeFailure is a node that was not upgraded or switched, with the reason.
 type NodeFailure struct {
 	// +kubebuilder:validation:MaxLength=253
 	Node string `json:"node"`
@@ -134,13 +185,15 @@ type EdgeNodeUpgradeStatus struct {
 	// Nodes counts the nodes the upgrade covers.
 	// +optional
 	Nodes int32 `json:"nodes,omitempty"`
-	// Upgraded counts the nodes that run the target versions under this upgrade's build.
+	// Upgraded counts the nodes that run the target versions under this upgrade's build, or with
+	// mode Convert or Revert what they were to be switched to.
 	// +optional
 	Upgraded int32 `json:"upgraded,omitempty"`
 	// InProgress counts the nodes being upgraded now.
 	// +optional
 	InProgress int32 `json:"inProgress,omitempty"`
-	// Pending lists the nodes skipped because they have no tunnel.
+	// Pending lists the nodes skipped because they have no tunnel, or with mode Convert or Revert
+	// because they are not Ready.
 	// +listType=atomic
 	// +optional
 	Pending []string `json:"pending,omitempty"`
@@ -153,12 +206,14 @@ type EdgeNodeUpgradeStatus struct {
 	Groups []GroupStatus `json:"groups,omitempty"`
 }
 
-// EdgeNodeUpgrade upgrades the kubelet and 2k8s-kube-api of 2k8s-edge nodes, group by group.
+// EdgeNodeUpgrade upgrades the kubelet and 2k8s-kube-api of 2k8s-edge nodes, group by group, or
+// switches nodes between KubeEdge and 2k8s-edge.
 // +genclient
 // +genclient:nonNamespaced
 // +kubebuilder:object:root=true
 // +kubebuilder:resource:scope=Cluster,shortName=enu
 // +kubebuilder:subresource:status
+// +kubebuilder:printcolumn:name="Mode",type=string,JSONPath=`.spec.mode`
 // +kubebuilder:printcolumn:name="Build",type=string,JSONPath=`.spec.build`
 // +kubebuilder:printcolumn:name="Nodes",type=integer,JSONPath=`.status.nodes`
 // +kubebuilder:printcolumn:name="Upgraded",type=integer,JSONPath=`.status.upgraded`
@@ -186,9 +241,22 @@ func (g *UpgradeGroup) GroupConcurrency() int {
 	return int(ptr.Deref(g.Concurrency, 1))
 }
 
+// ModeOrDefault returns the mode of the upgrade.
+func (s *EdgeNodeUpgradeSpec) ModeOrDefault() UpgradeMode { return cmp.Or(s.Mode, ModeUpgrade) }
+
 // DrainTimeoutOrDefault returns the drain timeout of the upgrade.
 func (s *EdgeNodeUpgradeSpec) DrainTimeoutOrDefault() time.Duration {
 	return ptr.Deref(s.DrainTimeout, metav1.Duration{Duration: DefaultDrainTimeout}).Duration
+}
+
+// NeedsMaintenance reports whether the pods of DaemonSets leave a node for the work on it.
+func (s *EdgeNodeUpgradeSpec) NeedsMaintenance() bool {
+	return s.EvictApplications || s.ModeOrDefault() != ModeUpgrade
+}
+
+// SettleTimeOrDefault returns the wait after a node's DaemonSets are Ready again.
+func (s *EdgeNodeUpgradeSpec) SettleTimeOrDefault() time.Duration {
+	return ptr.Deref(s.SettleTime, metav1.Duration{Duration: DefaultSettleTime}).Duration
 }
 
 // NodeTimeoutOrDefault returns the per-node wait of the upgrade.
