@@ -10,6 +10,7 @@ First see [what it needs](requirements.md). A release has:
 | `2k8s-edge-host-step.yaml` | only to [run a step of your own on the hosts](../deploy/host-step/README.md) during upgrades |
 | `2k8s-edge-deploy-<version>.tar.gz` | the sources of these, for kustomize, the files below, and `node/`, with which a host joins |
 | `2k8s-kube-api-<version>-linux-<arch>` | the binary of the edge nodes; `SHA256SUMS` has its sum |
+| `2k8s-edge-node_<version>_linux_<arch>.deb`, `.rpm` | that binary and `node/` [as a package](../deploy/node/README.md#with-the-package); `SHA256SUMS.packages` has the sums |
 
 The kubelet is the upstream one, from `dl.k8s.io` or a release `kubelet-v<version>`.
 

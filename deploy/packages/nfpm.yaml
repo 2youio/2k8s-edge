@@ -1,0 +1,53 @@
+# The deb and the rpm of an edge node's files, for hack/package.sh. They install nothing that runs: a join does.
+name: 2k8s-edge-node
+arch: ${ARCH}
+platform: linux
+version: ${PACKAGE_VERSION}
+version_schema: none
+release: "1"
+section: admin
+priority: optional
+maintainer: 2you.io <https://github.com/2youio/2k8s-edge>
+vendor: 2you.io
+homepage: https://github.com/2youio/2k8s-edge
+license: Apache-2.0
+description: |
+  Makes a host an edge node of a Kubernetes cluster with 2k8s-edge
+  The API proxy and node agent 2k8s-kube-api, the systemd units and the command
+  2k8s-edge-node, which joins the host to a cluster or takes it out again.
+  From then on the cluster decides which versions the node runs.
+mtime: 2000-01-01T00:00:00Z # not the build's, for the same bytes each time
+umask: 0o022
+contents:
+  - src: dist/package/2k8s-kube-api
+    dst: /usr/lib/2k8s-edge/2k8s-kube-api
+    file_info: {mode: 0755}
+  - src: deploy/node/join.sh
+    dst: /usr/lib/2k8s-edge/join.sh
+    file_info: {mode: 0755}
+  - src: deploy/node/kubelet-config.yaml
+    dst: /usr/lib/2k8s-edge/kubelet-config.yaml
+    file_info: {mode: 0644}
+  - src: deploy/node/*.service
+    dst: /usr/lib/2k8s-edge/
+    file_info: {mode: 0644}
+  - src: deploy/packages/2k8s-edge-node
+    dst: /usr/sbin/2k8s-edge-node
+    file_info: {mode: 0755}
+  - src: deploy/node/README.md
+    dst: /usr/share/doc/2k8s-edge-node/README.md
+    file_info: {mode: 0644}
+  - src: LICENSE
+    dst: /usr/share/doc/2k8s-edge-node/copyright
+    file_info: {mode: 0644}
+  - src: dist/licenses
+    dst: /usr/share/doc/2k8s-edge-node/licenses
+    type: tree
+overrides:
+  deb:
+    depends: [containerd | containerd.io, systemd, iproute2, util-linux, diffutils, iptables]
+  rpm:
+    depends: [(containerd or containerd.io), systemd, iproute, util-linux, diffutils, iptables-nft]
+rpm:
+  group: System Environment/Daemons
+  buildhost: 2k8s-edge

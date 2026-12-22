@@ -220,6 +220,7 @@ version=0.0.0-test
 hack/build.sh $version
 docker build --quiet --platform "linux/$arch" -t 2k8s-hub:test .
 go run ./hack/manifests $version docker.io/library/2k8s-hub:test
+[ -z "$sites" ] || hack/package.sh $version
 
 step "a $distribution cluster"
 clean
@@ -388,9 +389,17 @@ kubectl -n kube-system get configmap extension-apiserver-authentication -o 'json
 kubectl -n 2k8s-edge get configmap 2k8s-hub-ca -o 'jsonpath={.data.ca\.crt}' >"$work/join/hub-ca.crt"
 random() { od -An -N"$1" -tx1 /dev/urandom | tr -d ' \n'; }
 
-# join_node <container> <node> <labels> joins the host with a token of its own.
+# join_node <container> <node> <labels> [package] joins the host with a token of its own; with the files of the
+# deb if so told.
 join_node() {
     docker cp -q "$work/join" "$1:/root/join"
+    command='sh /root/join/join.sh KUBE_API=/root/join/2k8s-kube-api'
+    if [ "${4:-}" = package ]; then
+        docker cp -q "dist/2k8s-edge-node_${version}_linux_$arch.deb" "$1:/root/node.deb"
+        docker exec "$1" dpkg --install --force-depends /root/node.deb # kind's image has containerd, but not as a package
+        docker exec "$1" sh -c 'rm /root/join/*.sh /root/join/*.service /root/join/2k8s-kube-api'
+        command='2k8s-edge-node join'
+    fi
     token_id=$(random 3)
     token_secret=$(random 8)
     in_an_hour=$(($(date +%s) + 3600))
@@ -409,10 +418,11 @@ stringData:
   auth-extra-groups: system:bootstrappers:2k8s-edge
   expiration: "$expiration"
 END
-    echo "$token_id.$token_secret" | docker exec -i "$1" sh /root/join/join.sh NODE_NAME="$2" \
+    # shellcheck disable=SC2086 # a command and its arguments
+    echo "$token_id.$token_secret" | docker exec -i "$1" $command NODE_NAME="$2" \
         "HUB_URL=wss://$gateway:10443/tunnel" HUB_CA=/root/join/hub-ca.crt \
         CLUSTER_CA=/root/join/cluster-ca.crt CLIENT_CA=/root/join/client-ca.crt \
-        KUBELET=/usr/bin/kubelet KUBE_API=/root/join/2k8s-kube-api TOKEN_FILE=- "NODE_LABELS=$3"
+        KUBELET=/usr/bin/kubelet KUBELET_CONFIG=/root/join/kubelet-config.yaml TOKEN_FILE=- "NODE_LABELS=$3"
     wait_for 300 kubectl wait --for=condition=Ready "node/$2" --timeout=5s
     wait_for 60 kubectl wait --for=condition=EdgeConnected "node/$2" --timeout=5s
 }
@@ -709,7 +719,7 @@ if [ -n "$sites" ]; then
     step "two sites, and a node in none"
     start_host "$edge-2" edge-2
     start_host "$edge-3" edge-3
-    join_node "$edge-2" edge-2 "$(site_labels site-2)"
+    join_node "$edge-2" edge-2 "$(site_labels site-2)" package
     join_node "$edge-3" edge-3 ''
     wait_for 90 site_status site-1 1
     wait_for 90 site_status site-2 1 # made by the hub
@@ -784,6 +794,7 @@ ip addr add $edge_ip/32 dev dummy-test"
         fail "exec reaches one of two nodes with one address"
     fi
     wait_for 30 reaches edge-3
+    docker exec "$edge-2" 2k8s-edge-node reset
     kubectl delete node edge-2
     wait_for 60 kubectl exec web -- true
     wait_for 60 kubectl wait --for=condition=EdgeKubeletUnreachable=False node/edge-1 --timeout=5s

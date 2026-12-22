@@ -105,6 +105,7 @@ everything that runs on them, and keep doing so without the core.
 | `api/` | CRD types and generated clients |
 | `cmd/`, `internal/` | the two binaries |
 | `deploy/` | CRDs, RBAC, the hub, joining a node, DaemonSets of the edge |
+| `deploy/packages/` | the deb and the rpm of an edge node's files |
 | `docs/requirements.md` | what 2k8s-edge needs of a cluster, its CNI and an edge node |
 | `docs/install.md` | install on a cluster, the first edge node, removal |
 | `docs/conformance.md` | results of the Kubernetes conformance tests on edge nodes |
@@ -122,7 +123,8 @@ go test -race ./...
 ```
 
 These tests need no cluster; [tests/cluster](tests/cluster/README.md) makes one in Docker.
-`hack/build.sh 0.0.0-dev` builds the static binaries for amd64 and arm64 into `dist/`; `docker build
+`hack/build.sh 0.0.0-dev` builds the static binaries for amd64 and arm64 into `dist/`, and `hack/package.sh 0.0.0-dev` the deb and rpm
+of the edge nodes from them; `docker build
 --platform linux/amd64 .` then makes the hub's image. After a change in `api/edge/v1alpha1`, run
 `hack/codegen-api.sh`.
 

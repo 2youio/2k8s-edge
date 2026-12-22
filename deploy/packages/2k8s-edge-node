@@ -1,0 +1,27 @@
+#!/bin/sh
+# Makes this host a 2k8s-edge node, or takes it out again: join.sh with the files of this package.
+set -eu
+
+share=/usr/lib/2k8s-edge
+usage() {
+    cat >&2 <<END
+usage: 2k8s-edge-node join [-f <file>] KEY=value ...
+       2k8s-edge-node reset [--keep-pods]
+       2k8s-edge-node version
+The keys are in /usr/share/doc/2k8s-edge-node/README.md. KUBELET and those of the cluster are required.
+END
+    exit 2
+}
+
+command=${1:-}
+[ $# -eq 0 ] || shift
+case $command in
+join) exec sh $share/join.sh "KUBE_API=$share/2k8s-kube-api" "$@" ;;
+reset)
+    # The node agent keeps there the join.sh of the release that the node runs.
+    [ ! -r /opt/2k8s-edge/share/join.sh ] || share=/opt/2k8s-edge/share
+    exec sh "$share/join.sh" reset "$@"
+    ;;
+version) exec $share/2k8s-kube-api version ;;
+*) usage ;;
+esac

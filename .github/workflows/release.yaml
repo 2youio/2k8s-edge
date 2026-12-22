@@ -76,6 +76,7 @@ jobs:
           go-version-file: .go-version
           cache: false
       - run: hack/build.sh "${GITHUB_REF_NAME#v}"
+      - run: hack/package.sh "${GITHUB_REF_NAME#v}"
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
@@ -90,4 +91,4 @@ jobs:
           case $GITHUB_REF_NAME in *-*) kind=--prerelease ;; esac
           hack/publish.sh "$GITHUB_REF_NAME" \
             "Image: $image. How a cluster uses these files: docs/install.md and docs/releases.md." "$kind" \
-            dist/2k8s-kube-api-* dist/*.yaml dist/*.tar.gz dist/*-image.txt dist/SHA256SUMS
+            dist/2k8s-kube-api-* dist/2k8s-edge-node_* dist/*.yaml dist/*.tar.gz dist/*-image.txt dist/SHA256SUMS dist/SHA256SUMS.packages

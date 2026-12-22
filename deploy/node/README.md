@@ -48,6 +48,22 @@ and taints count only when the Node is created.
 A node that was offline until its kubelet's certificate expired comes back the same way, with a new
 token and no reset: it keeps its name and its pods.
 
+## With the package
+
+Each release has a deb and an rpm, `2k8s-edge-node`, with `join.sh` and what it needs but the kubelet, for Ubuntu 22.04, Debian 12 and
+Fedora 43 or newer. Installing it starts nothing:
+
+```sh
+sudo apt install ./2k8s-edge-node_<version>_linux_amd64.deb   # or: sudo dnf install ./2k8s-edge-node_<version>_linux_amd64.rpm
+sudo 2k8s-edge-node join KUBELET=./kubelet-v<version>-linux-amd64 NODE_NAME=... HUB_URL=... HUB_CA=... CLUSTER_CA=... TOKEN_FILE=...
+sudo 2k8s-edge-node reset
+```
+
+- It needs containerd, from the distribution or `containerd.io` of Docker's repository, with the systemd cgroup driver.
+- **A joined node gets its versions from the cluster, not from the package.** The join copies the files to `/opt/2k8s-edge`. An
+  upgrade of the package changes only what the next join on a new host installs, and its removal leaves the node running:
+  run `2k8s-edge-node reset` first to take the host out.
+
 ## The units later on
 
 After an upgrade of `2k8s-kube-api` the node agent installs the units of that release, and restarts what they start. If the node

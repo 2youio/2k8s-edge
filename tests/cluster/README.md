@@ -28,7 +28,7 @@ The edge's host is a container of kind's node image, without kubeadm, in a Docke
 A proxy in both networks is the only way between it and the core. During the outage that proxy is
 paused, so packets vanish as on a broken link.
 
-`--sites` adds one edge node in another site and one in none, and looks at the endpoints that each shows. The one in
+`--sites` adds one edge node in another site, joined with the deb package, and one in none, and looks at the endpoints that each shows. The one in
 none then moves to the first node's site: both show the endpoints of both, but the pods of one reach the other's only once the hosts
 have routes, which here stand for a CNI that connects them. At last two nodes have the same address.
 
