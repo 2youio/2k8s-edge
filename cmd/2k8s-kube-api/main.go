@@ -72,6 +72,7 @@ func serve(ctx context.Context, args []string) error {
 		apiserverName = fs.String("apiserver-name", "kubernetes.default.svc", "a name in the apiserver's serving certificate")
 		storePath     = fs.String("store", "/var/lib/2k8s-kube-api/cache.db", "cache file")
 		agentDir      = agentDirFlag(fs)
+		kubeletAddr   = fs.String("kubelet-address", "127.0.0.1:10250", "the kubelet's API, for the core's exec, logs, port-forward and metrics")
 		kubeletHealth = fs.String("kubelet-health-url", "http://127.0.0.1:10248/healthz", "the kubelet's health endpoint")
 		releasesURL   = fs.String("releases-url", agent.ReleasesURL, "https:// URL of the releases' files or a mirror, with <tag>/<file> below it")
 	)
@@ -102,6 +103,8 @@ func serve(ctx context.Context, args []string) error {
 	}
 	cfg := tunnel.ClientConfig{
 		Dial: tunnel.DialOptions{URL: *hubURL, TLSConfig: tunnelTLS, Proxy: http.ProxyFromEnvironment},
+		// TLS is the apiserver's with the kubelet; only bytes are copied here.
+		Handlers: map[string]tunnel.StreamHandler{tunnel.TargetKubelet: tunnel.ToLocal(*kubeletAddr)},
 	}
 	if *tokenFile != "" {
 		cfg.Token = upstream.BootstrapToken(*tokenFile, nodeCert)

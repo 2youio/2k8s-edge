@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/tls"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -287,6 +288,50 @@ func TestStartsBeforeTheKubeletHasACertificate(t *testing.T) {
 		t.Fatal(err)
 	}
 	tunneltest.Eventually(t, func() bool { return e.condition().Reason == edgev1.ReasonCurrent })
+}
+
+func TestCoreReachesTheKubelet(t *testing.T) {
+	e := newEdge(t)
+	e.join()
+	// A hub that opens a stream to the kubelet on the first tunnel, and to something else.
+	hubCA, results := tunneltest.NewCA(t, "hub-ca"), make(chan string, 1)
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := tunnel.Upgrade(w, r)
+		if err != nil {
+			return
+		}
+		s := tunnel.ServerSession(conn)
+		defer s.Close()
+		if _, err := tunnel.Open(r.Context(), s, tunnel.Header{Target: "ssh"}); err == nil {
+			t.Error("another target reached")
+		}
+		b := make([]byte, 5)
+		c, err := tunnel.Open(r.Context(), s, tunnel.Header{Target: tunnel.TargetKubelet})
+		if err == nil {
+			_, _ = io.WriteString(c, "hello")
+			_, err = io.ReadFull(c, b)
+		}
+		select {
+		case results <- fmt.Sprintf("%s %v", b, err):
+		default:
+		}
+		<-s.CloseChan()
+	}))
+	srv.TLS = &tls.Config{Certificates: []tls.Certificate{hubCA.Issue(t, tunneltest.Localhost("hub")).TLS}}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	e.args[slices.Index(e.args, "-hub-url")+1] = "wss://" + srv.Listener.Addr().String() + tunnel.Path
+	e.args[slices.Index(e.args, "-hub-ca")+1] = tunneltest.Write(t, e.dir, "other-hub-ca.crt", hubCA.PEM)
+	e.args = append(e.args, "-kubelet-address", tunneltest.EchoServer(t))
+	e.start()
+	select {
+	case got := <-results:
+		if got != "hello <nil>" {
+			t.Fatal(got)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("no stream reached the kubelet")
+	}
 }
 
 func TestAgent(t *testing.T) {

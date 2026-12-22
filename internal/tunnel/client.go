@@ -16,6 +16,19 @@ import (
 // It owns conn and must Admit or Refuse it.
 type StreamHandler func(h Header, conn net.Conn)
 
+// ToLocal returns a handler that splices streams to addr on this machine.
+func ToLocal(addr string) StreamHandler {
+	return func(_ Header, st net.Conn) {
+		c, err := Relay(context.Background(), st, func(ctx context.Context) (net.Conn, error) {
+			var d net.Dialer
+			return d.DialContext(ctx, "tcp", addr)
+		})
+		if err == nil {
+			Splice(st, c, Uncounted{}, Uncounted{})
+		}
+	}
+}
+
 // ClientConfig configures an edge's tunnel Client.
 type ClientConfig struct {
 	Dial DialOptions

@@ -13,6 +13,12 @@ import (
 // Counter receives byte counts; prometheus.Counter satisfies it.
 type Counter interface{ Add(float64) }
 
+// Uncounted is a Counter that keeps nothing.
+type Uncounted struct{}
+
+// Add does nothing.
+func (Uncounted) Add(float64) {}
+
 // copyBuffers are small: a hub holds thousands of mostly idle streams, and
 // yamux keeps a per-session buffer as large as the largest write.
 var copyBuffers = &sync.Pool{New: func() any { return new(copyBuffer) }}
@@ -51,8 +57,8 @@ func waiter(src net.Conn) func() error {
 			_, err := s.Read(nil)
 			return err
 		}
-	case *net.TCPConn:
-		rc, err := s.SyscallConn()
+	case *net.TCPConn, *net.UnixConn:
+		rc, err := s.(syscall.Conn).SyscallConn()
 		if err != nil {
 			break
 		}
