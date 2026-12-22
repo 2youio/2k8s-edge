@@ -69,7 +69,7 @@ go run ./tests/conformance clean-up -context test -run <run>
 Results are kept in `conformance-results/<run>/`: `report.md`, `junit_01.xml`,
 `e2e.log` and `run.json`. They name your nodes: do not publish them unread.
 
-- **Failures**: to be fixed. Any of them, or a test that did not run, fails the run.
+- **Failures**: to be fixed. Any of them, or a test that did not run or is not in the suite, fails the run.
 - **Failures that are excepted**: listed in [exceptions.yaml](exceptions.yaml) with
   a reason and a decision. These tests run all the same.
 - **Exceptions no longer needed**: the test passed; remove the entry.
@@ -92,6 +92,14 @@ test instead. Run once with `on` and once with `off`, and compare.
 
 ## Another Kubernetes version
 
-`suite-v1.34.tsv` lists the conformance tests of 1.34, for the exceptions and for
-KubeEdge's skips. The suite itself always has the cluster's version; the report names
-exceptions whose test is gone.
+The suite always has the cluster's version. The profile `quick` and the exceptions name tests as
+1.34 does; of their tags only the SIG counts, as the others change from version to version. A test
+of `quick` that the suite does not have fails the run. The report names exceptions whose test is gone.
+
+The unit tests look every name up in the lists of the versions that CI tests: `suite-v1.34.tsv`, also used for
+KubeEdge's skips, and `testdata/suite-v*.txt`. For one more version make its list, and name it in `report_test.go`:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/kubernetes/kubernetes/v1.37.0/test/conformance/testdata/conformance.yaml |
+    yq '.[].codename' | LC_ALL=C sort >tests/conformance/testdata/suite-v1.37.txt
+```

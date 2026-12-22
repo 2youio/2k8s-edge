@@ -29,7 +29,8 @@ type exception struct {
 	When     condition `json:"when"`
 	Reason   string    `json:"reason"`
 	Decision string    `json:"decision"`
-	Tests    []string  `json:"tests"`
+	// Tests are names as in Kubernetes 1.34; only the SIG of their tags counts.
+	Tests []string `json:"tests"`
 }
 
 func loadExceptions() ([]exception, error) {
@@ -44,7 +45,7 @@ func excused(all []exception, m *meta, test string) *exception {
 		return nil
 	}
 	for i := range all {
-		if conditions[all[i].When](m) && slices.Contains(all[i].Tests, test) {
+		if conditions[all[i].When](m) && slices.ContainsFunc(all[i].Tests, func(t string) bool { return untagged(t) == untagged(test) }) {
 			return &all[i]
 		}
 	}

@@ -39,5 +39,5 @@ needs `curl`, and runs `keadm` on this host too.
 
 When something fails, the logs of the hub, the control plane and the edge's host are in
 `dist/cluster-logs` or `$LOGS`. In CI (`.github/workflows/cluster.yaml`) they are an artifact of the run.
-One more job there runs the profile `quick` of [the conformance tests](../conformance/README.md) on the
-edge node.
+Two more jobs there run the profile `quick` of [the conformance tests](../conformance/README.md) on the
+edge node, with the oldest and the newest Kubernetes.

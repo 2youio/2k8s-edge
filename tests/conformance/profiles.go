@@ -51,15 +51,26 @@ func selector(focus, skip string) (func(test string) bool, error) {
 	return func(test string) bool { return f.MatchString(test) && (skip == "" || !s.MatchString(test)) }, nil
 }
 
+var tag = regexp.MustCompile(`\[[^\]]*\]`)
+
+// untagged is a test's name with no tag but the first, its SIG: the others come, go and move from
+// one Kubernetes version to the next.
+func untagged(test string) string {
+	sig, name, _ := strings.Cut(test, " ")
+	return strings.Join(append([]string{sig}, strings.Fields(tag.ReplaceAllString(name, " "))...), " ")
+}
+
+// anyOf matches the conformance tests with these names, whatever their other tags.
 func anyOf(names []string) string {
 	quoted := make([]string, len(names))
 	for i, n := range names {
-		quoted[i] = regexp.QuoteMeta(n)
+		quoted[i] = strings.ReplaceAll(regexp.QuoteMeta(untagged(n)), " ", ` (?:\[[^\]]*\] )*`)
 	}
-	return strings.Join(quoted, "|")
+	return `(?:` + strings.Join(quoted, "|") + `)(?: \[[^\]]*\])* \[Conformance\]`
 }
 
-// quickTests cover each thing an edge node does for a pod once. Many of them KubeEdge skips.
+// quickTests cover each thing an edge node does for a pod once. Many of them KubeEdge skips. The tags are
+// those of Kubernetes 1.34, and do not count.
 var quickTests = []string{
 	`[sig-api-machinery] AdmissionWebhook [Privileged:ClusterAdmin] should be able to deny pod and configmap creation [Conformance]`,
 	`[sig-apps] Deployment RollingUpdateDeployment should delete old pods and create new ones [Conformance]`,

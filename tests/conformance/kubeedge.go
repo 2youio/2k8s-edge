@@ -47,12 +47,12 @@ var kubeEdgePackages = []string{"apps", "auth", "common", "node", "scheduling", 
 
 var kubeEdgeSkip = regexp.MustCompile(strings.Join(kubeEdgeSkips, "|"))
 
-// suiteFiles is suiteTSV by test name.
+// suiteFiles is suiteTSV by test name, without its tags.
 var suiteFiles = func() map[string]string {
 	out := map[string]string{}
 	for l := range strings.Lines(suiteTSV) {
 		file, name, _ := strings.Cut(strings.TrimSpace(l), "\t")
-		out[name] = file
+		out[untagged(name)] = file
 	}
 	return out
 }()
@@ -62,7 +62,7 @@ const notListed = "not known"
 // kubeEdgeLeavesOut says why KubeEdge's own conformance run does not have a test, "" if it does,
 // notListed for a test of another Kubernetes version.
 func kubeEdgeLeavesOut(test string) string {
-	file, known := suiteFiles[test]
+	file, known := suiteFiles[untagged(test)]
 	pkg, _, _ := strings.Cut(strings.TrimPrefix(file, "test/e2e/"), "/")
 	switch {
 	case kubeEdgeSkip.MatchString(test):

@@ -40,7 +40,7 @@ type verdict struct {
 }
 
 func (v *verdict) counts() string {
-	return fmt.Sprintf("%d passed, %d failed, %d failed as excepted, %d not run", v.passed, len(v.failures), len(v.excused), len(v.unrun))
+	return fmt.Sprintf("%d passed, %d failed, %d failed as excepted, %d not run", v.passed, len(v.failures), len(v.excused), len(v.unrun)+len(v.missing))
 }
 
 func judge(r *run, all []exception) *verdict {
@@ -73,16 +73,22 @@ func judge(r *run, all []exception) *verdict {
 	if len(r.results) == 0 {
 		return v
 	}
+	there := map[string]bool{}
+	for name := range r.results {
+		if strings.Contains(name, "[Conformance]") {
+			there[untagged(name)] = true
+		}
+	}
 	if r.Profile == "quick" { // it goes by names, too
 		for _, name := range quickTests {
-			if _, ok := r.results[name]; !ok {
+			if !there[untagged(name)] {
 				v.missing = append(v.missing, name)
 			}
 		}
 	}
 	for _, e := range all {
 		for _, name := range e.Tests {
-			if _, ok := r.results[name]; !ok && !slices.Contains(v.gone, name) {
+			if !there[untagged(name)] && !slices.Contains(v.gone, name) {
 				v.gone = append(v.gone, name)
 			}
 		}
@@ -91,9 +97,10 @@ func judge(r *run, all []exception) *verdict {
 }
 
 // report tells what a run found, and whether it is good: complete, and no failure but the exceptions.
+// A test of the profile that the suite does not have was not run, whatever ginkgo says.
 func report(r *run, all []exception) (string, bool) {
 	v := judge(r, all)
-	ok := r.Stopped == "" && v.passed > 0 && len(v.failures)+len(v.unrun)+len(r.broken) == 0
+	ok := r.Stopped == "" && v.passed > 0 && len(v.failures)+len(v.unrun)+len(v.missing)+len(r.broken) == 0
 	t := &text{}
 	t.line("# Conformance of %s nodes: %s\n", r.Target, either(ok, "passed", "FAILED"))
 	t.line("- run %s, profile %s, %s, Kubernetes %s", r.ID, r.Profile, r.Ended.Sub(r.Started).Round(time.Second), r.Kubernetes)

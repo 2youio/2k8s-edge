@@ -135,9 +135,12 @@ func TestReportGoneException(t *testing.T) {
 		t.Errorf("%t:\n%s", ok, text)
 	}
 	r.Profile = "quick"
+	if text, ok := report(r, ex); !ok {
+		t.Errorf("all of quick is there:\n%s", text)
+	}
 	delete(r.results, quickTests[0])
-	if text, _ := report(r, ex); !has(text, "Tests of the profile the suite does not have (1)", quickTests[0]) {
-		t.Errorf("got\n%s", text)
+	if text, ok := report(r, ex); ok || !has(text, "Tests of the profile the suite does not have (1)", quickTests[0]) || !strings.Contains(text, " 1 not run") {
+		t.Errorf("%t:\n%s", ok, text)
 	}
 	// Without results nothing can be said of the suite.
 	r.results = nil
@@ -211,34 +214,94 @@ func TestCompare(t *testing.T) {
 	}
 }
 
-// Every name the runner knows is a conformance test of 1.34, by the suite's own list and its dry run.
-func TestNamesAreInTheSuite(t *testing.T) {
-	tests, broken, err := parseJUnit(dryRun(t))
-	if err != nil || len(broken) > 0 {
-		t.Fatal(err, broken)
+// suites are the full names of the conformance tests of each Kubernetes version that CI tests.
+func suites(t *testing.T) map[string][]string {
+	t.Helper()
+	out := map[string][]string{}
+	for l := range strings.Lines(suiteTSV) {
+		_, name, _ := strings.Cut(strings.TrimSpace(l), "\t")
+		out["1.34"] = append(out["1.34"], name)
 	}
-	if len(suiteFiles) != 424 {
-		t.Errorf("%d tests listed", len(suiteFiles))
+	for _, v := range []string{"1.35", "1.36", "1.37"} {
+		data, err := os.ReadFile("testdata/suite-v" + v + ".txt")
+		if err != nil {
+			t.Fatal(err)
+		}
+		out[v] = strings.Split(strings.TrimSpace(string(data)), "\n")
 	}
-	for name := range suiteFiles {
-		if _, ok := tests[name]; !ok {
-			t.Errorf("not in the dry run: %s", name)
+	return out
+}
+
+// Every name the runner knows is one conformance test of each version, and quick has just its own.
+func TestNamesAreInTheSuites(t *testing.T) {
+	sizes := map[string]int{}
+	for v, names := range suites(t) {
+		sizes[v] = len(names)
+		full := map[string]string{}
+		for _, name := range names {
+			if other := full[untagged(name)]; other != "" {
+				t.Errorf("%s: only tags tell these apart: %s, %s", v, name, other)
+			}
+			full[untagged(name)] = name
+		}
+		for _, e := range exceptions(t) {
+			for _, name := range e.Tests {
+				if full[untagged(name)] == "" {
+					t.Errorf("%s: no such test: %s", v, name)
+				}
+			}
+		}
+		var want, got []string
+		for _, name := range quickTests {
+			want = append(want, full[untagged(name)])
+		}
+		chosen, err := selector(profiles["quick"].focus, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range names {
+			if chosen("Kubernetes e2e suite " + name) { // as ginkgo has it
+				got = append(got, name)
+			}
+		}
+		slices.Sort(want)
+		slices.Sort(got)
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: quick chooses\n%s\nnot\n%s", v, strings.Join(got, "\n"), strings.Join(want, "\n"))
 		}
 	}
-	known := slices.Clone(quickTests)
-	for _, e := range exceptions(t) {
-		known = append(known, e.Tests...)
+	if want := map[string]int{"1.34": 424, "1.35": 441, "1.36": 446, "1.37": 462}; !maps.Equal(sizes, want) {
+		t.Errorf("tests %v", sizes)
 	}
-	for _, name := range known {
-		if suiteFiles[name] == "" {
-			t.Errorf("not in the suite: %s", name)
+}
+
+func TestUntagged(t *testing.T) {
+	focus, err := selector(anyOf([]string{"[sig-x] A [Old] does (b,c) [NodeConformance] [Conformance]"}), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for test, want := range map[string]bool{
+		"[sig-x] A does (b,c) [Conformance] [NodeConformance]":     true,
+		"[sig-x] [New] A does [Feature:X] (b,c) [Y] [Conformance]": true,
+		"[sig-x] A does (b,c) [NodeConformance]":                   false,
+		"[sig-x] A does (b,c) and d [Conformance]":                 false,
+		"[sig-y] A does (b,c) [Conformance]":                       false,
+	} {
+		if focus(test) != want {
+			t.Errorf("%s: chosen %t", test, !want)
+		}
+		if same := untagged(test) == "[sig-x] A does (b,c)"; want && !same {
+			t.Errorf("%s: untagged %s", test, untagged(test))
 		}
 	}
 }
 
 func TestProfiles(t *testing.T) {
 	count := map[string]int{}
-	dry, _, _ := parseJUnit(dryRun(t))
+	dry, broken, err := parseJUnit(dryRun(t))
+	if err != nil || len(broken) > 0 {
+		t.Fatal(err, broken)
+	}
 	chosen := map[string]func(string) bool{}
 	for name, p := range profiles {
 		f, err := selector(p.focus, p.skip)
@@ -247,7 +310,7 @@ func TestProfiles(t *testing.T) {
 		}
 		chosen[name] = f
 	}
-	for name := range suiteFiles {
+	for _, name := range suites(t)["1.34"] {
 		for p, chosen := range chosen {
 			if chosen(name) {
 				count[p]++
@@ -256,7 +319,7 @@ func TestProfiles(t *testing.T) {
 		if chosen["conformance"](name) == chosen["serial"](name) {
 			t.Errorf("in both or neither: %s", name)
 		}
-		if ran := dry[name].status == passed; ran != chosen["conformance"](name) {
+		if res, ok := dry[name]; !ok || (res.status == passed) != chosen["conformance"](name) {
 			t.Errorf("ginkgo chose otherwise: %s", name)
 		}
 	}
@@ -267,7 +330,7 @@ func TestProfiles(t *testing.T) {
 
 func TestKubeEdgeLeavesOut(t *testing.T) {
 	count := map[string]int{}
-	for name := range suiteFiles {
+	for _, name := range suites(t)["1.34"] {
 		count[kubeEdgeLeavesOut(name)]++
 	}
 	if len(kubeEdgeSkips) != 23 || count["skipped"] != 27 || count["not built in"] != 158 {
