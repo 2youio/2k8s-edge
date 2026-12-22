@@ -48,9 +48,18 @@ and taints count only when the Node is created.
 A node that was offline until its kubelet's certificate expired comes back the same way, with a new
 token and no reset: it keeps its name and its pods.
 
+## The units later on
+
+After an upgrade of `2k8s-kube-api` the node agent installs the units of that release, and restarts what they start. If the node
+does not work with them, it goes back to the units and the binaries of before, and says so in the condition
+`EdgeSoftwareCurrent`. It also replaces a unit that was edited; if that fails, the edited one comes back, and the agent tries
+again after 6 hours, then after 12 and so on; each try restarts both. So put changes into drop-ins, which stay. A drop-in with its own `ExecStart=` keeps the flags of a
+release away; the condition names it.
+
 ## Removing one
 
-Run `join.sh reset` on the host, then delete the Node: the hub deletes its certificate requests,
+Run `join.sh reset` on the host, from this directory or from `/opt/2k8s-edge/share`, where the node agent
+keeps that of its release, then delete the Node: the hub deletes its certificate requests,
 closes its tunnel, and refuses the certificates it had. For a host that is lost, delete the Node.
 `join.sh reset --keep-pods` is for another kubelet that takes the host over: pods and their volumes stay.
 A host that was not reset stays out; after a reset it can join again with a new token. One gap: if

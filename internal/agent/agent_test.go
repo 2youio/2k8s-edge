@@ -56,7 +56,12 @@ type host struct {
 	restartSoon error // returned by RestartSoon
 	timer       []string
 	timerAt     time.Time
-	wantSelf    bool // a restart of the agent was asked for
+	units       string            // the directory of the units; "" for none
+	loaded      map[string]string // what systemd has read of them
+	running     map[string]string // the units that the running processes were started with
+	reload      error             // returned by Reload
+	runAfter    error             // returned by RunAfter
+	wantSelf    bool              // a restart of the agent was asked for
 }
 
 func (h *host) Digest(_ context.Context, build string, a Artifact) (string, error) {
@@ -87,6 +92,7 @@ func (h *host) Restart(_ context.Context, unit string) error {
 		return h.restart
 	}
 	h.kubelet = h.linked(Kubelet)
+	h.running[unit] = h.loaded[unit]
 	h.config, h.env = h.read(configFile), h.read(envFile)
 	return nil
 }
@@ -97,11 +103,28 @@ func (h *host) RestartSoon(_ context.Context, unit string) error {
 	return h.restartSoon
 }
 
+func (h *host) Reload(context.Context) error {
+	h.restarts = append(h.restarts, "reload")
+	if h.reload != nil {
+		return h.reload
+	}
+	files, _ := filepath.Glob(filepath.Join(h.units, "*.service"))
+	h.loaded = map[string]string{}
+	for _, f := range files {
+		b, _ := os.ReadFile(f)
+		h.loaded[filepath.Base(f)] = string(b)
+	}
+	return nil
+}
+
 func (h *host) Failed(_ context.Context, unit string) (bool, error) {
 	return h.crash && h.Healthy(context.Background(), Kubelet) != nil, nil
 }
 
 func (h *host) RunAfter(_ context.Context, _ string, after time.Duration, argv ...string) error {
+	if h.runAfter != nil {
+		return h.runAfter
+	}
 	h.timer, h.timerAt = argv, h.clk.Now().Add(after)
 	return nil
 }
@@ -117,6 +140,9 @@ func (h *host) Healthy(_ context.Context, c Component) error {
 		return errors.New("connection refused")
 	}
 	for s := range h.bad {
+		if strings.Contains(h.running[unit(c)], s) {
+			return errors.New("bad unit")
+		}
 		if c == Kubelet && strings.Contains(h.config, s) {
 			return errors.New("bad config")
 		}
@@ -161,6 +187,9 @@ func (h *host) put(a Artifact, b []byte) {
 
 // agent starts 2k8s-kube-api from the linked binary, as systemd does.
 func (h *host) agent() *Agent {
+	if h.wantSelf {
+		h.running[unit(KubeAPI)] = h.loaded[unit(KubeAPI)]
+	}
 	h.wantSelf = false
 	return &Agent{Client: h.c, NodeName: "edge-1", Version: h.linked(KubeAPI), Dir: h.dir, Fetcher: h.fetcher, Systemd: h,
 		Health: h, Clock: h.clk, HealthTimeout: DefaultHealthTimeout, HealthPoll: DefaultHealthPoll,
@@ -189,7 +218,7 @@ func newHost(t *testing.T, target *edgev1.Target, objs ...client.Object) *host {
 		n.Annotations[edgev1.AnnotationTargetVersion] = nodes.Encode(*target)
 	}
 	h := &host{t: t, dir: t.TempDir(), clk: clocktesting.NewFakeClock(epoch), content: map[Artifact]string{},
-		bad: map[string]bool{}, kubelet: oldVersions.Kubelet,
+		bad: map[string]bool{}, loaded: map[string]string{}, running: map[string]string{}, kubelet: oldVersions.Kubelet,
 		c: fake.NewClientBuilder().WithScheme(clientgoscheme.Scheme).WithObjects(append(objs, n)...).Build()}
 	h.fetcher = h
 	if err := os.Mkdir(filepath.Join(h.dir, "bin"), 0o755); err != nil {

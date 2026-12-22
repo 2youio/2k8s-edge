@@ -4,10 +4,10 @@ Part 2 goes on after 2.1 only when its result has been looked at.
 
 ## 1. The files of a release
 
-- [ ] 1.1 `deploy/node` embedded into `2k8s-kube-api`; written, checked and rolled back by the agent; `/opt/2k8s-edge/share`
-- [ ] 1.2 The versions are reported only after the files; a drop-in with its own `ExecStart=` is named in the condition
-- [ ] 1.3 Test: a new `2k8s-kube-api` starts with the last release's units; an agent that ends at each of its writes
-- [ ] 1.4 Cluster test: a release with another unit, and one whose unit does not work
+- [x] 1.1 `deploy/node` embedded into `2k8s-kube-api`; written, checked and rolled back by the agent; `/opt/2k8s-edge/share`
+- [x] 1.2 The versions are reported only after the files; a drop-in with its own `ExecStart=` is named in the condition
+- [x] 1.3 Test: a new `2k8s-kube-api` starts with the last release's units; an agent that ends at each of its writes
+- [ ] 1.4 Cluster test: a release with another unit, and one whose unit does not work. Written; CI has not run it
 
 ## 2. containerd and runc
 

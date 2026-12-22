@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -69,6 +70,8 @@ type Systemd interface {
 	Failed(ctx context.Context, unit string) (bool, error)
 	// RunAfter runs a command after a delay in a timer that outlives the agent.
 	RunAfter(ctx context.Context, name string, after time.Duration, argv ...string) error
+	// Reload has systemd read its units again.
+	Reload(ctx context.Context) error
 	// Cancel drops a RunAfter timer; one that does not exist is not an error.
 	Cancel(ctx context.Context, name string) error
 }
@@ -87,7 +90,12 @@ type Agent struct {
 	Version string
 	// Dir holds bin/ and etc/, with a link to the current version of each Component, and
 	// the agent's state.
-	Dir     string
+	Dir string
+	// Files are the HostFiles of this version, and UnitsDir where the units among them belong; nil
+	// leaves the host's alone.
+	Files    fs.FS
+	UnitsDir string
+
 	Fetcher Fetcher
 	Systemd Systemd
 	Health  Health
@@ -101,6 +109,8 @@ type Agent struct {
 
 	// restarting is set once the agent has asked systemd to restart it.
 	restarting bool
+	// saved is for tests, called when the state was written.
+	saved func()
 }
 
 // Defaults of the Agent's times. Interval plus a restart stays within 5 minutes, and
@@ -144,12 +154,20 @@ func (a *Agent) Reconcile(ctx context.Context) error {
 	if err == nil && st.Pending != nil { // also without the tunnel: a rollback needs no API
 		err = a.resume(ctx, st)
 	}
-	if err != nil || a.restarting {
+	if err != nil || a.restarting || st.Pending != nil { // the last: a rollback has gone on from there
 		return a.reportError(ctx, err)
 	}
 	var n corev1.Node
 	if err := a.Client.Get(ctx, client.ObjectKey{Name: a.NodeName}, &n); err != nil {
 		return err
+	}
+	if err := a.applyFiles(ctx, &n, st); a.restarting || st.Pending != nil {
+		return a.reportError(ctx, err)
+	} else if err != nil {
+		if !a.replaces(&n) { // the versions are not reported without the files
+			return a.reportError(ctx, errors.Join(err, a.applyConfig(ctx, &n, st)))
+		}
+		log.FromContext(ctx).Error(err, "the systemd units of this release")
 	}
 	problem, err := a.applyVersions(ctx, &n, st)
 	if err != nil || a.restarting {
@@ -166,6 +184,12 @@ func (a *Agent) Reconcile(ctx context.Context) error {
 		return ctx.Err()
 	}
 	return errors.Join(cfgErr, a.report(ctx, &n, st, problem))
+}
+
+// replaces reports whether the Node's target has another 2k8s-kube-api, which may do better than this.
+func (a *Agent) replaces(n *corev1.Node) bool {
+	target, err := parseTarget(n.Annotations[edgev1.AnnotationTargetVersion])
+	return err == nil && target.KubeAPI != a.Version
 }
 
 // reportError shows on the Node, when it can be reached, an error that ended a pass before
@@ -337,7 +361,7 @@ func (a *Agent) switchSelf(ctx context.Context, st *state, to string) error {
 	if err := a.saveState(st); err != nil {
 		return err
 	}
-	if err := a.Systemd.RunAfter(ctx, RollbackTimer, a.HealthTimeout, a.path(KubeAPI, a.Version), RollbackCommand, "-"+DirFlag, a.Dir); err != nil {
+	if err := a.rollbackLater(ctx); err != nil {
 		return err // the next pass finds the switch interrupted and starts again
 	}
 	if err := a.link(KubeAPI, to); err != nil {
@@ -350,10 +374,18 @@ func (a *Agent) switchSelf(ctx context.Context, st *state, to string) error {
 	return nil
 }
 
+// rollbackLater has this binary call RollbackSelf, unless the timer is cancelled first.
+func (a *Agent) rollbackLater(ctx context.Context) error {
+	return a.Systemd.RunAfter(ctx, RollbackTimer, a.HealthTimeout, a.path(KubeAPI, a.Version), RollbackCommand, "-"+DirFlag, a.Dir)
+}
+
 // resume ends the switch an earlier process left pending. A kubelet's is undone, to be
 // made again when the target is read; the agent's own is what started this process.
 func (a *Agent) resume(ctx context.Context, st *state) error {
 	p := st.Pending
+	if p.Component == HostFiles {
+		return a.resumeFiles(ctx, st)
+	}
 	if p.Component != KubeAPI {
 		if err := a.link(p.Component, p.Previous); err != nil {
 			return err
@@ -394,7 +426,18 @@ func (a *Agent) resume(ctx context.Context, st *state) error {
 	if err := a.Systemd.Cancel(ctx, RollbackTimer); err != nil {
 		return err
 	}
+	unlock, err := a.lockState(ctx, st)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if st.Pending == nil || st.Pending.RolledBack != "" { // the timer was first
+		return nil
+	}
 	st.Pending = nil
+	if st.Attempt != nil && a.Version != p.Previous {
+		st.Attempt.KubeAPI = p.Previous // for previousSelf
+	}
 	if err := a.saveState(st); err != nil {
 		return err
 	}
@@ -404,14 +447,24 @@ func (a *Agent) resume(ctx context.Context, st *state) error {
 	return nil
 }
 
-// RollbackSelf restores the previous 2k8s-kube-api unless the new one was found healthy.
-// The previous binary runs it from the timer that switchSelf set.
+// RollbackSelf restores the previous 2k8s-kube-api, or its units, unless the new one was found healthy.
+// The binary that ran before the change runs it from a timer; so does each one that is there, when
+// systemd has given up on 2k8s-kube-api.
 func (a *Agent) RollbackSelf(ctx context.Context) error {
-	st, err := a.loadState()
-	if err != nil || st.Pending == nil || st.Pending.Component != KubeAPI || st.Pending.RolledBack != "" {
+	st := &state{}
+	unlock, err := a.lockState(ctx, st)
+	if err != nil {
 		return err
 	}
-	return a.rollbackSelf(ctx, st, a.selfFailed(st, fmt.Sprintf("not healthy within %s", a.HealthTimeout)))
+	defer unlock()
+	switch p := st.Pending; {
+	case p == nil:
+	case p.Component == HostFiles: // also half way: without the units nobody else can go on
+		return a.endFilesLocked(ctx, st, giveUp, "2k8s-kube-api: not healthy in time")
+	case p.Component == KubeAPI && p.RolledBack == "":
+		return a.rollbackSelf(ctx, st, a.selfFailed(st, fmt.Sprintf("not healthy within %s", a.HealthTimeout)))
+	}
+	return nil
 }
 
 func (a *Agent) selfFailed(st *state, cause string) string {
@@ -497,6 +550,8 @@ func (a *Agent) report(ctx context.Context, n *corev1.Node, st *state, problem *
 	case st.Failure != nil:
 		problem = &st.Failure.verdict
 	case problem != nil:
+	case st.FilesFailure != nil:
+		problem = &st.FilesFailure.verdict
 	case err != nil:
 		problem = &verdict{edgev1.ReasonInstallFailed, err.Error()}
 	case st.ConfigFailure != nil:
@@ -505,7 +560,7 @@ func (a *Agent) report(ctx context.Context, n *corev1.Node, st *state, problem *
 	status := corev1.ConditionFalse
 	if problem == nil {
 		status = corev1.ConditionTrue
-		problem = &verdict{edgev1.ReasonCurrent, fmt.Sprintf("kubelet %s and 2k8s-kube-api %s", running.Kubelet, running.KubeAPI)}
+		problem = &verdict{edgev1.ReasonCurrent, fmt.Sprintf("kubelet %s and 2k8s-kube-api %s%s", running.Kubelet, running.KubeAPI, a.overridden())}
 	}
 	if serr := a.setCondition(ctx, n, status, problem.Reason, problem.Message); serr != nil || err != nil {
 		return errors.Join(err, serr)

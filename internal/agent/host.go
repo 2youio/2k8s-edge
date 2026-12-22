@@ -61,6 +61,12 @@ func (s Systemctl) RunAfter(ctx context.Context, name string, after time.Duratio
 	return err
 }
 
+// Reload implements Systemd.
+func (s Systemctl) Reload(ctx context.Context) error {
+	_, err := s.Run.run(ctx, "systemctl", "daemon-reload")
+	return err
+}
+
 // Cancel implements Systemd.
 func (s Systemctl) Cancel(ctx context.Context, name string) error {
 	out, err := s.Run.run(ctx, "systemctl", "stop", name+".timer")

@@ -453,6 +453,11 @@ func TestUnits(t *testing.T) {
 			}
 		}
 	}
+	for _, unit := range strings.Fields(regexp.MustCompile(`(?m)^units='(.*)'$`).FindStringSubmatch(script)[1]) {
+		if _, err := Files.ReadFile(unit); err != nil {
+			t.Errorf("the node agent does not get it: %v", err)
+		}
+	}
 	for _, m := range regexp.MustCompile(`(?m)^OnFailure=(.*)$`).FindAllStringSubmatch(read("2k8s-kube-api.service"), -1) {
 		read(m[1])
 	}
@@ -494,6 +499,24 @@ func TestNames(t *testing.T) {
 	config, _ := os.ReadFile("kubelet-config.yaml")
 	if a, b := socket.Find(script), socket.Find(config); len(a) == 0 || string(a) != string(b) {
 		t.Errorf("containerd at %q and %q", a, b)
+	}
+}
+
+// TestResetFromTheHost runs the join.sh that the node agent has put into what a reset deletes.
+func TestResetFromTheHost(t *testing.T) {
+	h := newHost(t)
+	h.mustJoin()
+	b, err := Files.ReadFile("join.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("sh", h.write("root/opt/2k8s-edge/share-x/join.sh", string(b)), "reset")
+	cmd.Env = h.env
+	if out, err := cmd.CombinedOutput(); err != nil || !strings.Contains(string(out), "this host is reset") {
+		t.Fatalf("%v %s", err, out)
+	}
+	if h.exists("opt/2k8s-edge") || h.exists("etc/systemd/system/kubelet.service") {
+		t.Error("something is left")
 	}
 }
 

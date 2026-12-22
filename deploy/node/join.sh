@@ -225,7 +225,7 @@ stop_units() {
 
 # stop_rest stops all but the kubelet, and then the kubelet once more: the node agent may have
 # started it again.
-stop_rest() { stop_units 2k8s-kube-api-rollback.timer 2k8s-kube-api-failed.service 2k8s-kube-api.service kubelet.service; }
+stop_rest() { stop_units 2k8s-kube-api-rollback.timer 2k8s-kube-api-rollback.service 2k8s-kube-api-failed.service 2k8s-kube-api.service kubelet.service; }
 
 # mounts_below lists the mounts below a directory, the last one first.
 mounts_below() {

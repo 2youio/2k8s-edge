@@ -3,12 +3,9 @@ package agent
 import (
 	"cmp"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"net/netip"
 	"os"
-	"path/filepath"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -17,7 +14,6 @@ import (
 	"sigs.k8s.io/yaml"
 
 	edgev1 "github.com/2youio/2k8s-edge/api/edge/v1alpha1"
-	"github.com/2youio/2k8s-edge/internal/atomicfile"
 	"github.com/2youio/2k8s-edge/internal/controller/nodes"
 )
 
@@ -64,7 +60,7 @@ func (a *Agent) applyConfig(ctx context.Context, n *corev1.Node, st *state) erro
 	if err != nil {
 		return err
 	}
-	digest := files.digest()
+	digest := digestOf(files)
 	if f := st.ConfigFailure; f != nil && f.Digest == digest && f.Kubelet == kubelet {
 		return nil
 	}
@@ -73,14 +69,8 @@ func (a *Agent) applyConfig(ctx context.Context, n *corev1.Node, st *state) erro
 		return err
 	}
 	if current != digest {
-		dir := a.path(KubeletConfig, digest)
-		if err := os.MkdirAll(dir, 0o755); err != nil {
+		if err := a.writeVersion(KubeletConfig, digest, files); err != nil {
 			return err
-		}
-		for name, b := range files {
-			if err := atomicfile.Write(filepath.Join(dir, name), b, 0o644); err != nil {
-				return err
-			}
 		}
 		failed, err := a.switchKubelet(ctx, st, KubeletConfig, digest)
 		if err != nil {
@@ -106,14 +96,6 @@ func (a *Agent) setConfigFailure(st *state, f *configFailure) error {
 }
 
 type configFiles map[string][]byte
-
-func (f configFiles) digest() string {
-	h := sha256.New()
-	for _, name := range []string{configFile, envFile} {
-		fmt.Fprintf(h, "%s %d\n%s", name, len(f[name]), f[name])
-	}
-	return hex.EncodeToString(h.Sum(nil))
-}
 
 // render returns the kubelet's config and environment files for a node with the labels.
 func render(config string, labels map[string]string) (configFiles, error) {

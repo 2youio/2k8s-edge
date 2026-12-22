@@ -3,6 +3,7 @@
 ### Requirement: The files of a release change with its binaries
 When a node gets another `2k8s-kube-api`, the node agent SHALL put that release's systemd units and scripts on the host. They
 SHALL be covered by the sum of the binary. The node SHALL report the new versions only when it works with these files.
+During a conversion the node SHALL keep the units it was given, and install those of its release after it.
 
 #### Scenario: A unit with another flag
 - **WHEN** a node is upgraded to a release whose `kubelet.service` has another flag

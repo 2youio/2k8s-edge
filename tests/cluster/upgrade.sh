@@ -1,19 +1,36 @@
 # shellcheck shell=sh disable=SC2154 # the variables are run.sh's
-# Read by run.sh --with upgrade: gives edge-1 a new 2k8s-kube-api, then one that does not start, and
-# then host steps.
+# Read by run.sh --with upgrade: gives edge-1 a new 2k8s-kube-api with new units, then one whose unit does
+# not work, one that does not start, and then host steps.
 
 # shellcheck source=/dev/null
 . "$here/releases.sh"
 
-step "a release with a good and a broken version"
+step "a release with a good version and two that do not work"
 good=0.0.1-test
 broken=0.0.2-test
-CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -ldflags "-X main.version=$good" -o "$work/good" ./cmd/2k8s-kube-api
+bad_unit=0.0.3-test
 printf '#!/bin/sh\nexit 1\n' >"$work/broken"
+# with_units <version> <file> <unit> <line for its [Service]> [<unit> <line>] builds a 2k8s-kube-api
+# whose release has other units.
+with_units() {
+    built=$1 to=$2
+    shift 2
+    replaced=
+    while [ $# -gt 0 ]; do
+        sed "s|^\[Service\]\$|&\n$2|" "deploy/node/$1" >"$work/$built-$1"
+        replaced="$replaced${replaced:+,}\"$PWD/deploy/node/$1\":\"$work/$built-$1\""
+        shift 2
+    done
+    echo "{\"Replace\":{$replaced}}" >"$work/overlay.json"
+    CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -overlay "$work/overlay.json" -ldflags "-X main.version=$built" -o "$to" ./cmd/2k8s-kube-api
+}
+with_units "$good" "$work/good" kubelet.service Environment=UNIT_OF=good 2k8s-kube-api.service Environment=UNIT_OF=good
+with_units "$bad_unit" "$work/bad-unit" 2k8s-kube-api.service EnvironmentFile=/no/such/file
 add_release "v$good" "2k8s-kube-api-$good" "$work/good" >"$work/sums-good"
 add_release "v$broken" "2k8s-kube-api-$broken" "$work/broken" >"$work/sums-broken"
+add_release "v$bad_unit" "2k8s-kube-api-$bad_unit" "$work/bad-unit" >"$work/sums-bad-unit"
 serve_releases "$edge"
-kubectl -n 2k8s-edge create configmap edge-artifacts --from-file=good="$work/sums-good" --from-file=broken="$work/sums-broken"
+kubectl -n 2k8s-edge create configmap edge-artifacts --from-file=good="$work/sums-good" --from-file=broken="$work/sums-broken" --from-file=bad-unit="$work/sums-bad-unit"
 # As docs/releases.md has it for a mirror.
 docker exec -i "$edge" sh -c 'mkdir -p /etc/systemd/system/2k8s-kube-api.service.d && cat >/etc/systemd/system/2k8s-kube-api.service.d/mirror.conf' <<END
 [Service]
@@ -58,6 +75,24 @@ step "a new version"
 upgrade good "$good"
 completes good Succeeded
 same_containers
+
+# has_units: the running processes were started with the units of the good version.
+# shellcheck disable=SC2016 # for the shell of the host
+has_units() {
+    on_edge sh -c 'for u in kubelet 2k8s-kube-api; do
+        tr "\0" "\n" <"/proc/$(systemctl show -p MainPID --value $u.service)/environ" | grep -qx UNIT_OF=good || exit 1
+    done'
+}
+has_units || fail "edge-1 has not the units of 2k8s-kube-api $good"
+on_edge test -x /opt/2k8s-edge/share/join.sh || fail "edge-1 has no join.sh"
+
+step "a version whose unit does not work"
+upgrade bad-unit "$bad_unit"
+completes bad-unit NodesFailed
+echo "it failed: $(failure_of bad-unit)"
+case $(failure_of bad-unit) in *RolledBack*"units of its release"*) ;; *) fail "bad-unit failed for another reason" ;; esac
+same_containers
+has_units || fail "edge-1 has not gone back to the units of $good"
 
 step "a version that does not start"
 upgrade broken "$broken"

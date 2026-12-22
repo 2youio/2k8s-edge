@@ -27,6 +27,7 @@ func TestSystemctl(t *testing.T) {
 			"systemctl reset-failed kubelet.service|systemctl restart kubelet.service"},
 		{func() error { return s.RestartSoon(ctx, "a.service") },
 			"systemctl reset-failed a.service|systemctl restart --no-block a.service"},
+		{func() error { return s.Reload(ctx) }, "systemctl daemon-reload"},
 		{func() error { return s.RunAfter(ctx, "back", 5*time.Minute, "/bin/x", "rollback") },
 			"systemctl stop back.timer|systemd-run --unit=back --on-active=300s --timer-property=AccuracySec=1s --collect -- /bin/x rollback"},
 	} {

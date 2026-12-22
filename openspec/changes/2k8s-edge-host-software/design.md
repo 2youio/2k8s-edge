@@ -23,8 +23,8 @@ test that starts it with the last release's flags.
 
 1. The new `2k8s-kube-api` runs with the old unit and is healthy: a request reaches the apiserver through it [v, as today].
 2. It compares the files on the host with its own. Equal, or no unit among them: written, done.
-3. Else it saves the old ones, notes the step in its state, sets the rollback timer with its own binary, writes the files, and restarts
-   what changed.
+3. Else it notes the step in its state, with the old units, sets the rollback timer with its own binary, writes the units, and
+   restarts what changed. If the new unit does not start at all, also after a power cut, `2k8s-kube-api-failed.service` undoes it.
 4. Healthy: the timer goes, and only now the node reports the new versions, so the upgrade waits for the files too.
 5. Not healthy: the old files come back, then the old binaries, and the node reports `RolledBack`. The previous release needs no
    code for this: a switch that was rolled back is in its state file in a form that the first release reads [v, `resume` and `fail`].
@@ -35,7 +35,8 @@ release from before this change does not: it runs on with the newer units, so th
 **Drop-ins of the administrator** stay. A drop-in that repeats `ExecStart=`, as `docs/releases.md` tells for a mirror, hides the
 new unit's flags: part 2 makes that one unnecessary, and the agent says in its condition if a unit has another one.
 
-**Edited unit files** are overwritten, as by a join today. Changes belong into drop-ins.
+**Edited unit files** are overwritten, as by a join today. Changes belong into drop-ins. During a conversion the units stay as
+they are, as its script watches them.
 
 ## 2. Settings and CAs
 
@@ -144,6 +145,11 @@ upgrades**: one for `2k8s-kube-api`, one for containerd. Extra lines in the sums
 | the new containerd does not start at boot | the same: the agent needs no containerd to start [v, its unit] |
 | power cut while files are written | each is written whole or not at all; the note says which set to restore |
 | settings while offline | the node keeps what it has |
+
+## Limits
+
+- A unit that a later release drops stays on the host, and a changed `[Install]` section has no effect.
+- A link that is gone for 5 minutes just after an upgrade takes that release back, as nothing shows that the units work.
 
 ## Security
 

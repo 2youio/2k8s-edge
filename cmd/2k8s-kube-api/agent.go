@@ -18,6 +18,7 @@ import (
 	"k8s.io/utils/clock"
 
 	edgev1 "github.com/2youio/2k8s-edge/api/edge/v1alpha1"
+	"github.com/2youio/2k8s-edge/deploy/node"
 	"github.com/2youio/2k8s-edge/internal/agent"
 	"github.com/2youio/2k8s-edge/internal/kubeapi/cache"
 )
@@ -46,7 +47,7 @@ type agentConfig struct {
 
 // newAgent returns an Agent without what only a running one needs.
 func newAgent(dir string) *agent.Agent {
-	return &agent.Agent{Version: version, Dir: dir, Systemd: agent.Systemctl{}, Clock: clock.RealClock{},
+	return &agent.Agent{Version: version, Dir: dir, Files: node.Files, UnitsDir: agent.UnitsDir, Systemd: agent.Systemctl{}, Clock: clock.RealClock{},
 		HealthTimeout: agent.DefaultHealthTimeout, HealthPoll: agent.DefaultHealthPoll,
 		FetchTimeout: agent.DefaultFetchTimeout, Interval: agent.DefaultInterval}
 }

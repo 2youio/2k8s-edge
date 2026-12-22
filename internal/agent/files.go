@@ -30,19 +30,31 @@ type state struct {
 	Failure *failure `json:"failure,omitempty"`
 	// ConfigFailure is a kubelet config that is not tried again until it changes.
 	ConfigFailure *configFailure `json:"configFailure,omitempty"`
+	// FilesFailure is a release's files that did not work.
+	FilesFailure *filesFailure `json:"filesFailure,omitempty"`
+	// FilesUndone counts the interrupted changes of the host's files since the last one that ended.
+	FilesUndone int `json:"filesUndone,omitempty"`
 }
 
 type attempt struct {
 	Target edgev1.Target `json:"target"`
 	// Kubelet is the version that ran before.
 	Kubelet string `json:"kubelet"`
+	// KubeAPI is the same, once the target's has taken over.
+	KubeAPI string `json:"kubeApi,omitempty"`
 }
 
 type pending struct {
 	Component Component `json:"component"`
 	Previous  string    `json:"previous,omitempty"`
-	// RolledBack is why the previous 2k8s-kube-api was put back.
+	// RolledBack is why the previous 2k8s-kube-api, or the previous units, were put back.
 	RolledBack string `json:"rolledBack,omitempty"`
+	// Files and Units are of HostFiles: the digest of the set, and what the units it changes were
+	// before, null for one that was not there. Judge is true once all is done but the agent's restart,
+	// and its next start is to see whether they work.
+	Files string            `json:"files,omitempty"`
+	Units map[string][]byte `json:"units,omitempty"`
+	Judge bool              `json:"judge,omitempty"`
 }
 
 type failure struct {
@@ -72,7 +84,13 @@ func (a *Agent) saveState(st *state) error {
 	if err != nil {
 		return err
 	}
-	return atomicfile.Write(a.statePath(), b, 0o600)
+	if err := atomicfile.Write(a.statePath(), b, 0o600); err != nil {
+		return err
+	}
+	if a.saved != nil {
+		a.saved()
+	}
+	return nil
 }
 
 // digestError is a binary that is not the build's.
@@ -133,8 +151,11 @@ func fileDigest(path string) (string, error) {
 // linkPath is the link to the current version of a component: bin/kubelet, etc/kubelet-config.
 func (a *Agent) linkPath(c Component) string {
 	dir := "bin"
-	if c == KubeletConfig {
+	switch c {
+	case KubeletConfig:
 		dir = "etc"
+	case HostFiles:
+		dir = ""
 	}
 	return filepath.Join(a.Dir, dir, string(c))
 }
@@ -146,6 +167,24 @@ func KubeletConfigFile(dir string) string {
 
 // path is where a version of a component is installed, beside its link.
 func (a *Agent) path(c Component, version string) string { return a.linkPath(c) + "-" + version }
+
+// writeVersion writes the files of a version that is a directory; scripts can be run.
+func (a *Agent) writeVersion(c Component, version string, files map[string][]byte) error {
+	dir := a.path(c, version)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	for name, b := range files {
+		mode := os.FileMode(0o644)
+		if filepath.Ext(name) == ".sh" {
+			mode = 0o755
+		}
+		if err := atomicfile.Write(filepath.Join(dir, name), b, mode); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
 // link points a component's link at a version, in one step; "" removes the link.
 func (a *Agent) link(c Component, version string) error {
@@ -177,10 +216,10 @@ func removeFile(path string) error {
 	return nil
 }
 
-// linked returns the version a component's link points at; "" for a config not made yet.
+// linked returns the version a component's link points at; "" for a config or HostFiles not made yet.
 func (a *Agent) linked(c Component) (string, error) {
 	t, err := os.Readlink(a.linkPath(c))
-	if c == KubeletConfig && errors.Is(err, fs.ErrNotExist) {
+	if (c == KubeletConfig || c == HostFiles) && errors.Is(err, fs.ErrNotExist) {
 		return "", nil
 	}
 	if err != nil {

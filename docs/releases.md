@@ -56,6 +56,13 @@ data:
 - Take the sums when the build is made and keep them with it. Sums read from the release at install
   time would protect against nothing.
 
+## What an upgrade changes on a host
+
+The binaries of the kubelet and `2k8s-kube-api`, and with the latter the systemd units of its release and
+`/opt/2k8s-edge/share`, with the `join.sh` for a reset. These files are in the binary, so its sum covers them. The node
+reports the new versions once it works with both; else it goes back to both of before. A new kubelet and a
+new `2k8s-kube-api` first start with the units of the release before, so upgrade from one release to the next, or test the step.
+
 ## How nodes download
 
 `2k8s-kube-api` downloads from `<releases-url>/<tag>/<file>`, directly and not through the tunnel.

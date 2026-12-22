@@ -678,3 +678,23 @@ func TestCoreReachesPods(t *testing.T) {
 		}
 	}
 }
+
+// TestFlagsOfTheUnitBefore: an upgrade starts this version with the unit of the release before it, in
+// testdata/units-before. After a release, that is to be replaced by its deploy/node.
+func TestFlagsOfTheUnitBefore(t *testing.T) {
+	for _, file := range []string{"testdata/units-before/2k8s-kube-api.service", "../../deploy/node/2k8s-kube-api.service"} {
+		b, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, command, ok := strings.Cut(strings.ReplaceAll(string(b), "\\\n", " "), "\nExecStart=")
+		if !ok {
+			t.Fatalf("%s has no command", file)
+		}
+		command, _, _ = strings.Cut(command, "\n")
+		args := append(strings.Fields(command)[1:], "--releases-url=no-url") // it ends there, before it does anything
+		if err := serve(t.Context(), args); err == nil || !strings.HasPrefix(err.Error(), "--releases-url: ") {
+			t.Errorf("%s: %v", file, err)
+		}
+	}
+}
