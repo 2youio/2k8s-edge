@@ -57,6 +57,8 @@ type resource struct {
 
 var resources = []resource{
 	{Nodes, "Node", false},
+	{gvr("", "v1", "namespaces"), "Namespace", false},
+	{gvr("", "v1", "serviceaccounts"), "ServiceAccount", true},
 	{gvr("", "v1", "pods"), "Pod", true},
 	{gvr("", "v1", "configmaps"), "ConfigMap", true},
 	{gvr("", "v1", "events"), "Event", true},
@@ -64,6 +66,14 @@ var resources = []resource{
 	{Leases, "Lease", true},
 	{gvr("discovery.k8s.io", "v1", "endpointslices"), "EndpointSlice", true},
 	{gvr("authentication.k8s.io", "v1", "tokenreviews"), "TokenReview", false},
+	{gvr("apps", "v1", "deployments"), "Deployment", true},
+	{gvr("rbac.authorization.k8s.io", "v1", "clusterrolebindings"), "ClusterRoleBinding", false},
+	{gvr("rbac.authorization.k8s.io", "v1", "rolebindings"), "RoleBinding", true},
+	{gvr("admissionregistration.k8s.io", "v1", "validatingwebhookconfigurations"), "ValidatingWebhookConfiguration", false},
+	{gvr("admissionregistration.k8s.io", "v1", "mutatingwebhookconfigurations"), "MutatingWebhookConfiguration", false},
+	{gvr("apiregistration.k8s.io", "v1", "apiservices"), "APIService", false},
+	{gvr("apiextensions.k8s.io", "v1", "customresourcedefinitions"), "CustomResourceDefinition", false},
+	{gvr("scheduling.k8s.io", "v1", "priorityclasses"), "PriorityClass", false},
 	{gvr("crd.projectcalico.org", "v1", "ippools"), "IPPool", false},
 	{edgev1.SchemeGroupVersion.WithResource("sites"), "Site", false},
 	{edgev1.SchemeGroupVersion.WithResource("edgenodeupgrades"), "EdgeNodeUpgrade", false},
@@ -179,7 +189,9 @@ func (s *Server) store(res schema.GroupVersionResource, u *unstructured.Unstruct
 		}
 	} else {
 		u.SetUID(uuid.NewUUID())
-		u.SetCreationTimestamp(metav1.Now())
+		if made := u.GetCreationTimestamp(); made.IsZero() {
+			u.SetCreationTimestamp(metav1.Now())
+		}
 		u.SetGeneration(1)
 	}
 	if s.objs[res] == nil {
@@ -312,6 +324,9 @@ func (s *Server) answer(r *http.Request, res resource, req Request) (any, error)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if !res.namespaced {
+		req.Namespace = "" // the path of a Namespace has its own
+	}
 	key := req.Namespace + "/" + req.Name
 	old := s.objs[res.GroupVersionResource][key]
 	if req.Verb != "list" && req.Verb != "create" && old == nil {
@@ -365,6 +380,7 @@ func (s *Server) answer(r *http.Request, res resource, req Request) (any, error)
 	if res.Group == edgev1.GroupName {
 		delete(u.Object, "status")
 	}
+	u.SetCreationTimestamp(metav1.Time{}) // only Put may choose it
 	s.store(res.GroupVersionResource, u)
 	return u, nil
 }
@@ -373,6 +389,16 @@ func (s *Server) remove(res schema.GroupVersionResource, key string) {
 	old := s.objs[res][key].DeepCopy()
 	delete(s.objs[res], key)
 	s.happened(res, watch.Deleted, old)
+	if res.Resource != "namespaces" {
+		return
+	}
+	for res, objs := range s.objs {
+		for key, o := range objs {
+			if o.GetNamespace() == old.GetName() {
+				s.remove(res, key)
+			}
+		}
+	}
 }
 
 // replace saves u over old: the status alone, or all but the status.
