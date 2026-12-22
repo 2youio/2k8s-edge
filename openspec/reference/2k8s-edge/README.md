@@ -479,6 +479,9 @@ in-cluster config, are part of what a conformant cluster does.
 - `kubernetes.default` on an edge is the node's own `2k8s-kube-api`, with the certificate of a CA that
   each node makes for itself and that only its own pods trust. No edge holds a certificate that would
   pass for the apiserver anywhere else (R16).
+- Pods reach it at a link-local address of the host, 169.254.20.11:10550, which is the only endpoint of
+  `default/kubernetes` that a node's clients see, in a site or not. It takes connections only from the node's own pods and
+  the host, by the Node's podCIDR or the pods' routes, not by anything of a CNI or kube-proxy.
 
 ## Stages, in order of work
 

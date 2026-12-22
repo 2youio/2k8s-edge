@@ -4,7 +4,7 @@
 
 - [ ] 1.1 From the apiserver's source: what it asks the egress selector for with webhooks, aggregated APIs, and pod and Service proxies; with and without `--enable-aggregator-routing`
 - [ ] 1.2 The same without an egress selector (S14's way): how these connections leave the control plane's host
-- [ ] 1.3 What client-go's in-cluster config, and other common clients, check of the certificate; what the kubelet does when the rewritten ConfigMap changes
+- [x] 1.3 What client-go's in-cluster config, and other common clients, check of the certificate; what the kubelet does when the rewritten ConfigMap changes
 
 ## 2. Core to pods
 
@@ -14,12 +14,15 @@
 
 ## 3. kubernetes.default
 
-- [ ] 3.1 The node's CA and certificate: made, renewed and replaced without breaking running pods
-- [ ] 3.2 Listener that pods can reach and the site's network cannot (B2)
-- [ ] 3.3 Rewrites in the view: endpoints of `default/kubernetes`, `ca.crt` of `kube-root-ca.crt` for the kubelet only
+- [x] 3.1 The node's CA and certificate: made, renewed and replaced without breaking running pods
+- [x] 3.2 Listener that pods can reach and the site's network cannot (B2)
+- [x] 3.3 Rewrites in the view: endpoints of `default/kubernetes`, `ca.crt` of `kube-root-ca.crt` for the kubelet only
 
 ## 4. Tests
 
-- [ ] 4.1 Unit and in-process tests for each scenario
-- [ ] 4.2 On S14's CI clusters: a webhook on an edge, a pod proxy, in-cluster config online and offline
-- [ ] 4.3 Remove S13's exceptions for these tests; run them
+- [x] 4.1a Unit and in-process tests for each scenario of section 3
+- [ ] 4.1b The same for section 2
+- [ ] 4.2a On S14's CI clusters: in-cluster config online, in the outage and after it (written in `tests/cluster/run.sh`, not run yet)
+- [ ] 4.2b A webhook on an edge, a pod proxy
+- [x] 4.3a Remove S13's exceptions that section 3 closes
+- [ ] 4.3b Those that section 2 closes; run all of them

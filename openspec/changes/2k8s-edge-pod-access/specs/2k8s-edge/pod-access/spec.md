@@ -45,6 +45,22 @@ its own credentials, while the tunnel is up and while it is down.
 - **WHEN** the tunnel is down and the pod lists them again
 - **THEN** it gets the cached list
 
+#### Scenario: Names
+- **WHEN** a client in the pod connects by the Service's address, `kubernetes`, `kubernetes.default`, `kubernetes.default.svc` or that with the cluster's domain
+- **THEN** the certificate is good for it, against the pod's `ca.crt`
+
+#### Scenario: With and without a site
+- **WHEN** the node is in a site, in none, or not known yet
+- **THEN** the only endpoint of `default/kubernetes` that its clients see is the node's own `2k8s-kube-api`
+
+#### Scenario: Machine in the site's network
+- **WHEN** a machine beside the node sends to the pods' API address through the node
+- **THEN** its connection is closed before TLS begins
+
+#### Scenario: Pod from before
+- **WHEN** a pod runs since before its node had this
+- **THEN** the kubelet gets the changed `kube-root-ca.crt` on the watch it resumes, and brings the pod's `ca.crt` up to date
+
 ### Requirement: A node cannot pass for the apiserver elsewhere
 The key of the certificate that an edge node shows for `kubernetes.default` SHALL be made on that node
 and SHALL NOT leave it. Nothing outside the node SHALL trust it.
@@ -56,3 +72,11 @@ and SHALL NOT leave it. Nothing outside the node SHALL trust it.
 #### Scenario: ConfigMap in the API
 - **WHEN** an operator reads `kube-root-ca.crt` through the kube-apiserver
 - **THEN** it has the cluster's CA only
+
+#### Scenario: Reads of the kubelet
+- **WHEN** the kubelet gets, lists and watches `kube-root-ca.crt`, in JSON or protobuf
+- **THEN** all three have the node's CA after the cluster's, at the resourceVersion that the apiserver gave
+
+#### Scenario: Written back
+- **WHEN** a client on the node writes a ConfigMap that holds the node's CA
+- **THEN** it is refused on the node, and the apiserver does not get it
