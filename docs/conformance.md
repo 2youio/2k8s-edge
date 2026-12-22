@@ -6,18 +6,19 @@ all of them with every test pod on 2k8s-edge nodes.
 | | Kubernetes 1.34.11 | Kubernetes 1.37.0 |
 |---|---|---|
 | Tests | 424 | 462 |
-| **Passed** | **420** | **454** |
-| Failed, listed exception (site-local endpoints) | 2 | 2 |
+| **Passed, with the defaults** | **422** | **456** |
 | Failed, listed exception (`generation` of a pod) | 2 | 6 |
 | Not run | 0 | 0 |
+| **Passed, with `autonomySeconds: 300`** | **all 424** | **all 462** |
 
 This is not the Certified Kubernetes mark, which is given to whole distributions that pass every test.
 
 ## How they were run
 
-- On 2026-12-22, commits [`c663cf6`](https://github.com/2youio/2k8s-edge/commit/c663cf6) and, for the serial tests on 1.37,
-  [`7e6da73`](https://github.com/2youio/2k8s-edge/commit/7e6da73), which differs only in the tests' runner. Logs, for 30 days:
-  [run 1](https://github.com/2youio/2k8s-edge/actions/runs/51182793223), [run 2](https://github.com/2youio/2k8s-edge/actions/runs/51184544069).
+- On 2026-12-22, commit [`6b9f322`](https://github.com/2youio/2k8s-edge/commit/6b9f322).
+  [Logs](https://github.com/2youio/2k8s-edge/actions/runs/51195356085), for 30 days.
+- With `autonomySeconds: 300` only the tests that may run beside others, 395 and 433. The other 29 of each version, which run
+  one at a time, were run with the defaults only, and all passed.
 - With the upstream image `registry.k8s.io/conformance` of the cluster's own version, unchanged.
 - On a test cluster in Docker made by kind, with one control plane node and two edge nodes in one site. The core cannot dial
   the edge nodes. The two have routes to each other's pods, which stand for a CNI that connects them.
@@ -27,17 +28,6 @@ This is not the Certified Kubernetes mark, which is given to whole distributions
 To run them again, start the workflow `conformance`, or see [tests/conformance](../tests/conformance/README.md).
 
 ## Why tests fail
-
-### Site-local endpoints
-
-> EndpointSlice should support a Service with multiple endpoint IPs specified in multiple EndpointSlices<br>
-> EndpointSlice should support a Service with multiple ports specified in multiple EndpointSlices
-
-A node in a site uses only the endpoints of its own site. These tests write EndpointSlices by hand, with no node and no
-zone, so the node cannot tell their site and leaves them out. Endpoints that Kubernetes makes for pods have both. A Service can
-opt out with the label `service.2you.io/site-local: "false"`.
-
-### A pod's `generation`
 
 > Ephemeral Containers will start an ephemeral container in an existing pod<br>
 > Ephemeral Containers should update the ephemeral containers in an existing pod<br>
@@ -51,10 +41,14 @@ spec, and `2k8s-hub` makes one: once a pod is bound to an edge node, the hub let
 evicted while the node is offline. The ephemeral containers and the resize are not what fails.
 
 It matters to a client that expects a new pod to have generation 1 rather than comparing `generation` with
-`observedGeneration`. The edit stays, as pods need it to live through an outage: a pod can opt out with the label or annotation
-`edge.2you.io/autonomy: "false"`.
+`observedGeneration`. The edit stays the default, as pods need it to live through an outage. A pod can opt out
+with the label or annotation `edge.2you.io/autonomy: "false"`. With `autonomySeconds: 300` on the `Site`, or
+`edge.2you.io/autonomy-seconds=300` on the node, the hub leaves ordinary pods alone and all tests pass: Kubernetes then evicts
+them after 5 minutes offline, as anywhere.
 
 ## Results by group
+
+With the defaults.
 
 | Passed | v1.34.11 | v1.37.0 |
 |---|---|---|
@@ -64,7 +58,7 @@ It matters to a client that expects a new pod to have generation 1 rather than c
 | sig-auth | 10 of 10 | 27 of 27 |
 | sig-cli | 17 of 17 | 17 of 17 |
 | sig-instrumentation | 4 of 4 | 4 of 4 |
-| sig-network | 43 of 45 | 45 of 47 |
+| sig-network | 45 of 45 | 47 of 47 |
 | sig-node | 89 of 91 | 98 of 104 |
 | sig-scheduling | 11 of 11 | 11 of 11 |
 | sig-storage | 90 of 90 | 91 of 91 |
@@ -326,8 +320,8 @@ It matters to a client that expects a new pod to have generation 1 rather than c
 | EndpointSlice should create and delete EndpointSlices for a Service with a selector that matches no pods | – | passed |
 | EndpointSlice should create and delete Endpoints and EndpointSlices for a Service with a selector specified | passed | – |
 | EndpointSlice should have Endpoints and EndpointSlices pointing to API Server | passed | – |
-| EndpointSlice should support a Service with multiple endpoint IPs specified in multiple EndpointSlices | failed, excepted | failed, excepted |
-| EndpointSlice should support a Service with multiple ports specified in multiple EndpointSlices | failed, excepted | failed, excepted |
+| EndpointSlice should support a Service with multiple endpoint IPs specified in multiple EndpointSlices | passed | passed |
+| EndpointSlice should support a Service with multiple ports specified in multiple EndpointSlices | passed | passed |
 | EndpointSlice should support creating EndpointSlice API operations | passed | passed |
 | EndpointSliceMirroring should mirror a custom Endpoints resource through create update and delete | passed | passed |
 | Endpoints should test the lifecycle of an Endpoint | – | passed |
