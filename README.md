@@ -3,7 +3,8 @@
 Kubernetes nodes at the edge, behind NAT and on unreliable links, that behave like any other node of
 the cluster, also while they are disconnected.
 
-**State: in development, not ready for production.** It has not run on a real cluster yet. Parts of
+**State: in development, not ready for production.** So far it has run only on test clusters, such as those that
+[CI makes](tests/cluster/README.md): Kubernetes 1.34 to 1.37 with kubeadm and k3s, 1.34 with MicroK8s. Parts of
 what is described here are still being built, and flags, formats and APIs still change.
 
 ## Goals

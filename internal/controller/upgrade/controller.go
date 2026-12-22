@@ -1,6 +1,6 @@
 // Package upgrade is 2k8s-hub's EdgeNodeUpgrade controller: it walks the groups of an upgrade,
 // cordons and drains each node, gives it its target versions, or switches it between KubeEdge
-// and 2k8s-edge, and uncordons it, keeping the rules of edge-node/node-upgrade.
+// and 2k8s-edge, and uncordons it, keeping the rules of the specs node-lifecycle and kubeedge-upgrade.
 package upgrade
 
 import (
