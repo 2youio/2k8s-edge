@@ -38,7 +38,7 @@ func TestTwoGroupsInParallelOneAtATime(t *testing.T) {
 	e := newEnv(t, u, edgeNode("a1", site, "a"), edgeNode("a2", site, "a"), edgeNode("b1", site, "b"), edgeNode("b2", site, "b"))
 	all := []string{"a1", "a2", "b1", "b2"}
 
-	if res := e.reconcile("u"); res.RequeueAfter != 5*time.Second {
+	if res := e.reconcile("u"); res.RequeueAfter != soon {
 		t.Fatalf("requeue %v", res)
 	}
 	if got := inProgress(e, all...); strings.Join(got, ",") != "a1,b1" {

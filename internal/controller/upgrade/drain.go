@@ -3,6 +3,7 @@ package upgrade
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -17,12 +18,16 @@ import (
 // podNodeField is the Pod field selector for the pods of a node.
 const podNodeField = "spec.nodeName"
 
-func (x *run) podsOn(ctx context.Context, node string) ([]corev1.Pod, error) {
+func (x *run) podsOn(ctx context.Context, node string) ([]*corev1.Pod, error) {
 	var pods corev1.PodList
 	if err := x.r.Pods.List(ctx, &pods, client.MatchingFields{podNodeField: node}); err != nil {
 		return nil, fmt.Errorf("pods of node %s: %w", node, err)
 	}
-	return pods.Items, nil
+	out := make([]*corev1.Pod, len(pods.Items))
+	for i := range pods.Items {
+		out[i] = &pods.Items[i]
+	}
+	return out, nil
 }
 
 // evict asks once for each pod to leave. A refusal, such as a PodDisruptionBudget's, is
@@ -42,9 +47,9 @@ func (x *run) evict(ctx context.Context, pods []*corev1.Pod) {
 
 // unowned returns the reason a drain must not start: a pod that no controller owns would
 // be lost. It returns "" when there is none.
-func unowned(pods []corev1.Pod) string {
-	for i := range pods {
-		if p := &pods[i]; !skipDrain(p) && metav1.GetControllerOf(p) == nil {
+func unowned(pods []*corev1.Pod) string {
+	for _, p := range pods {
+		if !skipDrain(p) && metav1.GetControllerOf(p) == nil {
 			return fmt.Sprintf("drain: pod %s/%s has no controller", p.Namespace, p.Name)
 		}
 	}
@@ -52,27 +57,31 @@ func unowned(pods []corev1.Pod) string {
 }
 
 // evictable returns the pods a drain evicts: not DaemonSet, mirror or finished pods.
-func evictable(pods []corev1.Pod) []*corev1.Pod {
-	var out []*corev1.Pod
-	for i := range pods {
-		p := &pods[i]
-		if c := metav1.GetControllerOf(p); skipDrain(p) || (c != nil && c.Kind == "DaemonSet") {
-			continue
-		}
-		out = append(out, p)
+func evictable(pods []*corev1.Pod) []*corev1.Pod {
+	return slices.DeleteFunc(slices.Clone(pods), func(p *corev1.Pod) bool { return skipDrain(p) || daemonSetOf(p) != "" })
+}
+
+// daemonSetOf returns <namespace>/<name> of a pod's DaemonSet, or "".
+func daemonSetOf(p *corev1.Pod) string {
+	if c := metav1.GetControllerOf(p); c != nil && c.Kind == "DaemonSet" {
+		return p.Namespace + "/" + c.Name
 	}
-	return out
+	return ""
+}
+
+func isMirror(p *corev1.Pod) bool {
+	_, ok := p.Annotations[corev1.MirrorPodAnnotationKey]
+	return ok
 }
 
 func skipDrain(p *corev1.Pod) bool {
-	_, mirror := p.Annotations[corev1.MirrorPodAnnotationKey]
-	return mirror || p.Status.Phase == corev1.PodSucceeded || p.Status.Phase == corev1.PodFailed
+	return isMirror(p) || p.Status.Phase == corev1.PodSucceeded || p.Status.Phase == corev1.PodFailed
 }
 
-func podsLeft(pods []*corev1.Pod, timeout time.Duration) string {
+func podsLeft(step string, pods []*corev1.Pod, timeout time.Duration) string {
 	names := make([]string, len(pods))
 	for i, p := range pods {
 		names[i] = p.Namespace + "/" + p.Name
 	}
-	return fmt.Sprintf("drain: pods left after %s: %s", timeout, strings.Join(names, ", "))
+	return fmt.Sprintf("%s: pods left after %s: %s", step, timeout, strings.Join(names, ", "))
 }

@@ -34,6 +34,7 @@ import (
 	"github.com/2youio/2k8s-edge/internal/apitest"
 	"github.com/2youio/2k8s-edge/internal/castore"
 	"github.com/2youio/2k8s-edge/internal/clustercheck"
+	"github.com/2youio/2k8s-edge/internal/controller/convert"
 	"github.com/2youio/2k8s-edge/internal/controller/leader"
 	"github.com/2youio/2k8s-edge/internal/controller/nodes"
 	"github.com/2youio/2k8s-edge/internal/hub"
@@ -311,6 +312,49 @@ func TestRBAC(t *testing.T) {
 	}
 }
 
+// TestRBACWithKubeEdge converts a node, allowed no more than deploy/kubeedge/rbac.yaml grants beside
+// the hub's own rights.
+func TestRBACWithKubeEdge(t *testing.T) {
+	c := newCore(t)
+	c.api.Serve(apitest.KubeEdge, true)
+	sa := rbacv1.Subject{Kind: rbacv1.ServiceAccountKind, Namespace: "2k8s-edge", Name: "2k8s-hub"}
+	own := apitest.LoadGrants(t, "../../deploy/hub/rbac.yaml", sa)
+	grants := apitest.LoadGrants(t, "../../deploy/kubeedge/rbac.yaml", sa)
+	c.api.Authorize = func(r apitest.Request) bool {
+		ok := grants.Allow(r) || own.Allow(r)
+		if !ok {
+			t.Errorf("not granted: %s", r)
+		}
+		return ok
+	}
+	c.api.Put(&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "2k8s-edge", Name: convert.SettingsName},
+		Data: map[string]string{"image": "convert:1", "hub-url": "wss://hub.example:443/tunnel"}})
+	kubeEdge := func(name string) {
+		c.api.Put(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{edgev1.LabelEdgeRole: "", edgev1.LabelSite: "berlin"}},
+			Status: corev1.NodeStatus{NodeInfo: corev1.NodeSystemInfo{KubeletVersion: "v1.33.0-kubeedge-v1.20.0"},
+				Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}}})
+	}
+	kubeEdge("edge-1")
+	c.start()
+	c.api.Put(&edgev1.EdgeNodeUpgrade{ObjectMeta: metav1.ObjectMeta{Name: "u"}, Spec: edgev1.EdgeNodeUpgradeSpec{
+		Mode: edgev1.ModeConvert, Build: "b", Versions: edgev1.Versions{Kubelet: "v1.34.0", KubeAPI: "0.9.0"}, Nodes: []string{"edge-1"}}})
+	did := func(verb, resource string) func() bool {
+		return func() bool {
+			return slices.ContainsFunc(c.api.Requests(), func(r apitest.Request) bool { return r.Verb == verb && r.Resource == resource })
+		}
+	}
+	tunneltest.Eventually(t, did("create", "nodegroups"))
+	kubeEdge("edge-2")                                              // joins the group of the first
+	tunneltest.EventuallyWithin(t, time.Minute, did("get", "jobs")) // some polls later
+	n := c.node("edge-1")
+	n.Status.NodeInfo.KubeletVersion = "v1.34.0"
+	c.api.Put(n)
+	tunneltest.Eventually(t, func() bool { return nodes.IsEdge(c.node("edge-1")) })
+	if unused := grants.Unused(); len(unused) > 0 {
+		t.Errorf("granted and not used:\n%s", strings.Join(unused, "\n"))
+	}
+}
+
 // request is a certificate request of node edge-1.
 func request(t *testing.T, name, signer string, subject *pkix.Name, dns []string, ips []net.IP) *certv1.CertificateSigningRequest {
 	t.Helper()
@@ -349,6 +393,9 @@ func TestRunBadFiles(t *testing.T) {
 	}
 	if err := run(context.Background(), []string{"-name", "a", "-apiserver", "x:1", "-kubelet-proxy-listen", ":0"}); err == nil || !strings.Contains(err.Error(), "kubelet-proxy-user") {
 		t.Fatalf("a kubelet proxy for everyone: %v", err)
+	}
+	if err := run(context.Background(), []string{"-maintenance-taint", "a b"}); err == nil || !strings.Contains(err.Error(), "maintenance-taint") {
+		t.Fatalf("a taint that no node can have: %v", err)
 	}
 	if err := run(context.Background(), []string{"-default-pod-cidr", "10.0.0.0/30"}); err == nil {
 		t.Fatal("a range without room accepted")

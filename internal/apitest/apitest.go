@@ -18,6 +18,7 @@ import (
 	jsonpatch "gopkg.in/evanphx/json-patch.v4"
 	authnv1 "k8s.io/api/authentication/v1"
 	authzv1 "k8s.io/api/authorization/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	certv1 "k8s.io/api/certificates/v1"
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -40,6 +41,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 
 	edgev1 "github.com/2youio/2k8s-edge/api/edge/v1alpha1"
+	"github.com/2youio/2k8s-edge/internal/controller/nodegroup"
 	"github.com/2youio/2k8s-edge/internal/controller/nodes"
 )
 
@@ -53,8 +55,12 @@ var (
 	Secrets    = corev1.SchemeGroupVersion.WithResource("secrets")
 	ConfigMaps = corev1.SchemeGroupVersion.WithResource("configmaps")
 	Pods       = corev1.SchemeGroupVersion.WithResource("pods")
+	Jobs       = batchv1.SchemeGroupVersion.WithResource("jobs")
 	CSRs       = certv1.SchemeGroupVersion.WithResource("certificatesigningrequests")
 )
+
+// KubeEdge is an API group that a new Server does not serve.
+var KubeEdge = nodegroup.Resource.Group
 
 type resource struct {
 	schema.GroupVersionResource
@@ -75,6 +81,7 @@ var resources = []resource{
 	{gvr("discovery.k8s.io", "v1", "endpointslices"), "EndpointSlice", true},
 	{gvr("authentication.k8s.io", "v1", "tokenreviews"), "TokenReview", false},
 	{gvr("apps", "v1", "deployments"), "Deployment", true},
+	{Jobs, "Job", true},
 	{gvr("rbac.authorization.k8s.io", "v1", "clusterrolebindings"), "ClusterRoleBinding", false},
 	{gvr("rbac.authorization.k8s.io", "v1", "rolebindings"), "RoleBinding", true},
 	{gvr("admissionregistration.k8s.io", "v1", "validatingwebhookconfigurations"), "ValidatingWebhookConfiguration", false},
@@ -85,6 +92,7 @@ var resources = []resource{
 	{gvr("authorization.k8s.io", "v1", "selfsubjectaccessreviews"), "SelfSubjectAccessReview", false},
 	{CSRs, "CertificateSigningRequest", false},
 	{gvr("crd.projectcalico.org", "v1", "ippools"), "IPPool", false},
+	{nodegroup.Resource, "NodeGroup", false},
 	{edgev1.SchemeGroupVersion.WithResource("sites"), "Site", false},
 	{edgev1.SchemeGroupVersion.WithResource("edgenodeupgrades"), "EdgeNodeUpgrade", false},
 }
@@ -134,7 +142,7 @@ type Server struct {
 
 // New returns an empty Server.
 func New() *Server {
-	return &Server{Users: map[string]authnv1.UserInfo{}, absent: map[string]bool{}, changed: make(chan struct{}),
+	return &Server{Users: map[string]authnv1.UserInfo{}, absent: map[string]bool{KubeEdge: true}, changed: make(chan struct{}),
 		objs: map[schema.GroupVersionResource]map[string]*unstructured.Unstructured{}}
 }
 

@@ -71,6 +71,7 @@ func run(ctx context.Context, args []string) error {
 		defaultRange netip.Prefix
 	)
 	certs := certFlags(fs)
+	maintenance := maintenanceFlag(fs)
 	fs.Func("default-pod-cidr", "IPv4 range of the podCIDRs of edge nodes without a Site's range; they get none when empty", func(s string) (err error) {
 		if s != "" {
 			defaultRange, err = podcidr.ParseRange(s)
@@ -189,7 +190,7 @@ func run(ctx context.Context, args []string) error {
 	controllers.Go(func() {
 		leader.Run(leadCtx, leader.Config{REST: rc, Namespace: *namespace, Tunnels: h,
 			CANamespaces: certs.caNamespaces, APIServer: func(ctx context.Context) (*x509.Certificate, error) { return apiserverCert(ctx, dialAPIServer) },
-			DefaultRange: defaultRange, VirtualRange: egress.virtual.Range, Settle: *settle, LeaseDuration: *lease, Logger: log})
+			DefaultRange: defaultRange, VirtualRange: egress.virtual.Range, MaintenanceTaint: *maintenance, Settle: *settle, LeaseDuration: *lease, Logger: log})
 	})
 
 	select {

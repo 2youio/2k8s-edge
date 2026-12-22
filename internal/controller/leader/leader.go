@@ -14,6 +14,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/kubernetes"
@@ -30,7 +31,9 @@ import (
 	edgev1 "github.com/2youio/2k8s-edge/api/edge/v1alpha1"
 	"github.com/2youio/2k8s-edge/internal/castore"
 	"github.com/2youio/2k8s-edge/internal/controller/autonomy"
+	"github.com/2youio/2k8s-edge/internal/controller/convert"
 	"github.com/2youio/2k8s-edge/internal/controller/csr"
+	"github.com/2youio/2k8s-edge/internal/controller/nodegroup"
 	"github.com/2youio/2k8s-edge/internal/controller/nodes"
 	"github.com/2youio/2k8s-edge/internal/controller/podcidr"
 	"github.com/2youio/2k8s-edge/internal/controller/site"
@@ -48,6 +51,7 @@ const (
 	upgradePendingPoll = 30 * time.Second
 	sitePeriod         = 30 * time.Second
 	addressRetry       = time.Minute
+	kubeEdgeCount      = 5 * time.Minute
 	// stopTimeout is how long reconciles may take to end before the Lease is released.
 	stopTimeout = 10 * time.Second
 )
@@ -69,6 +73,8 @@ type Config struct {
 	DefaultRange netip.Prefix
 	// VirtualRange gives the edge nodes their virtual addresses; without it they get none.
 	VirtualRange netip.Prefix
+	// MaintenanceTaint is the key of the taint that takes DaemonSets off a node; it has a default.
+	MaintenanceTaint string
 	// Settle delays the first start: to a hub that has just started, edges on their way back
 	// to it, and those its peers hold, look disconnected. Certificates wait for it too.
 	Settle time.Duration
@@ -76,7 +82,9 @@ type Config struct {
 	LeaseDuration time.Duration
 	// MinBackoff and MaxBackoff bound the delay of another start; defaults 1 s and 1 min.
 	MinBackoff, MaxBackoff time.Duration
-	Logger                 *slog.Logger
+	// KubeEdgePeriod is how often to look whether KubeEdge has come or gone; default 1 min.
+	KubeEdgePeriod time.Duration
+	Logger         *slog.Logger
 }
 
 // Run runs the controllers whenever this hub leads, until ctx ends; then it gives up the Lease.
@@ -97,7 +105,17 @@ func Run(ctx context.Context, cfg Config) {
 // lead waits for the Lease and runs the controllers until something ends them. A manager
 // starts only once, so each call makes its own, with controllers that remember nothing.
 func (cfg Config) lead(ctx context.Context, up func()) error {
-	if err := checkCRDs(cfg.REST); err != nil {
+	crds, err := discovery.NewDiscoveryClientForConfig(cfg.REST)
+	if err != nil {
+		return err
+	}
+	if err := checkCRDs(crds); err != nil {
+		return err
+	}
+	kubeEdge, err := hasKubeEdge(ctx, crds)
+	if apierrors.IsForbidden(err) {
+		cfg.Logger.Warn("nothing is done for KubeEdge: 2k8s-hub lacks the rights of deploy/kubeedge", "err", err)
+	} else if err != nil {
 		return err
 	}
 	mgr, err := ctrl.NewManager(cfg.REST, ctrl.Options{
@@ -121,14 +139,14 @@ func (cfg Config) lead(ctx context.Context, up func()) error {
 	if err != nil {
 		return err
 	}
-	if err := cfg.setup(mgr); err != nil {
+	if err := cfg.setup(mgr, crds, kubeEdge); err != nil {
 		return err
 	}
 	up()
 	return mgr.Start(ctx)
 }
 
-func (cfg Config) setup(mgr ctrl.Manager) error {
+func (cfg Config) setup(mgr ctrl.Manager, crds discovery.DiscoveryInterface, kubeEdge bool) error {
 	rc := rest.CopyConfig(cfg.REST) // a client of it has a rate limit of its own
 	rc.ContentType = runtime.ContentTypeProtobuf
 	pods, err := kubernetes.NewForConfig(rc)
@@ -147,6 +165,11 @@ func (cfg Config) setup(mgr ctrl.Manager) error {
 	})); err != nil {
 		return err
 	}
+	upgrades := &upgrade.Reconciler{
+		Client: mgr.GetClient(), Pods: mgr.GetAPIReader(), Clock: clock.RealClock{}, Tunnels: cfg.Tunnels,
+		Recorder: mgr.GetEventRecorder("edgenodeupgrade"), Poll: upgradePoll, PendingPoll: upgradePendingPoll,
+		MaintenanceTaint: cfg.MaintenanceTaint,
+	}
 	reserved := podcidr.CalicoPools(mgr.GetAPIReader(), clock.RealClock{})
 	if pools := reserved; cfg.VirtualRange.IsValid() {
 		reserved = func(ctx context.Context) ([]netip.Prefix, error) {
@@ -154,11 +177,8 @@ func (cfg Config) setup(mgr ctrl.Manager) error {
 			return append(slices.Clip(ranges), cfg.VirtualRange), err
 		}
 	}
-	for _, r := range []interface{ SetupWithManager(ctrl.Manager) error }{
-		&upgrade.Reconciler{
-			Client: mgr.GetClient(), Pods: mgr.GetAPIReader(), Clock: clock.RealClock{}, Tunnels: cfg.Tunnels,
-			Recorder: mgr.GetEventRecorder("edgenodeupgrade"), Poll: upgradePoll, PendingPoll: upgradePendingPoll,
-		},
+	reconcilers := []interface{ SetupWithManager(ctrl.Manager) error }{
+		upgrades,
 		&site.StatusReconciler{Client: mgr.GetClient(), Tunnels: cfg.Tunnels, Reserved: reserved, Period: sitePeriod},
 		&site.SettingsReconciler{Client: mgr.GetClient()},
 		&podcidr.Allocator{
@@ -169,7 +189,19 @@ func (cfg Config) setup(mgr ctrl.Manager) error {
 		&virtualip.Allocator{Client: mgr.GetClient(), Recorder: mgr.GetEventRecorder("edge-virtual-ip"), Range: cfg.VirtualRange, Retry: addressRetry},
 		&csr.Reconciler{Client: mgr.GetClient(), CA: ca.Load, APIServer: cfg.APIServer, Virtual: cfg.VirtualRange},
 		&csr.NodeReconciler{Client: mgr.GetClient(), Tunnels: cfg.Tunnels},
-	} {
+	}
+	if kubeEdge {
+		upgrades.Convert = &convert.Jobs{Client: mgr.GetClient(), Reader: mgr.GetAPIReader()}
+		reconcilers = append(reconcilers,
+			&convert.NodeReconciler{Client: mgr.GetClient()},
+			&nodegroup.Reconciler{Client: mgr.GetClient(), Groups: mgr.GetCache(), Recorder: mgr.GetEventRecorder("edge-nodegroup")},
+			&upgrade.CountReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Clock: clock.RealClock{}, Period: kubeEdgeCount},
+		)
+	}
+	if err := mgr.Add(manager.RunnableFunc(func(ctx context.Context) error { return cfg.watchKubeEdge(ctx, crds, kubeEdge) })); err != nil {
+		return err
+	}
+	for _, r := range reconcilers {
 		if err := r.SetupWithManager(mgr); err != nil {
 			return err
 		}
@@ -177,20 +209,42 @@ func (cfg Config) setup(mgr ctrl.Manager) error {
 	return nil
 }
 
+// hasKubeEdge reports whether the cluster has KubeEdge's CRDs and lets 2k8s-hub read them: a cache
+// that may not would end all controllers. Its error is Forbidden without the right.
+func hasKubeEdge(ctx context.Context, crds discovery.DiscoveryInterface) (bool, error) {
+	served, err := discovery.IsResourceEnabled(crds, nodegroup.Resource)
+	if err != nil || !served {
+		return false, err
+	}
+	r := nodegroup.Resource
+	err = crds.RESTClient().Get().AbsPath("/apis", r.Group, r.Version, r.Resource).Param("limit", "1").Do(ctx).Error()
+	return err == nil, err
+}
+
+// watchKubeEdge ends the controllers when what hasKubeEdge says has changed: others start then.
+func (cfg Config) watchKubeEdge(ctx context.Context, crds discovery.DiscoveryInterface, had bool) error {
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(cmp.Or(cfg.KubeEdgePeriod, time.Minute)):
+		}
+		if has, err := hasKubeEdge(ctx, crds); (err == nil || apierrors.IsForbidden(err)) && has != had {
+			return fmt.Errorf("%s: usable is now %t", nodegroup.Resource.GroupResource(), has)
+		}
+	}
+}
+
 // checkCRDs returns an error unless both CRDs are served. Without the check a leader would
 // hold the Lease and list every Node only to time out on the missing kinds.
-func checkCRDs(rc *rest.Config) error {
-	d, err := discovery.NewDiscoveryClientForConfig(rc)
-	if err != nil {
-		return err
-	}
+func checkCRDs(crds discovery.DiscoveryInterface) error {
 	for _, resource := range []string{"sites", "edgenodeupgrades"} {
 		gvr := edgev1.SchemeGroupVersion.WithResource(resource)
-		served, err := discovery.IsResourceEnabled(d, gvr)
+		ok, err := discovery.IsResourceEnabled(crds, gvr)
 		if err != nil {
 			return err
 		}
-		if !served {
+		if !ok {
 			return fmt.Errorf("the CRD of %s is not installed", gvr.GroupResource())
 		}
 	}
@@ -202,7 +256,8 @@ var stripManagedFields = cache.TransformStripManagedFields()
 // slimNode drops what no controller reads, which is most of a Node.
 func slimNode(o any) (any, error) {
 	if n, ok := o.(*corev1.Node); ok {
-		n.Status = corev1.NodeStatus{Conditions: n.Status.Conditions, Addresses: n.Status.Addresses}
+		n.Status = corev1.NodeStatus{Conditions: n.Status.Conditions, Addresses: n.Status.Addresses,
+			NodeInfo: corev1.NodeSystemInfo{KubeletVersion: n.Status.NodeInfo.KubeletVersion}}
 	}
 	return stripManagedFields(o)
 }

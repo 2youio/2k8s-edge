@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 	edgev1 "github.com/2youio/2k8s-edge/api/edge/v1alpha1"
 	"github.com/2youio/2k8s-edge/internal/apitest"
 	"github.com/2youio/2k8s-edge/internal/controller/controllertest"
+	"github.com/2youio/2k8s-edge/internal/controller/upgrade"
 	"github.com/2youio/2k8s-edge/internal/tunnel/tunneltest"
 )
 
@@ -36,7 +38,7 @@ func start(t *testing.T, api *apitest.Server, settle time.Duration) (stop func()
 		Run(ctx, Config{
 			REST: &rest.Config{Host: srv.URL, BearerToken: "t", QPS: 100, Burst: 100}, Namespace: "2k8s-edge",
 			Tunnels: controllertest.Down{}, DefaultRange: netip.MustParsePrefix("10.64.0.0/16"),
-			Settle: settle, LeaseDuration: 1500 * time.Millisecond, MinBackoff: 10 * time.Millisecond, MaxBackoff: 50 * time.Millisecond,
+			Settle: settle, LeaseDuration: 1500 * time.Millisecond, MinBackoff: 10 * time.Millisecond, MaxBackoff: 50 * time.Millisecond, KubeEdgePeriod: 50 * time.Millisecond,
 			Logger: slog.New(slog.DiscardHandler),
 		})
 		return nil
@@ -88,6 +90,52 @@ func TestStartsOnceCRDsAppear(t *testing.T) {
 	}
 	api.Serve(edgev1.GroupName, true)
 	tunneltest.Eventually(t, func() bool { return podCIDR(api, "edge-1") != "" })
+}
+
+// TestKubeEdgeComesAndGoes: its CRDs and the right to read them start and end what belongs to it.
+func TestKubeEdgeComesAndGoes(t *testing.T) {
+	api := apitest.New()
+	n := edgeNode("edge-1", "")
+	delete(n.Labels, edgev1.LabelEdgeAgent)
+	n.Labels[edgev1.LabelEdgeRole] = ""
+	n.Labels[edgev1.LabelSite] = "berlin"
+	n.Status.NodeInfo.KubeletVersion = "v1.33.0-kubeedge-v1.20.0"
+	api.Put(n)
+	var granted atomic.Bool
+	api.Authorize = func(r apitest.Request) bool { return r.Group != apitest.KubeEdge || granted.Load() }
+	start(t, api, 0)
+	count := func() bool {
+		return api.Get(apitest.ConfigMaps, "2k8s-edge", upgrade.CountName, &corev1.ConfigMap{})
+	}
+	zone := func() string {
+		var n corev1.Node
+		api.Get(apitest.Nodes, "", "edge-1", &n)
+		return n.Labels[corev1.LabelTopologyZone]
+	}
+	tunneltest.Eventually(t, func() bool { return holder(api) != "" })
+	time.Sleep(300 * time.Millisecond)
+	for _, r := range api.Requests() {
+		if r.Group == apitest.KubeEdge || r.Resource == "jobs" || r.Name == upgrade.CountName {
+			t.Fatalf("%s without KubeEdge", r)
+		}
+	}
+	api.Serve(apitest.KubeEdge, true)
+	time.Sleep(300 * time.Millisecond)
+	for _, r := range api.Requests() {
+		if r.Verb == "watch" && r.Group == apitest.KubeEdge || r.Name == upgrade.CountName {
+			t.Fatalf("%s without the rights", r)
+		}
+	}
+	granted.Store(true)
+	tunneltest.Eventually(t, func() bool { return count() && zone() == "berlin" })
+	api.Serve(apitest.KubeEdge, false)
+	time.Sleep(300 * time.Millisecond)
+	api.Delete(apitest.ConfigMaps, "2k8s-edge", upgrade.CountName)
+	api.Delete(apitest.Nodes, "", "edge-1")
+	time.Sleep(300 * time.Millisecond)
+	if count() {
+		t.Error("still counted without KubeEdge")
+	}
 }
 
 func TestLeadsAgainAfterLosingTheLease(t *testing.T) {

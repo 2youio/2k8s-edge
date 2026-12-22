@@ -17,8 +17,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/labels"
-	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"k8s.io/apimachinery/pkg/util/sets"
 	csrutil "k8s.io/client-go/util/certificate/csr"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -153,7 +151,7 @@ func (r *Reconciler) check(ctx context.Context, csr *certv1.CertificateSigningRe
 		parseErr = cr.CheckSignature()
 	}
 	kubelet := csr.Spec.SignerName == certv1.KubeletServingSignerName
-	if kubelet && (node == nil || !nodes.IsEdge(node)) {
+	if kubelet && (node == nil || !isEdge(node)) {
 		if parseErr != nil {
 			return nil, errNotOurs
 		}
@@ -166,7 +164,7 @@ func (r *Reconciler) check(ctx context.Context, csr *certv1.CertificateSigningRe
 		return nil, deny("%q is not a node", csr.Spec.Username)
 	case node == nil:
 		return nil, waiting{fmt.Errorf("Node %s does not exist yet", name)}
-	case !nodes.IsEdge(node):
+	case !isEdge(node):
 		return nil, deny("node %s is not a 2k8s-edge node", name)
 	case parseErr != nil:
 		return nil, denied{parseErr}
@@ -190,13 +188,16 @@ func (r *Reconciler) checkOther(ctx context.Context, csr *certv1.CertificateSign
 	switch {
 	case err != nil:
 		return err
-	case about != nil && nodes.IsEdge(about):
+	case about != nil && isEdge(about):
 		return deny("%q may not request a certificate for node %s", csr.Spec.Username, name)
 	case !newNode:
 		return errNotOurs
 	}
 	return nil
 }
+
+// isEdge counts in a node that is being converted: its kubelet needs certificates to become one.
+func isEdge(n *corev1.Node) bool { return nodes.IsEdge(n) || nodes.IsConversion(n) }
 
 // checkUsages allows what a server's certificate needs, and nothing else.
 func checkUsages(usages []certv1.KeyUsage) error {
@@ -269,7 +270,7 @@ func (r *Reconciler) checkKubelet(ctx context.Context, csr *certv1.CertificateSi
 	}
 	// Edge sites may repeat addresses among them; a core node's is always another node's.
 	var core corev1.NodeList
-	if err := r.Client.List(ctx, &core, notEdge, client.UnsafeDisableDeepCopy); err != nil {
+	if err := r.Client.List(ctx, &core, nodes.NotEdgeSelector, client.UnsafeDisableDeepCopy); err != nil {
 		return err
 	}
 	for i := range core.Items {
@@ -280,13 +281,6 @@ func (r *Reconciler) checkKubelet(ctx context.Context, csr *certv1.CertificateSi
 	}
 	return nil
 }
-
-// notEdge selects the nodes that are no edge nodes of any kind.
-var notEdge = func() client.MatchingLabelsSelector {
-	s, err := labels.Parse("!" + edgev1.LabelEdgeRole + "," + edgev1.LabelEdgeAgent + "!=" + edgev1.EdgeAgent2k8sEdge)
-	utilruntime.Must(err)
-	return client.MatchingLabelsSelector{Selector: s}
-}()
 
 func addresses(n *corev1.Node, types ...corev1.NodeAddressType) sets.Set[netip.Addr] {
 	out := sets.New[netip.Addr]()

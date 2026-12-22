@@ -7,6 +7,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/utils/ptr"
 
 	edgev1 "github.com/2youio/2k8s-edge/api/edge/v1alpha1"
 )
@@ -16,6 +17,7 @@ type group struct {
 	selector    string // as written; "" for the last group, of the nodes no other selects
 	sel         labels.Selector
 	concurrency int
+	index       int
 	nodes       []*corev1.Node
 }
 
@@ -25,10 +27,10 @@ type invalidGroups struct {
 }
 
 // parseGroups parses the groups and appends the last group of unselected nodes.
-func parseGroups(spec []edgev1.UpgradeGroup) ([]*group, *invalidGroups) {
+func parseGroups(u *edgev1.EdgeNodeUpgradeSpec) ([]*group, *invalidGroups) {
 	seen := map[string]string{}
 	var out []*group
-	for i, g := range spec {
+	for i, g := range u.Groups {
 		sel, err := labels.Parse(g.Selector)
 		if err == nil && sel.Empty() {
 			err = fmt.Errorf("it is empty")
@@ -43,9 +45,9 @@ func parseGroups(spec []edgev1.UpgradeGroup) ([]*group, *invalidGroups) {
 				fmt.Sprintf("group %d: selector %q repeats %q", i+1, g.Selector, first)}
 		}
 		seen[key] = g.Selector
-		out = append(out, &group{selector: g.Selector, sel: sel, concurrency: g.GroupConcurrency()})
+		out = append(out, &group{selector: g.Selector, sel: sel, concurrency: g.GroupConcurrency(), index: i})
 	}
-	return append(out, &group{sel: labels.Everything(), concurrency: 1}), nil
+	return append(out, &group{sel: labels.Everything(), concurrency: int(ptr.Deref(u.Concurrency, 1)), index: len(out)}), nil
 }
 
 // canonical spells a selector so that equal selectors compare equal.
@@ -59,11 +61,20 @@ func canonical(sel labels.Selector) string {
 	return strings.Join(parts, ",")
 }
 
-// partition puts each node in the first group that selects it, in name order.
-func partition(groups []*group, nodes []*corev1.Node) {
+// partition puts each node in the first group that selects it, in name order. One that the
+// upgrade works on stays in the group it started in: the work changes labels.
+func partition(groups []*group, nodes []*corev1.Node, u *edgev1.EdgeNodeUpgrade) {
 	nodes = slices.SortedFunc(slices.Values(nodes), func(a, b *corev1.Node) int { return strings.Compare(a.Name, b.Name) })
 	for _, n := range nodes {
-		i := slices.IndexFunc(groups, func(g *group) bool { return g.sel.Matches(labels.Set(n.Labels)) })
-		groups[i].nodes = append(groups[i].nodes, n)
+		g := groups[groupOf(groups, n)]
+		if r := readRecord(n); worksOn(u, n) && r.Group != nil && *r.Group >= 0 && *r.Group < len(groups) {
+			g = groups[*r.Group]
+		}
+		g.nodes = append(g.nodes, n)
 	}
+}
+
+// groupOf returns the index of a node's group.
+func groupOf(groups []*group, n *corev1.Node) int {
+	return slices.IndexFunc(groups, func(g *group) bool { return g.sel.Matches(labels.Set(n.Labels)) })
 }

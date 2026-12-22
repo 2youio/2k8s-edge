@@ -98,8 +98,7 @@ func isOf(csr *certv1.CertificateSigningRequest, node string) bool {
 // needsRole goes by the tunnel too: a node can leave the other label out, and would then pass
 // for a core node. The change of EdgeConnected brings its Node here once the tunnel is up.
 func (r *NodeReconciler) needsRole(n *corev1.Node) bool {
-	_, ok := n.Labels[edgev1.LabelEdgeRole]
-	return !ok && (nodes.IsEdge(n) || r.Tunnels.HasTunnel(n.Name))
+	return !nodes.HasEdgeRole(n) && (nodes.IsEdge(n) || r.Tunnels.HasTunnel(n.Name))
 }
 
 // wasEdge goes by the role too: a node can take the other label off itself.
@@ -108,8 +107,7 @@ func wasEdge(o client.Object) bool {
 	if !ok {
 		return false
 	}
-	_, role := n.Labels[edgev1.LabelEdgeRole]
-	return role || nodes.IsEdge(n)
+	return nodes.HasEdgeRole(n) || isEdge(n)
 }
 
 // SetupWithManager registers the controller.
