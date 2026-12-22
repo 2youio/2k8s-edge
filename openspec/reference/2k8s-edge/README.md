@@ -451,7 +451,7 @@ in-cluster config, are part of what a conformant cluster does.
 | S11 | Managed control planes, not built: private node addresses for kubelet access; EKS Hybrid Nodes identity; GKE and AKS through an impersonating hub, each after its spike. Also the option of a kubelet port per node | R14 | S2, S3, S7 | [`2k8s-edge-managed-planes`](../../changes/2k8s-edge-managed-planes/) |
 | S12 | Optional, not scheduled: opt-in sharing of watches between the clients of a node, for a list of resources | R10 | S4; started only if S10 shows the need | [`2k8s-kube-api-shared-watches`](../../changes/2k8s-kube-api-shared-watches/) |
 | S13 | Kubernetes conformance tests on edge nodes: runner, explained exceptions, comparison with core and KubeEdge nodes | R3, R9 | none for the runner; S2, S3, S5, S6 for a run | [`2k8s-edge-conformance`](../../changes/2k8s-edge-conformance/) |
-| S14 | Any conformant cluster: one manifest, kubelet access without apiserver flags, install with kubectl, tests on kubeadm, k3s and MicroK8s | R14 | S2, S3 | [`2k8s-edge-any-cluster`](../../changes/2k8s-edge-any-cluster/) |
+| S14 | Any conformant cluster: one manifest, kubelet access without apiserver flags, install with kubectl, tests on kubeadm, k3s and MicroK8s | R14 | S2, S3 | archived: [`2k8s-edge-any-cluster`](../../changes/archive/2026-12-22-2k8s-edge-any-cluster/), spec [`any-cluster`](../../specs/2k8s-edge/any-cluster/spec.md) |
 | S15 | The apiserver reaches pods on edge nodes; edge pods reach `kubernetes.default` | R3, R14, R16 | S3, S6, S14 | [`2k8s-edge-pod-access`](../../changes/2k8s-edge-pod-access/) |
 
 ### State
