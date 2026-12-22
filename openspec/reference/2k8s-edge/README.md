@@ -460,6 +460,17 @@ runs the control plane:
 - 2k8s-edge installs without 2k8s, from the manifests of a release.
 - Clusters of the three newest Kubernetes minor versions are supported and tested.
 
+### D17 — The core reaches edge pods for the apiserver only, and edge pods reach the API locally
+
+Decided 2026-12-22 (it answers Q4). Webhooks, aggregated APIs and proxies on edge nodes, and pods with
+in-cluster config, are part of what a conformant cluster does.
+
+- The hub carries the **apiserver's** connections to edge pods, on the way it has for kubelets. It is not
+  a pod network between core and edge.
+- `kubernetes.default` on an edge is the node's own `2k8s-kube-api`, with the certificate of a CA that
+  each node makes for itself and that only its own pods trust. No edge holds a certificate that would
+  pass for the apiserver anywhere else (R16).
+
 ## Stages, in order of work
 
 "Needs" is a hard dependency. S1 is 2k8s-core first: the tunnel and the kubelet path are
@@ -482,6 +493,7 @@ pass-through edge client before any node joins.
 | S12 | Optional, not scheduled: opt-in sharing of watches between the clients of a node, for a list of resources | R10 | S4; started only if S10 shows the need | [`2k8s-kube-api-shared-watches`](../../changes/2k8s-kube-api-shared-watches/) |
 | S13 | Kubernetes conformance tests on edge nodes: runner, explained exceptions, comparison with core and KubeEdge nodes | R3, R9 | none for the runner; S2, S3, S5, S6 for a run | [`2k8s-edge-conformance`](../../changes/2k8s-edge-conformance/) |
 | S14 | Any conformant cluster: no dependence on MicroK8s, kubelet access without apiserver flags, install without 2k8s, tests on kubeadm and k3s | R14 | S2, S3 | [`2k8s-edge-any-cluster`](../../changes/2k8s-edge-any-cluster/) |
+| S15 | The apiserver reaches pods on edge nodes; edge pods reach `kubernetes.default` | R3, R14, R16 | S3, S6, S14 | [`2k8s-edge-pod-access`](../../changes/2k8s-edge-pod-access/) |
 
 S3, S4 and S8 can run in parallel after S2; S5, S6 and S7 in parallel after S4. S10 runs beside
 S5–S9 and gates growth past 1000 edges, not the upgrade of today's clusters. Until S9, 2k8s-edge
@@ -503,10 +515,7 @@ Why this order:
 - **Q1** Answered 2026-12-20: the core-side component, which also keeps node status (D13).
 - **Q2** A YurtHub spike against MicroK8s before S4 (D1)?
 - **Q3** Answered 2026-12-22: 443 by default, 10443 as the alternative, a setting of the cluster (D2).
-- **Q4** Do tenant pods on edge nodes need the API through in-cluster config (`kubernetes.default`)?
-  If so, `2k8s-kube-api` needs the `masterservice` rewrite and a serving certificate the pods'
-  `ca.crt` trusts — a certificate valid as the apiserver on every edge node. Today only platform
-  pods use MetaServer, by explicit address; S4 keeps that.
+- **Q4** Answered 2026-12-22: yes, through the node's own `2k8s-kube-api` (D17, S15).
 - **Q5** Answered 2026-12-22: no limit by default, one per site or node if wanted (D7).
 - **Q6** Answered 2026-12-20: pods restart offline, pod network included (D7: `host-local` on
   `podCIDR` from the `Site`'s range).
