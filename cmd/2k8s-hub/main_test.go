@@ -33,6 +33,7 @@ import (
 
 	edgev1 "github.com/2youio/2k8s-edge/api/edge/v1alpha1"
 	"github.com/2youio/2k8s-edge/internal/apitest"
+	"github.com/2youio/2k8s-edge/internal/apitest/policy"
 	"github.com/2youio/2k8s-edge/internal/castore"
 	"github.com/2youio/2k8s-edge/internal/clustercheck"
 	"github.com/2youio/2k8s-edge/internal/controller/convert"
@@ -82,6 +83,15 @@ func newCore(t *testing.T) *core {
 		tunnelAddr: tunneltest.FreeAddr(t), health: tunneltest.FreeAddr(t)}
 	_, c.redirectPort, _ = net.SplitHostPort(tunneltest.FreeAddr(t))
 	c.api.Users["t"] = authnv1.UserInfo{Username: hubUser}
+	// All policies of the repository, as a cluster may have them. None may refuse what the hub does here.
+	admit := policy.All(t, "../../deploy")
+	c.api.Admit = func(w apitest.Write) error {
+		err := admit(w)
+		if err != nil {
+			t.Errorf("%s: %v", w.Request, err)
+		}
+		return err
+	}
 	srv := httptest.NewTLSServer(c.api) // client-go sends a kubeconfig's token over TLS only
 	t.Cleanup(srv.Close)
 	dir := t.TempDir()
@@ -224,7 +234,7 @@ func TestRBAC(t *testing.T) {
 	t.Setenv("POD_NAME", "2k8s-hub-x")
 	c.api.Put(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "2k8s-edge", Name: "2k8s-hub-x"}})
 	app := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "app", OwnerReferences: []metav1.OwnerReference{
-		{APIVersion: "apps/v1", Kind: "ReplicaSet", Name: "app", UID: "u", Controller: ptr.To(true)}}}, Spec: corev1.PodSpec{NodeName: "edge-1"}}
+		{APIVersion: "apps/v1", Kind: "ReplicaSet", Name: "app", UID: "u", Controller: ptr.To(true)}}}, Spec: corev1.PodSpec{NodeName: "edge-1", Containers: []corev1.Container{{Name: "app", Image: "app:1"}}}}
 	var conflict sync.Once
 	c.api.Authorize = func(r apitest.Request) bool {
 		if r.Verb == "patch" && r.Resource == "pods" && r.Name == "app" {

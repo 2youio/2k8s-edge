@@ -105,6 +105,7 @@ spec:
         apiVersions: ['*']
         operations: [CREATE, UPDATE]
         resources: ['*']
+        scope: Namespaced # a namespaceSelector leaves out no cluster-scoped object, such as a Node
     excludeResourceRules:
       - apiGroups: [batch]
         apiVersions: ['*']
@@ -113,6 +114,8 @@ spec:
   matchConditions:
     - name: from-2k8s-hub
       expression: request.userInfo.username == 'system:serviceaccount:2k8s-edge:2k8s-hub'
+    - name: for-host-steps
+      expression: request.namespace == '2k8s-edge-host'
   validations:
     - message: 2k8s-hub may only create Jobs in the namespace of the host step
       expression: "false"

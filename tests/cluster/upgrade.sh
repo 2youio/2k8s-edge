@@ -138,6 +138,7 @@ for change in '.spec.template.spec.containers[0].image = "x"' '.spec.template.sp
     case $refused in *2k8s-hub-host-steps*) ;; *) fail "$change is refused for another reason: $refused" ;; esac
 done
 if kubectl -n 2k8s-edge-host create configmap x --dry-run=server "$as_hub"; then fail "2k8s-hub may create ConfigMaps for the host step"; fi
+kubectl annotate node edge-1 test=x --dry-run=server "$as_hub" || fail "the policies for the host step keep 2k8s-hub off Nodes"
 
 step "the same step again"
 step_upgrade step-2 good "$good" r1 true

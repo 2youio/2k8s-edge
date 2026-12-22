@@ -11,6 +11,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	edgev1 "github.com/2youio/2k8s-edge/api/edge/v1alpha1"
 	"github.com/2youio/2k8s-edge/internal/apitest"
@@ -121,6 +122,12 @@ func TestInputPolicy(t *testing.T) {
 	}
 	if refusal(policy.HubUser, &corev1.Pod{ObjectMeta: in}, nil, &corev1.Pod{ObjectMeta: in}) == "" {
 		t.Error("the hub may change a pod")
+	}
+	for _, o := range []client.Object{&corev1.Node{}, &corev1.Namespace{}, &edgev1.Site{}, &edgev1.EdgeNodeUpgrade{}, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "default"}}} {
+		o.SetName("2k8s-edge-host")
+		if got := refusal(policy.HubUser, o, nil, o) + refusal(policy.HubUser, o, nil); got != "" {
+			t.Errorf("%T: %s", o, got)
+		}
 	}
 	if got := refusal("admin", &corev1.ConfigMap{ObjectMeta: in}, nil); got != "" {
 		t.Error("another user is refused: " + got)

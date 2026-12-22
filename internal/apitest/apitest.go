@@ -3,6 +3,7 @@
 package apitest
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -121,6 +122,30 @@ func (r Request) String() string {
 	return fmt.Sprintf("%s: %s %s.%s %s/%s", r.User, r.Verb, res, r.Group, r.Namespace, r.Name)
 }
 
+// Write is a request with what it writes: no Object for a delete, no Old for a create.
+type Write struct {
+	Request
+	Resource    schema.GroupVersionResource
+	Object, Old *unstructured.Unstructured
+	// Get returns an object of the server, or nil.
+	Get func(res schema.GroupVersionResource, namespace, name string) *unstructured.Unstructured
+}
+
+// admit asks Admit; s.mu is held.
+func (s *Server) admit(res resource, req Request, obj, old *unstructured.Unstructured) error {
+	if s.Admit == nil {
+		return nil
+	}
+	err := s.Admit(Write{Request: req, Resource: res.GroupVersionResource, Object: obj, Old: old,
+		Get: func(res schema.GroupVersionResource, namespace, name string) *unstructured.Unstructured {
+			return s.objs[res][namespace+"/"+name]
+		}})
+	if err != nil {
+		return apierrors.NewForbidden(res.GroupResource(), req.Name, err)
+	}
+	return nil
+}
+
 type event struct {
 	resource schema.GroupVersionResource
 	typ      watch.EventType
@@ -134,6 +159,8 @@ type Server struct {
 	Users map[string]authnv1.UserInfo
 	// Authorize, if set, may refuse requests for resources. Set it before use, or in Change.
 	Authorize func(Request) bool
+	// Admit, if set, may refuse writes that are authorized. Set it before use, or in Change.
+	Admit func(Write) error
 
 	mu       sync.Mutex
 	absent   map[string]bool // API groups not served
@@ -393,6 +420,9 @@ func (s *Server) answer(r *http.Request, res resource, req Request) (any, error)
 				return nil, conflict(res, req)
 			}
 		}
+		if err := s.admit(res, req, nil, old); err != nil {
+			return nil, err
+		}
 		s.remove(res.GroupVersionResource, key)
 		return old, nil
 	case "patch":
@@ -403,11 +433,23 @@ func (s *Server) answer(r *http.Request, res resource, req Request) (any, error)
 		return s.replace(res, old, u, req)
 	}
 	u, err := decode(body, res)
-	switch {
-	case err != nil:
+	if err != nil {
 		return nil, err
-	case req.Verb == "update":
+	}
+	if req.Verb == "update" {
 		return s.replace(res, old, u, req)
+	}
+	u.SetNamespace(req.Namespace)
+	if values, _, _ := unstructured.NestedStringMap(u.Object, "stringData"); res.GroupVersionResource == Secrets && len(values) > 0 {
+		for k, v := range values {
+			_ = unstructured.SetNestedField(u.Object, base64.StdEncoding.EncodeToString([]byte(v)), "data", k)
+		}
+		delete(u.Object, "stringData")
+	}
+	if err := s.admit(res, req, u, nil); err != nil {
+		return nil, err
+	}
+	switch {
 	case res.kind == "TokenReview":
 		return s.review(u)
 	case res.kind == "SelfSubjectAccessReview":
@@ -419,7 +461,6 @@ func (s *Server) answer(r *http.Request, res resource, req Request) (any, error)
 		s.remove(res.GroupVersionResource, key)
 		return metav1.Status{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Status"}, Status: metav1.StatusSuccess}, nil
 	}
-	u.SetNamespace(req.Namespace)
 	if u.GetName() == "" {
 		u.SetName(u.GetGenerateName() + string(uuid.NewUUID()))
 	}
@@ -475,6 +516,9 @@ func (s *Server) replace(res resource, old, u *unstructured.Unstructured, req Re
 		next.Object["status"] = st
 	} else {
 		delete(next.Object, "status")
+	}
+	if err := s.admit(res, req, next, old); err != nil {
+		return nil, err
 	}
 	s.store(res.GroupVersionResource, next)
 	return next, nil
