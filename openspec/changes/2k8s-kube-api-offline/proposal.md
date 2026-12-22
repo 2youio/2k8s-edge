@@ -30,6 +30,8 @@ minutes.
   the kubelet and the platform DaemonSets come back after a reboot.
 - **Writes offline** are refused with `503` and `Retry-After`; the kubelet retries pod and node
   status after reconnect. Nothing is queued.
+- **Services follow pods that restart offline** (design.md, O4): the status that the kubelet could not
+  deliver is shown to the node's clients, in Pods, EndpointSlices and Endpoints.
 - **No eviction (node autonomy)**: a controller in 2k8s-hub adds
   `node.kubernetes.io/unreachable` and `node.kubernetes.io/not-ready` `NoExecute` tolerations without
   `tolerationSeconds` to every pod bound to an edge node, unless the pod opts out. A `Site`'s

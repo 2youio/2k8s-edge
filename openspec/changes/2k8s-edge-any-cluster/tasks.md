@@ -34,11 +34,15 @@ CI run 51097352407, commit 44e8bac, kind and k3s with Kubernetes 1.35, 1.36 and 
 - [x] Reads, DNS and the Service in a short outage with restarted node services; reconnect; removal
 - [x] The conformance profile `quick` on kind 1.37: 9 passed, 0 failed
 
-Written, not run yet:
+CI run 51101894609, commit 25706ad, the same and MicroK8s 1.35:
 
-- [ ] A restart of the kubelet leaves the containers as they were
-- [ ] In an outage: a container that dies, a restart of the edge's host
+- [x] A restart of the kubelet leaves the containers as they were, connected and in an outage
+- [x] In an outage: a container that dies comes back
+
+Not passed or not reached yet:
+
+- [ ] In an outage: a restart of the edge's host. Services on the node were dead after it; see O4 of `2k8s-kube-api-offline`
 - [ ] Two sites and a node in none
-- [ ] MicroK8s, in a job that may fail
+- [ ] MicroK8s to the end, in a job that may fail
 
 Unit tests only: two edge nodes with the same real address, a cluster without a signer.

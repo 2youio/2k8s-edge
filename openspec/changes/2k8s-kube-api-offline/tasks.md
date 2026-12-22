@@ -16,6 +16,8 @@
 - [ ] 2.4 `503` with `Retry-After` for writes offline; the Calico annotation exception if 1.3 needs it
 - [ ] 2.5 `calico-node-2k8s-edge` DaemonSet and its `host-local` CNI config
 - [ ] 2.6 No expiry by age while offline (cache, discovery, tokens); a metric of the kubelet certificate's expiry; whether an expired kubelet certificate can still be accepted locally
+- [x] 2.7 Pod statuses that the kubelet could not deliver, shown to the node's clients (O4); unit tests for each scenario
+- [ ] 2.8 On the CI clusters: a Service answers after the edge's host has restarted offline
 
 ## 3. 2k8s-hub
 

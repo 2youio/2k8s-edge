@@ -81,6 +81,49 @@ image containerd holds, pod network included.
 - **WHEN** a pod restarted offline has `imagePullPolicy: Always`, or an image containerd does not hold
 - **THEN** it waits in `ImagePullBackOff` until the tunnel is back
 
+### Requirement: Services follow pods that restart offline
+When a patch of a pod's status by the node's kubelet does not reach the apiserver, `2k8s-kube-api` SHALL
+show the node's other clients the pod with that status, and in EndpointSlices and Endpoints the pod's
+addresses and readiness from it, in lists, gets and watches, in JSON and protobuf, until the apiserver has
+the status. It SHALL keep this over a restart of its own. The kubelet SHALL see the pod as the apiserver has
+it.
+
+#### Scenario: Reboot during an outage, seen by a Service
+- **WHEN** a node restarts offline and a pod behind a Service gets another address
+- **THEN** kube-proxy's watch gets the EndpointSlice with the new address, and the Service answers on that node
+
+#### Scenario: 2k8s-kube-api restarts too
+- **WHEN** `2k8s-kube-api` restarts after the kubelet has reported the address
+- **THEN** lists have the new address, and a watch resumed from before the report gets the object with it
+
+#### Scenario: Pod that is no longer ready
+- **WHEN** a pod stops being ready offline, and its Service is known and does not publish addresses that are not ready
+- **THEN** its endpoint is shown not ready
+
+#### Scenario: The kubelet sends it again
+- **WHEN** the kubelet reads the pod after its patch was refused
+- **THEN** it gets the pod without the reported status, and sends the patch again
+
+#### Scenario: Reconnect
+- **WHEN** the tunnel is back and the apiserver has accepted the patch, but the EndpointSlice still has the old address
+- **THEN** clients go on seeing the new address for up to 30 s, and the apiserver's EndpointSlice as soon as it has it
+
+#### Scenario: The answer was lost
+- **WHEN** the apiserver applied the patch but its answer did not arrive
+- **THEN** the report ends once the kubelet's watch of its pods shows the same status
+
+#### Scenario: Refused after the reconnect
+- **WHEN** the apiserver refuses the patch for good, with `404`, `409` or `422`
+- **THEN** clients see the pod and its endpoints as the apiserver has them
+
+#### Scenario: Somebody else reports
+- **WHEN** a client other than the node's kubelet sends such a patch offline, or the kubelet sends one for another node's pod or with the UID of another pod
+- **THEN** it gets `503`, and nothing that clients see changes
+
+#### Scenario: Another node of the site
+- **WHEN** both nodes of a site are offline and a pod on one gets another address
+- **THEN** the other node goes on showing the old one until it hears from the core
+
 ### Requirement: The kubelet gets the last issued token offline
 Offline, `2k8s-kube-api` SHALL answer a kubelet TokenRequest with the last token issued for the
 same pod UID, ServiceAccount and audience while the token's own `exp` claim is more than 1 hour
@@ -97,7 +140,8 @@ although the token is valid for longer.
 
 ### Requirement: Writes are refused, not queued
 While the tunnel is down, `2k8s-kube-api` SHALL answer every write with `503` and `Retry-After`,
-and SHALL NOT store or replay it later. The one exception, made only if Calico CNI needs it, is
+and SHALL NOT replay it later. The refusal of the kubelet's patch of a pod's status SHALL have no
+`Retry-After`. The one exception, made only if Calico CNI needs it, is
 the patch of a pod's `cni.projectcalico.org/podIP` annotation on this node. That patch is answered
 from the cache and sent upstream on reconnect.
 
