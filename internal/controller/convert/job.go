@@ -196,12 +196,12 @@ type Result struct {
 	Active bool
 	// Failure is why the script gave up, or what does not run on a node that it has switched.
 	Failure string
-	// Detail is why the pod does not run or how it ended, if that is known.
+	// Detail is why the pod does not run or how it ended; empty while it runs.
 	Detail string
 }
 
-// Result reads how far a node's Job is; with late, also why its pod is not done yet.
-func (j *Jobs) Result(ctx context.Context, u *edgev1.EdgeNodeUpgrade, n *corev1.Node, late bool) (Result, error) {
+// Result reads how far a node's Job is.
+func (j *Jobs) Result(ctx context.Context, u *edgev1.EdgeNodeUpgrade, n *corev1.Node) (Result, error) {
 	var job batchv1.Job
 	err := j.Reader.Get(ctx, client.ObjectKey{Namespace: edgev1.Namespace, Name: jobName(u, n)}, &job)
 	if err != nil {
@@ -213,16 +213,28 @@ func (j *Jobs) Result(ctx context.Context, u *edgev1.EdgeNodeUpgrade, n *corev1.
 			r.Active, r.Detail = false, c.Message
 		}
 	}
-	if r.Active && !late {
+	if r.Active && ptr.Deref(job.Status.Ready, 0) > 0 {
 		return r, nil
 	}
 	var pods corev1.PodList
 	if err := j.Reader.List(ctx, &pods, client.InNamespace(edgev1.Namespace), client.MatchingLabels{labelNode: n.Name}); err != nil {
 		return Result{}, err
 	}
+	if r.Active {
+		r.Detail = "its Job has no pod yet"
+	}
 	for i := range pods.Items {
-		if p := &pods.Items[i]; metav1.IsControlledBy(p, &job) && len(p.Status.ContainerStatuses) > 0 {
+		p := &pods.Items[i]
+		switch {
+		case !metav1.IsControlledBy(p, &job):
+		case len(p.Status.ContainerStatuses) == 0:
+			if r.Active {
+				r.Detail = "the node has not started the pod " + p.Name + " of its Job"
+			}
+		default:
 			switch st := p.Status.ContainerStatuses[0].State; {
+			case st.Running != nil:
+				r.Detail = ""
 			case st.Waiting != nil:
 				r.Detail = strings.TrimSuffix(st.Waiting.Reason+": "+st.Waiting.Message, ": ")
 			case st.Terminated != nil && strings.HasPrefix(st.Terminated.Message, failedPrefix):

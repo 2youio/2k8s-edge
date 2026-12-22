@@ -9,6 +9,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/uuid"
 	"k8s.io/utils/ptr"
@@ -194,6 +195,31 @@ func TestStoppedHalfWay(t *testing.T) {
 			e.steps("u", 3)
 			e.isRenewed("a", "10.200.0.0/26")
 		})
+	}
+}
+
+// TestKubeEdgeForgets: a new Node before cloudcore has forgotten the old one would keep edgecore off.
+func TestKubeEdgeForgets(t *testing.T) {
+	note := &unstructured.Unstructured{}
+	note.SetGroupVersionKind(SyncKind)
+	note.SetName("a.old-a")
+	e := newRenewEnv(t, clusterNode("a"), newSwitch("u", edgev1.ModeConvert, named("a")), note)
+	deleted := false
+	e.onDelete = func() error { deleted = true; return nil }
+	e.stepsUntil(&deleted)
+	if err := e.c.Get(t.Context(), client.ObjectKey{Name: "a"}, &corev1.Node{}); err == nil {
+		t.Fatal("the new Node is there before the old one is forgotten")
+	}
+	if m := e.complete("u").Message; !strings.Contains(m, "a: its old Node is deleted") || !strings.Contains(m, "ClusterObjectSync") {
+		t.Errorf("message %q", m)
+	}
+	if err := e.c.Delete(t.Context(), note); err != nil {
+		t.Fatal(err)
+	}
+	e.steps("u", 4)
+	e.isRenewed("a", "10.200.0.0/26")
+	if m := e.complete("u").Message; !strings.Contains(m, "a: its Job has no pod yet") {
+		t.Errorf("message %q", m)
 	}
 }
 

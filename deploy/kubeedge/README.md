@@ -31,8 +31,8 @@ The kubelet's config is that of the ConfigMap `kubelet-config`, as for every nod
 
 If `2k8s-hub` gives podCIDRs, a converted node needs one of its `Site`'s range, or of `--default-pod-cidr`. That
 of a KubeEdge node is often from kube-controller-manager, and nobody can change the podCIDR of a Node. So
-`2k8s-hub` deletes the Node when its pods are gone, just before the Job, and creates it with a free podCIDR and all
-else it had. Without `renew-pod-cidrs: "true"` such a node is not converted.
+`2k8s-hub` deletes the Node when its pods are gone, just before the Job, waits until `cloudcore` has forgotten it, and
+creates it with a free podCIDR and all else it had. Without `renew-pod-cidrs: "true"` such a node is not converted.
 
 - Set it only when kube-controller-manager runs with `--allocate-node-cidrs=false`. With podCIDRs outside of its
   `--cluster-cidr` it **does not start again** otherwise.
@@ -77,6 +77,9 @@ pod does not stop it. If the node is not Ready in time, or the host reboots half
 A selector had better not name a label that a switch changes, such as `capability.2you.io/edge-agent` or
 `2you.io/version`: a node that is done would no longer be counted.
 
+The message of the condition `Complete` says what each node in progress waits for, such as pods that do not leave, or a
+Job whose pod the node has not started. `status.failed` has the reason of each node that failed.
+
 A node that is not Ready, or whose zone is not yet that of its site, is in `status.pending` until it is.
 
 `mode: Revert`, without `build` and `versions`, goes back, while `cloudcore` is there. It starts `edgecore` with the
@@ -106,7 +109,7 @@ the last 10 minutes nobody counts. From a count of 0 on, `2k8s-hub` leaves the `
 - If 2k8s-edge's own DaemonSets run on KubeEdge's nodes too, but did not yet when a node was converted, delete their
   pods on that node after a revert.
 - Do not delete an `EdgeNodeUpgrade` at work; set `spec.stop`. While a Node is made anew, only `status.renewing`
-  of the `EdgeNodeUpgrade` has it. A node that it has left cordoned or tainted, and that
+  of the `EdgeNodeUpgrade` has it, and that waits while `cloudcore` does not run. A node that it has left cordoned or tainted, and that
   may still count for KubeEdge, is put right by the next one that covers it.
 - A Node that is deleted and joins again after its conversion is an ordinary 2k8s-edge node: it has no revert.
 - The image comes from a registry without credentials, or from those of the ServiceAccount `2k8s-edge-convert`.

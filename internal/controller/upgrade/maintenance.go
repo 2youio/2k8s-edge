@@ -113,7 +113,7 @@ func (x *run) clear(ctx context.Context, n *corev1.Node, rec nodeRecord) (bool, 
 		case late:
 			return true, "maintenance: the node is not Ready"
 		}
-		return false, ""
+		return false, "maintenance: waits for the node to be Ready"
 	}
 	if x.renewing != "" { // the next pass is soon
 		return false, ""
@@ -132,6 +132,8 @@ func (x *run) clear(ctx context.Context, n *corev1.Node, rec nodeRecord) (bool, 
 		return true, "maintenance: " + truncate(x.settingsErr.Error())
 	case late:
 		return true, podsLeft("maintenance", left, timeout)
+	case len(left) > 0:
+		return false, "maintenance: waits for " + podNames(left)
 	}
 	return false, ""
 }
@@ -184,7 +186,7 @@ func (x *run) bringBack(ctx context.Context, n *corev1.Node, rec nodeRecord) (bo
 	}
 	settling := rec.Phase == phaseSettling
 	if settling && since < x.u.Spec.SettleTimeOrDefault() {
-		return false, ""
+		return false, wordsOf(x.u).past + "; waits for the settle time to end"
 	}
 	pods, err := x.podsOn(ctx, n.Name)
 	if err != nil {
@@ -216,5 +218,5 @@ func (x *run) bringBack(ctx context.Context, n *corev1.Node, rec nodeRecord) (bo
 	if timeout := x.u.Spec.NodeTimeoutOrDefault(); since > timeout {
 		return true, fmt.Sprintf("%s, but not Ready again within %s: DaemonSets %s", wordsOf(x.u).past, timeout, strings.Join(missing, ", "))
 	}
-	return false, ""
+	return false, fmt.Sprintf("%s; waits for DaemonSets %s", wordsOf(x.u).past, strings.Join(missing, ", "))
 }

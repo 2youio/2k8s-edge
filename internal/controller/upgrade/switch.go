@@ -185,9 +185,12 @@ func (x *run) awaitSwitch(ctx context.Context, n *corev1.Node, rec nodeRecord) (
 	res := convert.Result{Active: true}
 	if x.r.Convert != nil {
 		var err error
-		if res, err = x.r.Convert.Result(ctx, x.u, n, late); err != nil {
+		if res, err = x.r.Convert.Result(ctx, x.u, n); err != nil {
 			return x.tryAgain(fmt.Errorf("node %s: %w", n.Name, err))
 		}
+	}
+	if res.Detail != "" && !nodes.IsReady(n) {
+		res.Detail += "; the node is not Ready"
 	}
 	switched := x.reached(n) && nodes.IsReady(n) && (x.u.Spec.Mode == edgev1.ModeRevert || x.runsTarget(n))
 	switch {
@@ -201,6 +204,10 @@ func (x *run) awaitSwitch(ctx context.Context, n *corev1.Node, rec nodeRecord) (
 			reason += ": " + res.Detail
 		}
 		return true, reason
+	case res.Detail != "":
+		return false, res.Detail
+	case res.Active:
+		return false, "its Job is at work"
 	}
-	return false, ""
+	return false, "its Job has ended; the node is not Ready yet as " + wordsOf(x.u).becomes
 }

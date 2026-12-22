@@ -79,9 +79,13 @@ func skipDrain(p *corev1.Pod) bool {
 }
 
 func podsLeft(step string, pods []*corev1.Pod, timeout time.Duration) string {
+	return fmt.Sprintf("%s: pods left after %s: %s", step, timeout, podNames(pods))
+}
+
+func podNames(pods []*corev1.Pod) string {
 	names := make([]string, len(pods))
 	for i, p := range pods {
 		names[i] = p.Namespace + "/" + p.Name
 	}
-	return fmt.Sprintf("%s: pods left after %s: %s", step, timeout, strings.Join(names, ", "))
+	return strings.Join(names, ", ")
 }

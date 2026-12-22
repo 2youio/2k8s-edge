@@ -152,14 +152,14 @@ func TestResult(t *testing.T) {
 	for _, c := range []struct {
 		state corev1.ContainerState
 		done  bool
-		late  bool
 		want  Result
 	}{
-		{corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ErrImagePull"}}, false, false, Result{Active: true}},
-		{corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ErrImagePull", Message: "no such image"}}, false, true, Result{Active: true, Detail: "ErrImagePull: no such image"}},
-		{ended("failed: no route\n"), true, false, Result{Failure: "no route", Detail: "backoff"}},
-		{ended(""), true, false, Result{Detail: "backoff"}},
-		{ended("1\n2\n3\nconvert: no result\n"), true, false, Result{Detail: "2; 3; convert: no result"}},
+		{corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ErrImagePull"}}, false, Result{Active: true, Detail: "ErrImagePull"}},
+		{corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}, false, Result{Active: true}},
+		{corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ErrImagePull", Message: "no such image"}}, false, Result{Active: true, Detail: "ErrImagePull: no such image"}},
+		{ended("failed: no route\n"), true, Result{Failure: "no route", Detail: "backoff"}},
+		{ended(""), true, Result{Detail: "backoff"}},
+		{ended("1\n2\n3\nconvert: no result\n"), true, Result{Detail: "2; 3; convert: no result"}},
 	} {
 		j := job.DeepCopy()
 		if c.done {
@@ -168,12 +168,23 @@ func TestResult(t *testing.T) {
 		older := pod(ended("failed: of an older Job"))
 		older.Name, older.OwnerReferences[0].UID = "z", "j0"
 		cl := fake.NewClientBuilder().WithObjects(j, pod(c.state), older).Build()
-		if got, err := (&Jobs{Client: cl, Reader: cl}).Result(t.Context(), u, n, c.late); err != nil || got != c.want {
+		if got, err := (&Jobs{Client: cl, Reader: cl}).Result(t.Context(), u, n); err != nil || got != c.want {
 			t.Errorf("%+v, %v, want %+v", got, err, c.want)
 		}
 	}
+	untouched := pod(corev1.ContainerState{})
+	untouched.Status.ContainerStatuses = nil
+	for want, objs := range map[string][]client.Object{
+		"its Job has no pod yet": {job},
+		"the node has not started the pod " + untouched.Name + " of its Job": {job, untouched},
+	} {
+		cl := fake.NewClientBuilder().WithObjects(objs...).Build()
+		if got, err := (&Jobs{Client: cl, Reader: cl}).Result(t.Context(), u, n); err != nil || got != (Result{Active: true, Detail: want}) {
+			t.Errorf("%+v, %v, want %q", got, err, want)
+		}
+	}
 	cl := fake.NewClientBuilder().Build()
-	if got, err := (&Jobs{Client: cl, Reader: cl}).Result(t.Context(), u, n, true); err != nil || got != (Result{}) {
+	if got, err := (&Jobs{Client: cl, Reader: cl}).Result(t.Context(), u, n); err != nil || got != (Result{}) {
 		t.Errorf("a Job that is gone: %+v, %v", got, err)
 	}
 }

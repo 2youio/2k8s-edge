@@ -94,6 +94,7 @@ var resources = []resource{
 	{CSRs, "CertificateSigningRequest", false},
 	{gvr("crd.projectcalico.org", "v1", "ippools"), "IPPool", false},
 	{nodegroup.Resource, "NodeGroup", false},
+	{gvr("reliablesyncs.kubeedge.io", "v1alpha1", "clusterobjectsyncs"), "ClusterObjectSync", false},
 	{edgev1.SchemeGroupVersion.WithResource("sites"), "Site", false},
 	{edgev1.SchemeGroupVersion.WithResource("edgenodeupgrades"), "EdgeNodeUpgrade", false},
 }

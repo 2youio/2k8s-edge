@@ -259,7 +259,7 @@ func TestSwitchFailures(t *testing.T) {
 		e := setup(t)
 		e.clk.Step(21 * time.Minute)
 		e.steps("u", 2)
-		if f := failures(e.upgrade("u")); !strings.HasPrefix(f["a"], "not Ready as a 2k8s-edge node within 20m0s") {
+		if f := failures(e.upgrade("u")); !strings.HasPrefix(f["a"], "not Ready as a 2k8s-edge node within 20m0s: its Job has no pod yet") {
 			t.Errorf("failures %v", f)
 		}
 		// The host may still get there: then the Node follows.

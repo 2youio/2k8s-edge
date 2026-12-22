@@ -146,6 +146,8 @@ type run struct {
 
 	failed  map[string]string
 	pending sets.Set[string]
+	// waits say what nodes in progress wait for.
+	waits []string
 	// waiting is true when a node is left to start.
 	waiting bool
 	changes []change
@@ -180,6 +182,7 @@ func (x *run) do(ctx context.Context, list []corev1.Node, all []edgev1.EdgeNodeU
 		case err == nil:
 		case started(u):
 			x.settingsErr = err
+			x.waits = append(x.waits, truncate(err.Error()))
 			if reason == "" { // it may pass
 				log.FromContext(ctx).Error(err, "settings of the conversion")
 			} else if !x.complete {
@@ -213,7 +216,7 @@ func (x *run) do(ctx context.Context, list []corev1.Node, all []edgev1.EdgeNodeU
 	slices.SortFunc(st.Failed, func(a, b edgev1.NodeFailure) int { return strings.Compare(a.Node, b.Node) })
 	// Complete stays True while pending nodes are retried: waiters have already read it.
 	complete := x.complete || (st.InProgress == 0 && !x.waiting)
-	meta.SetStatusCondition(&st.Conditions, completeCondition(u, &st, complete))
+	meta.SetStatusCondition(&st.Conditions, completeCondition(u, &st, complete, x.waits))
 
 	// The status goes first: a failure must not be lost once the node no longer shows it.
 	st.Renewing = x.renewing
@@ -238,10 +241,24 @@ func (x *run) do(ctx context.Context, list []corev1.Node, all []edgev1.EdgeNodeU
 	return ctrl.Result{}, nil
 }
 
-func completeCondition(u *edgev1.EdgeNodeUpgrade, st *edgev1.EdgeNodeUpgradeStatus, complete bool) metav1.Condition {
+// waitsFor notes what a node in progress waits for, for the message of Complete.
+func (x *run) waitsFor(node, what string) {
+	if what != "" {
+		x.waits = append(x.waits, node+": "+truncate(what))
+	}
+}
+
+func completeCondition(u *edgev1.EdgeNodeUpgrade, st *edgev1.EdgeNodeUpgradeStatus, complete bool, waits []string) metav1.Condition {
 	c := metav1.Condition{Type: edgev1.UpgradeComplete, Status: metav1.ConditionTrue, ObservedGeneration: u.Generation,
 		Message: fmt.Sprintf("%d of %d nodes %s, %d in progress, %d failed, %d pending",
 			st.Upgraded, st.Nodes, wordsOf(u).past, st.InProgress, len(st.Failed), len(st.Pending))}
+	const most = 10
+	for _, w := range waits[:min(len(waits), most)] {
+		c.Message += "; " + w
+	}
+	if n := len(waits) - most; n > 0 {
+		c.Message += fmt.Sprintf("; and %d more", n)
+	}
 	switch {
 	case !complete:
 		c.Status, c.Reason = metav1.ConditionFalse, edgev1.ReasonInProgress
@@ -281,6 +298,7 @@ func (x *run) walkGroup(ctx context.Context, g *group, stoppedBy string) (edgev1
 			switch done, reason := x.advance(ctx, n, rec); {
 			case !done:
 				inProgress++
+				x.waitsFor(n.Name, reason)
 			case reason == "":
 				gs.Upgraded++
 			default:
@@ -289,6 +307,7 @@ func (x *run) walkGroup(ctx context.Context, g *group, stoppedBy string) (edgev1
 		case failed:
 		case !held && x.mayStart(n) && undecided(n, x.now): // left by a killed upgrade
 			inProgress++
+			x.waitsFor(n.Name, "the switch of another EdgeNodeUpgrade may still be at work on the host")
 			if x.complete {
 				x.pending.Insert(n.Name)
 			}
@@ -429,7 +448,8 @@ func (x *run) clean(m *corev1.Node) {
 	}
 }
 
-// advance moves a node in progress on. It returns done and, on failure, the reason.
+// advance moves a node in progress on. It returns done and, on failure, the reason; if not done,
+// what it waits for.
 func (x *run) advance(ctx context.Context, n *corev1.Node, rec nodeRecord) (bool, string) {
 	var done bool
 	var reason string
@@ -489,13 +509,13 @@ func (x *run) drain(ctx context.Context, n *corev1.Node, rec nodeRecord) (bool, 
 		return true, podsLeft("drain", left, timeout)
 	}
 	x.evict(ctx, left)
-	return false, ""
+	return false, "drain: waits for " + podNames(left)
 }
 
 // tryAgain keeps a node in progress after an error that says nothing about the node.
 func (x *run) tryAgain(err error) (bool, string) {
 	x.errs = append(x.errs, err)
-	return false, ""
+	return false, err.Error()
 }
 
 func (x *run) awaitTarget(n *corev1.Node, rec nodeRecord) (bool, string) {
@@ -513,7 +533,7 @@ func (x *run) awaitTarget(n *corev1.Node, rec nodeRecord) (bool, string) {
 	if timeout := x.u.Spec.NodeTimeoutOrDefault(); x.now.Sub(rec.Since.Time) > timeout {
 		return true, fmt.Sprintf("not Ready on kubelet %s and 2k8s-kube-api %s within %s%s", v.Kubelet, v.KubeAPI, timeout, agent)
 	}
-	return false, ""
+	return false, fmt.Sprintf("not Ready yet on kubelet %s and 2k8s-kube-api %s%s", v.Kubelet, v.KubeAPI, agent)
 }
 
 // finish labels a node upgraded with no failure, or else reverts its target, then undoes
