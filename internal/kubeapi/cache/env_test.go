@@ -39,9 +39,10 @@ type env struct {
 func newEnv(t *testing.T, cfg ...func(*Config)) *env {
 	t.Helper()
 	e := &env{t: t, api: newFakeAPI(), dir: t.TempDir()}
-	e.cfg = func(*Config) {}
-	if len(cfg) > 0 {
-		e.cfg = cfg[0]
+	e.cfg = func(c *Config) {
+		for _, fn := range cfg {
+			fn(c)
+		}
 	}
 	e.up = httptest.NewServer(e.api)
 	t.Cleanup(e.up.Close)
@@ -119,10 +120,15 @@ func jwt(claims map[string]any) string {
 
 // clientset is a client-go client of the cache asking protobuf first.
 func (e *env) clientset(token string) *kubernetes.Clientset {
+	return e.clientsetOf(token, storageAccept, mediaProto)
+}
+
+func (e *env) clientsetOf(token, accept, contentType string) *kubernetes.Clientset {
+	e.t.Helper()
 	cfg := &rest.Config{Host: e.local.URL, BearerToken: token,
 		ContentConfig: rest.ContentConfig{
-			AcceptContentTypes: storageAccept,
-			ContentType:        mediaProto,
+			AcceptContentTypes: accept,
+			ContentType:        contentType,
 		}}
 	cs, err := kubernetes.NewForConfig(cfg)
 	if err != nil {

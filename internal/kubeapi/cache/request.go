@@ -3,10 +3,12 @@ package cache
 import (
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/munnerz/goautoneg"
+	"k8s.io/apimachinery/pkg/api/validate/content"
 	metainternalversion "k8s.io/apimachinery/pkg/apis/meta/internalversion"
 	metainternalversionscheme "k8s.io/apimachinery/pkg/apis/meta/internalversion/scheme"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -108,10 +110,19 @@ func splitPath(p string) (gv schema.GroupVersion, rest []string, ok bool) {
 	return gv, nil, false
 }
 
+// plainPath reports whether p has only segments that can be names: the cache asks upstream by
+// a path of its own, which would be another one with "..", "%2F" or nothing in it.
+func plainPath(p string) bool {
+	return !slices.ContainsFunc(strings.Split(strings.Trim(p, "/"), "/"), func(s string) bool {
+		return s == "" || len(content.IsPathSegmentName(s)) > 0
+	})
+}
+
 // parseRequest returns the request if the cache can answer it, else false.
 func parseRequest(r *http.Request) (*request, bool) {
 	gv, parts, ok := splitPath(r.URL.Path)
-	if r.Method != http.MethodGet || httpstream.IsUpgradeRequest(r) || !ok || parts[0] == "watch" || parts[0] == "proxy" {
+	if r.Method != http.MethodGet || httpstream.IsUpgradeRequest(r) || !ok || !plainPath(r.URL.Path) ||
+		parts[0] == "watch" || parts[0] == "proxy" {
 		return nil, false
 	}
 	req := &request{}
@@ -136,14 +147,20 @@ func parseRequest(r *http.Request) (*request, bool) {
 	return req, ok
 }
 
+// listOptions reads q as the apiserver does.
+func listOptions(q url.Values) (*metainternalversion.ListOptions, error) {
+	opts := &metainternalversion.ListOptions{}
+	return opts, metainternalversionscheme.ParameterCodec.DecodeParameters(q, metav1.SchemeGroupVersion, opts)
+}
+
 func parseQuery(req *request, q url.Values) bool {
 	for k := range q {
 		if !cacheableParams[k] {
 			return false
 		}
 	}
-	var opts metainternalversion.ListOptions
-	if err := metainternalversionscheme.ParameterCodec.DecodeParameters(q, metav1.SchemeGroupVersion, &opts); err != nil {
+	opts, err := listOptions(q)
+	if err != nil {
 		return false
 	}
 	if opts.ResourceVersionMatch == metav1.ResourceVersionMatchExact {

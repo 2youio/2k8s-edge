@@ -33,7 +33,7 @@ type event struct {
 
 // watcher is one local watch of a selection.
 type watcher struct {
-	ch        chan event
+	ch        chan []event
 	bookmarks bool
 	kind      schema.GroupVersionKind // of the items
 }
@@ -54,6 +54,11 @@ type selection struct {
 	ring     []event
 	floor    uint64
 	watchers map[*watcher]struct{}
+	// view is the one events are sent in; nil when it does not cover them.
+	view View
+	// viewRV is the highest resourceVersion a client may hold of this set with objects of an
+	// earlier view, 0 if there was none.
+	viewRV uint64
 	// cancel stops the upstream watch; nil when none runs.
 	cancel context.CancelFunc
 	linger *time.Timer
@@ -80,6 +85,9 @@ func (c *Cache) selection(id Identity, s selector) (*selection, error) {
 		return nil, err
 	}
 	sel := &selection{c: c, id: id, sel: s, key: k.key, meta: m, floor: m.RV, watchers: map[*watcher]struct{}{}}
+	if sel.view = c.view(s.gvr()); sel.view != nil {
+		sel.viewRV = m.RV // the view may be another since the last start
+	}
 	c.sels[k] = sel
 	return sel, nil
 }
@@ -159,10 +167,10 @@ func (s *selection) replace(gvk schema.GroupVersionKind, items []runtime.Object,
 	var events []event
 	history := prev.stored() && s.meta.RV >= prev.RV // that leads up to this set
 	if history {
-		events, err = changeEvents(r.changes, prev.RV, rv)
+		events, err = changeEvents(r.changes, prev.RV, rv, s.view)
 	}
 	if !history || err != nil {
-		s.ring, s.floor = nil, s.meta.RV
+		s.ring, s.floor, s.viewRV = nil, s.meta.RV, min(s.viewRV, s.meta.RV)
 		s.endWatches(errHistoryReplaced)
 		return r.stale, err
 	}
@@ -172,10 +180,10 @@ func (s *selection) replace(gvk schema.GroupVersionKind, items []runtime.Object,
 	return nil, nil
 }
 
-// changeEvents are the events of the changes between the sets at prev and rv.
+// changeEvents are the events of the changes that clients see between the sets at prev and rv.
 // A client cut half way resumes from its last object's resourceVersion, so
 // they ascend to rv, deletes at prev.
-func changeEvents(changes []change, prev, rv uint64) ([]event, error) {
+func changeEvents(changes []change, prev, rv uint64, view View) ([]event, error) {
 	events := make([]event, 0, len(changes))
 	for _, ch := range changes {
 		// Not the list's own object: that would keep the whole list in memory.
@@ -190,14 +198,22 @@ func changeEvents(changes []change, prev, rv uint64) ([]event, error) {
 			}
 			acc.SetResourceVersion(strconv.FormatUint(prev, 10))
 		}
+		obj, seen := seen(view, ch, obj)
+		if !seen {
+			continue
+		}
 		events = append(events, event{typ: ch.Type, obj: obj, rv: rv})
 	}
+	sortByRV(events)
+	return events, nil
+}
+
+func sortByRV(events []event) {
 	slices.SortStableFunc(events, func(a, b event) int {
 		x, _ := objectRV(a.obj)
 		y, _ := objectRV(b.obj)
 		return cmp.Compare(x, y)
 	})
-	return events, nil
 }
 
 // apply stores one upstream event newer than the set and sends it to watchers.
@@ -217,11 +233,14 @@ func (s *selection) apply(typ watch.EventType, obj runtime.Object) error {
 	}
 	m := s.meta
 	m.RV = rv
-	if err := s.c.cfg.Store.apply(string(s.id), s.key, m, change{Type: typ, Obj: o}); err != nil {
+	ch := []change{{Type: typ, Obj: o}}
+	if err := s.c.cfg.Store.apply(string(s.id), s.key, m, ch...); err != nil {
 		return s.unstored(err)
 	}
 	s.meta = m
-	s.publish(event{typ: typ, obj: obj, rv: rv})
+	if obj, seen := seen(s.view, ch[0], obj); seen {
+		s.publish(event{typ: typ, obj: obj, rv: rv})
+	}
 	return nil
 }
 
@@ -259,11 +278,11 @@ func (s *selection) publish(ev event) {
 	}
 }
 
-// send queues ev for w, dropping a watcher too slow to keep up: it resumes
+// send queues events for w, dropping a watcher too slow to keep up: it resumes
 // from its last resourceVersion. s.mu is held.
-func (s *selection) send(w *watcher, ev event) {
+func (s *selection) send(w *watcher, events ...event) {
 	select {
-	case w.ch <- ev:
+	case w.ch <- events:
 	default:
 		s.remove(w)
 	}
@@ -309,16 +328,9 @@ func (s *selection) subscribe(from uint64, bookmarks, initial bool) (*watcher, [
 	case from > s.meta.RV:
 		return nil, nil, apierrors.NewResourceExpired(fmt.Sprintf("resourceVersion %d is newer than the cache's %d", from, s.meta.RV))
 	case from == 0 || initial:
-		objs, err := s.c.cfg.Store.objects(string(s.id), s.key)
-		if err != nil {
+		var err error
+		if first, err = s.whole(watch.Added); err != nil {
 			return nil, nil, err
-		}
-		for _, o := range objs {
-			obj, err := decode(o.Data)
-			if err != nil {
-				return nil, nil, err
-			}
-			first = append(first, event{typ: watch.Added, obj: obj})
 		}
 		if initial && bookmarks {
 			first = append(first, event{typ: watch.Bookmark, rv: s.meta.RV, initialEnd: true})
@@ -331,8 +343,14 @@ func (s *selection) subscribe(from uint64, bookmarks, initial bool) (*watcher, [
 				first = append(first, ev)
 			}
 		}
+		if from <= s.viewRV {
+			var err error
+			if first, err = s.resend(bookmarks, first); err != nil {
+				return nil, nil, err
+			}
+		}
 	}
-	w := &watcher{ch: make(chan event, s.c.cfg.WatcherBuffer), bookmarks: bookmarks, kind: itemGVK(s.meta.gvk())}
+	w := &watcher{ch: make(chan []event, s.c.cfg.WatcherBuffer), bookmarks: bookmarks, kind: itemGVK(s.meta.gvk())}
 	s.watchers[w] = struct{}{}
 	if s.linger != nil {
 		s.linger.Stop()
@@ -344,6 +362,72 @@ func (s *selection) subscribe(from uint64, bookmarks, initial bool) (*watcher, [
 		s.c.wg.Go(func() { s.c.reflect(ctx, s) })
 	}
 	return w, first, nil
+}
+
+// whole is the set as clients see it, as events of type typ.
+func (s *selection) whole(typ watch.EventType) ([]event, error) {
+	objs, err := s.c.cfg.Store.objects(string(s.id), s.key)
+	if err != nil {
+		return nil, err
+	}
+	events := make([]event, 0, len(objs))
+	for _, o := range objs {
+		obj, err := decode(o.Data)
+		if err != nil {
+			return nil, err
+		}
+		events = append(events, event{typ: typ, obj: filtered(s.view, obj)})
+	}
+	return events, nil
+}
+
+// resend is the set for a client that has it in another view, with the deletes of the missed
+// events. It is by resourceVersion: a client cut half way resumes from before viewRV, and gets
+// it again, or from after all that viewRV is about.
+func (s *selection) resend(bookmark bool, missed []event) ([]event, error) {
+	set, err := s.whole(watch.Modified)
+	if err != nil {
+		return nil, err
+	}
+	var events []event
+	for _, ev := range missed {
+		if ev.typ == watch.Deleted {
+			events = append(events, ev)
+		}
+	}
+	events = append(events, set...)
+	sortByRV(events)
+	if bookmark {
+		events = append(events, event{typ: watch.Bookmark, rv: s.meta.RV})
+	}
+	return events, nil
+}
+
+// changeView sends the watchers the set again if the cache's view of it is another now.
+func (s *selection) changeView() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	v := s.c.view(s.sel.gvr())
+	if v == s.view {
+		return
+	}
+	s.view, s.viewRV = v, s.meta.RV
+	if !s.meta.stored() || len(s.watchers) == 0 {
+		return
+	}
+	events, err := s.resend(true, nil)
+	if err != nil {
+		s.c.cfg.Logf("cache: sending %s of %s again: %v", s.sel.path(), s.id, err)
+		s.endWatches(errViewChanged)
+		return
+	}
+	for w := range s.watchers {
+		if w.bookmarks {
+			s.send(w, events...)
+		} else {
+			s.send(w, events[:len(events)-1]...)
+		}
+	}
 }
 
 func (s *selection) unsubscribe(w *watcher) {

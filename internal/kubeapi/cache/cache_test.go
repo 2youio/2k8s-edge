@@ -22,7 +22,6 @@ import (
 	discoveryv1 "k8s.io/api/discovery/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/informers"
@@ -708,33 +707,6 @@ func TestNonResourceSeam(t *testing.T) {
 	cl.Refused()
 	if e.cache.Caller(userA) != nil {
 		t.Error("refused, but still there")
-	}
-}
-
-func TestFilterSeam(t *testing.T) {
-	e := newEnv(t, func(c *Config) {
-		c.Filter = func(id Identity, gvr schema.GroupVersionResource, obj runtime.Object) runtime.Object {
-			cm := obj.(*corev1.ConfigMap).DeepCopy()
-			cm.Data = map[string]string{"for": string(id) + " " + gvr.Resource}
-			return cm
-		}
-	})
-	tok := e.token("kube-system:a")
-	e.api.put(configMap("kube-system", "one", map[string]string{"raw": "yes"}))
-	path := configMaps
-	check := func(what string, body []byte) {
-		t.Helper()
-		if !bytes.Contains(body, []byte(`"for":"system:serviceaccount:kube-system:a configmaps"`)) || bytes.Contains(body, []byte("raw")) {
-			t.Fatalf("%s not filtered: %s", what, body)
-		}
-	}
-	check("list", e.expect(http.StatusOK, tok, path))
-	check("get", e.expect(http.StatusOK, tok, path+"/one"))
-	check("watch", e.watch(tok, path+"?watch=1").next().Object.Raw)
-	// The cache itself holds unfiltered objects.
-	objs, err := e.store.objects("system:serviceaccount:kube-system:a", selector{Version: "v1", Resource: "configmaps", Namespace: "kube-system"}.key())
-	if err != nil || len(objs) != 1 || !bytes.Contains(objs[0].Data, []byte("raw")) {
-		t.Fatalf("stored: %v %q", err, objs)
 	}
 }
 

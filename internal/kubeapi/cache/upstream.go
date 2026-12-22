@@ -364,18 +364,26 @@ func unusable(err error) error {
 	return apierrors.NewResourceExpired("unusable watch event: " + err.Error())
 }
 
-// follow applies an upstream watch's events to s until it ends.
-func (s *selection) follow(ctx context.Context, resp *http.Response) error {
-	defer resp.Body.Close()
+// eventDecoder reads the events of an upstream watch.
+func eventDecoder(resp *http.Response) (streaming.Decoder, error) {
 	mt, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	info, ok := serializerFor(mt)
 	if !ok || info.StreamSerializer == nil {
-		return fmt.Errorf("no watch decoder for %q", mt)
+		return nil, fmt.Errorf("no watch decoder for %q", mt)
 	}
-	dec := streaming.NewDecoder(info.StreamSerializer.Framer.NewFrameReader(resp.Body), info.StreamSerializer.Serializer)
+	return streaming.NewDecoder(info.StreamSerializer.Framer.NewFrameReader(resp.Body), info.StreamSerializer.Serializer), nil
+}
+
+// follow applies an upstream watch's events to s until it ends.
+func (s *selection) follow(ctx context.Context, resp *http.Response) error {
+	defer resp.Body.Close()
+	dec, err := eventDecoder(resp)
+	if err != nil {
+		return err
+	}
 	defer dec.Close()
 	for {
 		var we metav1.WatchEvent

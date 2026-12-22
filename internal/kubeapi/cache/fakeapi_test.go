@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -35,6 +36,7 @@ var fakeResources = map[string]fakeResource{
 	"/v1/pods":                           {schema.GroupVersionKind{Version: "v1", Kind: "Pod"}, true},
 	"/v1/configmaps":                     {schema.GroupVersionKind{Version: "v1", Kind: "ConfigMap"}, true},
 	"/v1/secrets":                        {schema.GroupVersionKind{Version: "v1", Kind: "Secret"}, true},
+	"/v1/endpoints":                      {schema.GroupVersionKind{Version: "v1", Kind: "Endpoints"}, true},
 	"/v1/services":                       {schema.GroupVersionKind{Version: "v1", Kind: "Service"}, true},
 	"/v1/nodes":                          {schema.GroupVersionKind{Version: "v1", Kind: "Node"}, false},
 	"discovery.k8s.io/v1/endpointslices": {schema.GroupVersionKind{Group: "discovery.k8s.io", Version: "v1", Kind: "EndpointSlice"}, true},
@@ -45,7 +47,26 @@ type fakeEvent struct {
 	res string
 	typ watch.EventType
 	obj runtime.Object
+	old runtime.Object // of a modified one
 	rv  uint64
+}
+
+// as is ev as a watch with these selectors has it: an object may come to match, or cease to.
+func (ev fakeEvent) as(fp fakePath, ls labels.Selector, fs fields.Selector) (watch.EventType, runtime.Object, bool) {
+	is := selects(ev.obj, fp, ls, fs)
+	if ev.old == nil {
+		return ev.typ, ev.obj, is
+	}
+	switch was := selects(ev.old, fp, ls, fs); {
+	case is && !was:
+		return watch.Added, ev.obj, true
+	case was && !is:
+		obj := ev.old.DeepCopyObject()
+		acc, _ := meta.Accessor(obj)
+		acc.SetResourceVersion(strconv.FormatUint(ev.rv, 10))
+		return watch.Deleted, obj, true
+	}
+	return ev.typ, ev.obj, is
 }
 
 type fakeReq struct {
@@ -63,7 +84,8 @@ type fakeAPI struct {
 	compacted uint64
 	// goneAsEvent answers an expired watch with an ERROR event, else HTTP 410.
 	goneAsEvent bool
-	unversioned bool // watch events have no resourceVersion
+	staleRV     uint64 // of lists that do not ask for the present objects, if set
+	unversioned bool   // watch events have no resourceVersion
 	users       map[string]string
 	deny        map[string]bool // user|verb|resource
 	writeStatus int
@@ -113,11 +135,12 @@ func (f *fakeAPI) put(obj runtime.Object) runtime.Object {
 		f.objs[res] = map[string]runtime.Object{}
 	}
 	typ := watch.Added
-	if _, ok := f.objs[res][key]; ok {
+	old, ok := f.objs[res][key]
+	if ok {
 		typ = watch.Modified
 	}
 	f.objs[res][key] = obj
-	f.log = append(f.log, fakeEvent{res: res, typ: typ, obj: obj.DeepCopyObject(), rv: f.rv})
+	f.log = append(f.log, fakeEvent{res: res, typ: typ, obj: obj.DeepCopyObject(), old: old, rv: f.rv})
 	f.notify()
 	return obj.DeepCopyObject()
 }
@@ -222,6 +245,9 @@ func parseFakePath(p string) (fakePath, bool) {
 	default:
 		return fp, false
 	}
+	if parts[0] == "watch" {
+		parts = parts[1:]
+	}
 	if len(parts) >= 3 && parts[0] == "namespaces" {
 		fp.namespace, parts = parts[1], parts[2:]
 	}
@@ -261,6 +287,8 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	verb := map[string]string{http.MethodPost: "create", http.MethodPut: "update", http.MethodPatch: "patch", http.MethodDelete: "delete"}[r.Method]
 	switch {
 	case verb != "":
+	case strings.Contains(r.URL.Path, "/watch/"):
+		verb = "watch"
 	case fp.name != "":
 		verb = "get"
 	case q.Get("watch") == "true" || q.Get("watch") == "1":
@@ -358,13 +386,25 @@ func (f *fakeAPI) serveList(w http.ResponseWriter, r *http.Request, fp fakePath)
 		}
 	}
 	rv := strconv.FormatUint(f.rv, 10)
+	if f.staleRV != 0 && r.URL.Query().Get("resourceVersion") != "" {
+		rv = strconv.FormatUint(f.staleRV, 10)
+	}
 	f.mu.Unlock()
+	// A continue token is how many items came before.
+	from, _ := strconv.Atoi(r.URL.Query().Get("continue"))
+	items = items[min(from, len(items)):]
+	next := ""
+	if n, _ := strconv.Atoi(r.URL.Query().Get("limit")); n > 0 && n < len(items) {
+		items, next = items[:n], strconv.Itoa(from+n)
+	}
 	gvk := fakeResources[fp.res].gvk
 	gvk.Kind += "List"
 	list, err := newList(gvk, items, rv)
 	if err != nil {
 		panic(err)
 	}
+	lm, _ := meta.ListAccessor(list)
+	lm.SetContinue(next)
 	f.write(w, r, http.StatusOK, list)
 }
 
@@ -386,8 +426,9 @@ func (f *fakeAPI) serveWrite(w http.ResponseWriter, r *http.Request, fp fakePath
 
 func (f *fakeAPI) serveWatch(w http.ResponseWriter, r *http.Request, fp fakePath, user string) {
 	q := r.URL.Query()
+	initial := q.Get("sendInitialEvents") == "true"
 	from, err := strconv.ParseUint(q.Get("resourceVersion"), 10, 64)
-	if err != nil {
+	if err != nil && !initial {
 		f.status(w, r, apierrors.NewBadRequest("fake watches need a resourceVersion"))
 		return
 	}
@@ -395,7 +436,7 @@ func (f *fakeAPI) serveWatch(w http.ResponseWriter, r *http.Request, fp fakePath
 	fs, _ := fields.ParseSelector(q.Get("fieldSelector"))
 	bookmarks := q.Get("allowWatchBookmarks") == "true"
 	f.mu.Lock()
-	expired, tooLarge := from < f.compacted, from > f.rv
+	expired, tooLarge := from < f.compacted && !initial, from > f.rv
 	f.mu.Unlock()
 	if tooLarge {
 		err := apierrors.NewTimeoutError("Too large resource version", 1)
@@ -451,6 +492,24 @@ func (f *fakeAPI) serveWatch(w http.ResponseWriter, r *http.Request, fp fakePath
 		defer cancel()
 	}
 	pos := from
+	if initial {
+		f.mu.Lock()
+		pos = f.rv
+		objs := slices.Collect(maps.Values(f.objs[fp.res]))
+		f.mu.Unlock()
+		for _, obj := range objs {
+			if selects(obj, fp, ls, fs) && !send(watch.Added, obj) {
+				return
+			}
+		}
+		end := newObject(gvk)
+		acc, _ := meta.Accessor(end)
+		acc.SetResourceVersion(strconv.FormatUint(pos, 10))
+		acc.SetAnnotations(map[string]string{metav1.InitialEventsAnnotationKey: "true"})
+		if !send(watch.Bookmark, end) {
+			return
+		}
+	}
 	for {
 		f.mu.Lock()
 		var pending []fakeEvent
@@ -471,8 +530,8 @@ func (f *fakeAPI) serveWatch(w http.ResponseWriter, r *http.Request, fp fakePath
 				if !send(watch.Bookmark, obj) {
 					return
 				}
-			case ev.typ != watch.Bookmark && ev.res == fp.res && selects(ev.obj, fp, ls, fs):
-				if !send(ev.typ, ev.obj) {
+			case ev.typ != watch.Bookmark && ev.res == fp.res:
+				if typ, obj, ok := ev.as(fp, ls, fs); ok && !send(typ, obj) {
 					return
 				}
 			}

@@ -107,6 +107,8 @@ type storedObject struct {
 type change struct {
 	Type watch.EventType
 	Obj  storedObject
+	// Old is what the object was, set by Store.replace and Store.apply.
+	Old []byte
 }
 
 // errDamaged says that a cache file cannot be used any more.
@@ -435,15 +437,15 @@ func (s *Store) replace(id, key string, m selMeta, objs []storedObject, base uin
 		for _, o := range objs {
 			keep[o.Key] = struct{}{}
 			old := ob.Get([]byte(o.Key))
-			typ := watch.Added
+			ch := change{Type: watch.Added, Obj: o}
 			if old != nil {
 				// Not by resourceVersion: it may be missing, or of another history.
 				if bytes.Equal(old, o.Data) {
 					continue
 				}
-				typ = watch.Modified
+				ch.Type, ch.Old = watch.Modified, bytes.Clone(old)
 			}
-			out.changes = append(out.changes, change{Type: typ, Obj: o})
+			out.changes = append(out.changes, ch)
 		}
 		err = ob.ForEach(func(k, v []byte) error {
 			if _, ok := keep[string(k)]; !ok {
@@ -506,15 +508,17 @@ func applyChange(ob *bolt.Bucket, ch change) error {
 }
 
 // apply stores the selection's new meta and the changes that lead to it, none
-// for a bookmark, if the set is still there.
+// for a bookmark, if the set is still there. It sets their Old.
 func (s *Store) apply(id, key string, m selMeta, changes ...change) error {
 	return s.update(func(tx *bolt.Tx) error {
 		b := selBucket(tx, id, key)
 		if b == nil {
 			return errSetGone
 		}
-		for _, ch := range changes {
-			if err := applyChange(b.Bucket(bucketObjects), ch); err != nil {
+		ob := b.Bucket(bucketObjects)
+		for i, ch := range changes {
+			changes[i].Old = bytes.Clone(ob.Get([]byte(ch.Obj.Key)))
+			if err := applyChange(ob, ch); err != nil {
 				return err
 			}
 		}

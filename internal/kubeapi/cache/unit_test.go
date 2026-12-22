@@ -614,8 +614,8 @@ func TestReplaceHistory(t *testing.T) {
 	if m, _ := s.state(); m.RV != 80 {
 		t.Fatalf("history not replaced: %d", m.RV)
 	}
-	if ev := <-w.ch; ev.typ != watch.Error || ev.status.Code != http.StatusGone {
-		t.Fatalf("local watch goes on: %+v", ev)
+	if evs := <-w.ch; len(evs) != 1 || evs[0].typ != watch.Error || evs[0].status.Code != http.StatusGone {
+		t.Fatalf("local watch goes on: %+v", evs)
 	}
 	if _, _, err := s.subscribe(79, false, false); !apierrors.IsResourceExpired(err) {
 		t.Fatalf("history kept: %v", err)

@@ -28,6 +28,11 @@ func (c *Cache) serveRead(w http.ResponseWriter, r *http.Request, cl *client, re
 			q.Set(k, v)
 		}
 	}
+	present := c.viewed.Load()
+	covered := !sel.Get && c.view(req.gvr) != nil
+	if covered && present.rv.Load() == 0 {
+		present.consistent(q)
+	}
 	var base uint64
 	if q.Get("resourceVersion") == "" {
 		m, err := c.cfg.Store.meta(string(cl.id), sel.key())
@@ -40,20 +45,15 @@ func (c *Cache) serveRead(w http.ResponseWriter, r *http.Request, cl *client, re
 	switch {
 	case err == nil:
 		_ = c.storeRead(cl.id, sel, answer, base) // the answer is good without
-		if req.verb == verbList {
-			var items []runtime.Object
-			var rv string
-			if items, rv, err = listItems(answer); err == nil {
-				answer, err = c.listAnswer(cl, req, answer.GetObjectKind().GroupVersionKind(), items, rv)
-			}
-		} else {
-			answer, err = c.objectAnswer(cl, req, answer)
+		if covered && q.Get("resourceVersion") == "" {
+			present.listed(answer)
 		}
+		answer, err = c.answer(req, answer)
 	case !isOffline(err):
 	case !cl.known:
 		err = c.unavailable()
 	case sel.Get:
-		answer, err = c.storedGet(cl, req)
+		answer, err = c.storedGet(cl.id, req)
 	default:
 		answer, err = c.storedList(cl, req)
 	}
@@ -166,16 +166,21 @@ func (c *Cache) storedList(cl *client, req *request) (runtime.Object, error) {
 			items = append(items, obj)
 		}
 	}
-	return c.listAnswer(cl, req, m.gvk(), items, strconv.FormatUint(m.RV, 10))
+	return c.listAnswer(req, m.gvk(), items, strconv.FormatUint(m.RV, 10))
+}
+
+// Stored is the newest object stored for id, as clients see it, or an error if there is none.
+func (c *Cache) Stored(id Identity, gvr schema.GroupVersionResource, namespace, name string) (runtime.Object, error) {
+	return c.storedGet(id, &request{verb: verbGet, gvr: gvr, namespace: namespace, name: name, labels: labels.Everything()})
 }
 
 // storedGet answers a get from the newest stored selection that can tell: one
 // holding the object, or one that would hold it if it existed (404).
-func (c *Cache) storedGet(cl *client, req *request) (runtime.Object, error) {
+func (c *Cache) storedGet(id Identity, req *request) (runtime.Object, error) {
 	key := req.selector().key()
 	byName := *req
 	byName.fields = fields.OneTermEqualSelector("metadata.name", req.name)
-	cands, err := c.candidates(cl.id, func(m selMeta) bool {
+	cands, err := c.candidates(id, func(m selMeta) bool {
 		s := m.Selector
 		return s.key() == key || (!s.Get && s.gvr() == req.gvr && (s.Namespace == "" || s.Namespace == req.namespace))
 	})
@@ -183,7 +188,7 @@ func (c *Cache) storedGet(cl *client, req *request) (runtime.Object, error) {
 		return nil, err
 	}
 	for _, m := range cands {
-		data, err := c.cfg.Store.object(string(cl.id), m.Selector.key(), objectKey(req.namespace, req.name))
+		data, err := c.cfg.Store.object(string(id), m.Selector.key(), objectKey(req.namespace, req.name))
 		if err != nil {
 			return nil, err
 		}
@@ -192,7 +197,7 @@ func (c *Cache) storedGet(cl *client, req *request) (runtime.Object, error) {
 			if err != nil {
 				return nil, err
 			}
-			return c.objectAnswer(cl, req, obj)
+			return c.objectAnswer(req, obj)
 		}
 		if covers(m, &byName) {
 			return nil, apierrors.NewNotFound(req.gvr.GroupResource(), req.name)
@@ -201,27 +206,51 @@ func (c *Cache) storedGet(cl *client, req *request) (runtime.Object, error) {
 	return nil, c.unavailable()
 }
 
-// filtered applies Config.Filter.
-func (c *Cache) filtered(id Identity, gvr schema.GroupVersionResource, obj runtime.Object) runtime.Object {
-	if c.cfg.Filter == nil {
-		return obj
+// answer is the apiserver's obj, which may be a list or a page of one, in the form the client
+// asked for.
+func (c *Cache) answer(req *request, obj runtime.Object) (runtime.Object, error) {
+	if req.verb == verbGet { // a custom resource may look like a list
+		return c.objectAnswer(req, obj)
 	}
-	return c.cfg.Filter(id, gvr, obj)
+	items, rv, err := listItems(obj)
+	if err != nil {
+		return nil, err
+	}
+	list, err := c.listAnswer(req, obj.GetObjectKind().GroupVersionKind(), items, rv)
+	if err != nil {
+		return nil, err
+	}
+	from, err := meta.ListAccessor(obj)
+	if err != nil {
+		return nil, err
+	}
+	to, err := meta.ListAccessor(list)
+	if err != nil {
+		return nil, err
+	}
+	to.SetContinue(from.GetContinue())
+	to.SetRemainingItemCount(from.GetRemainingItemCount())
+	return list, nil
 }
 
 // objectAnswer is obj in the form the client asked for.
-func (c *Cache) objectAnswer(cl *client, req *request, obj runtime.Object) (runtime.Object, error) {
-	obj = c.filtered(cl.id, req.gvr, obj)
-	if gv := req.target.metaGV; gv != nil {
-		return partial(obj, *gv)
+func (c *Cache) objectAnswer(req *request, obj runtime.Object) (runtime.Object, error) {
+	return req.target.form(filtered(c.view(req.gvr), obj))
+}
+
+// form is obj, or its metadata if t asks for that.
+func (t target) form(obj runtime.Object) (runtime.Object, error) {
+	if t.metaGV != nil {
+		return partial(obj, *t.metaGV)
 	}
 	return obj, nil
 }
 
 // listAnswer is a list of items in the form the client asked for.
-func (c *Cache) listAnswer(cl *client, req *request, gvk schema.GroupVersionKind, items []runtime.Object, rv string) (runtime.Object, error) {
+func (c *Cache) listAnswer(req *request, gvk schema.GroupVersionKind, items []runtime.Object, rv string) (runtime.Object, error) {
+	v := c.view(req.gvr)
 	for i, it := range items {
-		items[i] = c.filtered(cl.id, req.gvr, it)
+		items[i] = filtered(v, it)
 	}
 	if gv := req.target.metaGV; gv != nil {
 		return partialList(items, rv, *gv)
@@ -280,31 +309,21 @@ func (c *Cache) serveWatch(w http.ResponseWriter, r *http.Request, cl *client, r
 	}
 	defer s.unsubscribe(wch)
 	c.touch(cl.id, s.sel)
-	info, _ := serializerFor(req.target.mediaType)
-	fw := info.StreamSerializer.Framer.NewFrameWriter(w)
-	rc := http.NewResponseController(w)
-	w.Header().Set("Content-Type", req.target.contentType(verbWatch))
-	w.WriteHeader(http.StatusOK)
-	_ = rc.Flush()
-	send := func(ev event) error {
-		obj, err := c.watchObject(cl, req, wch.kind, ev)
-		if err != nil {
-			return err
+	write, flush := req.target.startWatch(w)
+	send := func(events []event) error {
+		for _, ev := range events {
+			obj, err := req.target.watchObject(wch.kind, ev)
+			if err != nil {
+				return err
+			}
+			if err := write(ev.typ, obj); err != nil {
+				return err
+			}
 		}
-		raw, err := encode(obj, req.target.mediaType)
-		if err != nil {
-			return err
-		}
-		we := &metav1.WatchEvent{Type: string(ev.typ), Object: runtime.RawExtension{Raw: raw}}
-		if err := info.StreamSerializer.Serializer.Encode(we, fw); err != nil {
-			return err
-		}
-		return rc.Flush()
+		return flush()
 	}
-	for _, ev := range first {
-		if send(ev) != nil {
-			return
-		}
+	if send(first) != nil {
+		return
 	}
 	timeout := time.After(watchTimeout(req))
 	for {
@@ -315,11 +334,11 @@ func (c *Cache) serveWatch(w http.ResponseWriter, r *http.Request, cl *client, r
 			return
 		case <-timeout:
 			return
-		case ev, ok := <-wch.ch:
+		case events, ok := <-wch.ch:
 			if !ok {
 				return
 			}
-			if err := send(ev); err != nil {
+			if err := send(events); err != nil {
 				if r.Context().Err() == nil {
 					c.cfg.Logf("cache: watch event to %s: %v", cl.id, err)
 				}
@@ -327,6 +346,23 @@ func (c *Cache) serveWatch(w http.ResponseWriter, r *http.Request, cl *client, r
 			}
 		}
 	}
+}
+
+// startWatch begins the answer to a watch, and returns how to write events and to flush them.
+func (t target) startWatch(w http.ResponseWriter) (write func(watch.EventType, runtime.Object) error, flush func() error) {
+	info, _ := serializerFor(t.mediaType)
+	fw := info.StreamSerializer.Framer.NewFrameWriter(w)
+	flush = http.NewResponseController(w).Flush
+	w.Header().Set("Content-Type", t.contentType(verbWatch))
+	w.WriteHeader(http.StatusOK)
+	_ = flush()
+	return func(typ watch.EventType, obj runtime.Object) error {
+		raw, err := encode(obj, t.mediaType)
+		if err != nil {
+			return err
+		}
+		return info.StreamSerializer.Serializer.Encode(&metav1.WatchEvent{Type: string(typ), Object: runtime.RawExtension{Raw: raw}}, fw)
+	}, flush
 }
 
 // watchTimeout is the client's limit, else the apiserver's own default: the
@@ -355,7 +391,11 @@ func (c *Cache) openWatch(r *http.Request, cl *client, req *request) (*selection
 	behind := loaded != nil && loaded.mustList()
 	if !m.stored() || behind || from > m.RV || (!live && req.rv == "") {
 		var list runtime.Object
+		present := c.viewed.Load()
 		if list, err = c.fetch(r.Context(), cl, sel, sel.query(), false); err == nil {
+			if c.view(req.gvr) != nil {
+				present.listed(list)
+			}
 			err = c.storeRead(cl.id, sel, list, m.RV)
 		}
 	} else if !cl.known || !live {
@@ -373,7 +413,7 @@ func (c *Cache) openWatch(r *http.Request, cl *client, req *request) (*selection
 }
 
 // watchObject is the object of a local watch event in the client's form.
-func (c *Cache) watchObject(cl *client, req *request, itemKind schema.GroupVersionKind, ev event) (runtime.Object, error) {
+func (t target) watchObject(itemKind schema.GroupVersionKind, ev event) (runtime.Object, error) {
 	switch ev.typ {
 	case watch.Error:
 		return ev.status, nil
@@ -387,10 +427,7 @@ func (c *Cache) watchObject(cl *client, req *request, itemKind schema.GroupVersi
 		if ev.initialEnd {
 			acc.SetAnnotations(map[string]string{metav1.InitialEventsAnnotationKey: "true"})
 		}
-		if gv := req.target.metaGV; gv != nil {
-			return partial(obj, *gv)
-		}
-		return obj, nil
+		return t.form(obj)
 	}
-	return c.objectAnswer(cl, req, ev.obj)
+	return t.form(ev.obj)
 }

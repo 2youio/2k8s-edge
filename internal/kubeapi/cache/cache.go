@@ -16,8 +16,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/httpstream"
 	"k8s.io/apimachinery/pkg/util/wait"
 )
@@ -45,9 +43,8 @@ type Config struct {
 	// NonResource, if set, answers paths that name no resource (discovery,
 	// /version, OpenAPI); nil passes them through.
 	NonResource func(http.ResponseWriter, *http.Request, Caller)
-	// Filter, if set, rewrites each object on its way to a client (S6).
-	// Objects are shared: it must return a copy to change one.
-	Filter func(Identity, schema.GroupVersionResource, runtime.Object) runtime.Object
+	// View, if set, is how clients see objects at first; SetView changes it.
+	View View
 
 	// History is how many events per selection local watches can resume from.
 	History int
@@ -88,6 +85,8 @@ type Cache struct {
 	mu    sync.Mutex
 	creds map[Identity][]*client // accepted, last used first
 	sels  map[selKey]*selection
+	// viewed changes under mu.
+	viewed atomic.Pointer[viewed]
 }
 
 // New returns a Cache; Close stops its upstream watches.
@@ -118,6 +117,7 @@ func New(cfg Config) (*Cache, error) {
 		creds: map[Identity][]*client{}, sels: map[selKey]*selection{},
 	}
 	c.ctx, c.stop = context.WithCancel(context.Background())
+	c.viewed.Store(newViewed(cfg.View))
 	c.proxy, c.upgrade = c.newProxy(), http1Only(cfg.Transport)
 	c.wg.Go(func() { wait.UntilWithContext(c.ctx, c.prune, time.Hour) })
 	return c, nil
@@ -195,6 +195,12 @@ func (c *Cache) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, _, isResource := splitPath(r.URL.Path)
+	if _, _, ok := c.filters(r); ok {
+		if r, err = withoutTables(r); err != nil {
+			writeStatus(w, r, err)
+			return
+		}
+	}
 	req, ok := parseRequest(r)
 	switch {
 	case impersonating(r.Header) || cl.expired(c.now()):
@@ -211,9 +217,11 @@ func (c *Cache) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+const impersonatePrefix = "Impersonate-"
+
 func impersonating(h http.Header) bool {
 	for k := range h {
-		if strings.HasPrefix(k, "Impersonate-") {
+		if strings.HasPrefix(k, impersonatePrefix) {
 			return true
 		}
 	}
@@ -260,12 +268,14 @@ func (c *Cache) newProxy() *httputil.ReverseProxy {
 			return c.send(r.Context().Value(clientKey{}).(*client), r)
 		}),
 		FlushInterval: -1,
-		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
-			if r.Context().Err() == nil {
-				c.cfg.Logf("cache: pass-through %s %s: %v", r.Method, r.URL.Path, err)
-				writeStatus(w, r, c.unavailable())
-			}
-		},
+		ErrorHandler:  c.passthroughFailed,
+	}
+}
+
+func (c *Cache) passthroughFailed(w http.ResponseWriter, r *http.Request, err error) {
+	if r.Context().Err() == nil {
+		c.cfg.Logf("cache: pass-through %s %s: %v", r.Method, r.URL.Path, err)
+		writeStatus(w, r, c.unavailable())
 	}
 }
 
@@ -273,6 +283,10 @@ func (c *Cache) newProxy() *httputil.ReverseProxy {
 func (c *Cache) passthrough(w http.ResponseWriter, r *http.Request, cl *client) {
 	if c.offline() {
 		writeStatus(w, r, c.unavailable())
+		return
+	}
+	if gvr, v, ok := c.filters(r); ok {
+		c.serveFiltered(w, r, cl, gvr, v)
 		return
 	}
 	c.proxy.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), clientKey{}, cl)))
