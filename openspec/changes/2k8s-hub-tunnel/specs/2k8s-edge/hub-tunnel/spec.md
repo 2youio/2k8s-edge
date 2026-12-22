@@ -40,7 +40,8 @@ SHALL NOT be reachable by name from the core.
 An edge→core stream SHALL reach only the kube-apiserver. 2k8s-hub SHALL copy its bytes without
 terminating the TLS inside, so the apiserver authenticates and authorizes the edge client's own
 credentials. 2k8s-hub's ServiceAccount SHALL hold no rights beyond `tokenreviews create`, reading
-EndpointSlices in `2k8s-edge`, patching Node status for `EdgeConnected`, and those later stages add by name (reading Nodes in S3).
+EndpointSlices in `2k8s-edge`, `nodes get` and `nodes list` and patching `nodes/status` for
+`EdgeConnected`, and those later stages add by name.
 
 #### Scenario: kubectl through the tunnel
 - **WHEN** a client on an edge runs `kubectl --server https://127.0.0.1:10550 get nodes` with a token of a ServiceAccount allowed to list nodes

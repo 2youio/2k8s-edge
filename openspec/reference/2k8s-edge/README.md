@@ -130,7 +130,7 @@ API rights to proxy, so nothing on the edge acts with a core component's rights 
 MetaServer writes made as cloudcore today. On GKE and AKS the hub also terminates the
 kubelet's own TLS and impersonates the node, because those providers give outside nodes no
 identity (D14). Its own rights are listed per stage: `tokenreviews`
-(S1), reading Nodes (S3), the Node condition `EdgeConnected` (S1, D13), approving edge serving CSRs (S2), patching pod
+(S1), reading Nodes (S1, S3), the Node condition `EdgeConnected` (S1, D13), approving edge serving CSRs (S2), patching pod
 tolerations (S7), cordon, drain, Node annotations, `spec.podCIDR` and the two CRDs (S8).
 
 Transport: WebSocket over TLS on one NLB port, with yamux streams inside, so an edge behind an

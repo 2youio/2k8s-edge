@@ -56,7 +56,8 @@ None. KubeEdge nodes are not touched.
 
 - New: `ke/2k8s-edge/{hub,kube-api}` (one Go module), images in ECR, build in `ke/build/build.sh`.
 - Installer: the DaemonSet, its headless Service and RBAC (`tokenreviews create`, read
-  EndpointSlices in `2k8s-edge`, `nodes/status patch`), a CA and serving certificate for the NLB name, the NLB listener
+  EndpointSlices in `2k8s-edge`, `nodes get` and `list` to compare `EdgeConnected` with what it
+  should be, `nodes/status patch`), a CA and serving certificate for the NLB name, the NLB listener
   and security group rule (`2k8s-create-nlb.sh`, `2k8s-core-install-tekton.sh`),
   `docs/secure-edge.md`.
 - No change for KubeEdge nodes or cloudcore.
