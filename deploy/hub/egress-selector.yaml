@@ -1,0 +1,11 @@
+# kube-apiserver's --egress-selector-config-file on each core node. Only "cluster" traffic, that
+# to nodes, pods, services and webhooks, goes through the node's own 2k8s-hub.
+apiVersion: apiserver.k8s.io/v1beta1
+kind: EgressSelectorConfiguration
+egressSelections:
+  - name: cluster
+    connection:
+      proxyProtocol: HTTPConnect
+      transport:
+        uds:
+          udsName: /var/snap/microk8s/common/2k8s-hub/egress.sock

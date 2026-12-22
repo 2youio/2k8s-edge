@@ -55,7 +55,7 @@ func TestStreamThroughPeer(t *testing.T) {
 	eventually(t, holderIs(b, "edge-0001", "core-a"))
 	eventually(t, func() bool { return b.peerSession("core-a") != nil })
 
-	c, err := b.DialNode(context.Background(), "edge-0001", tunnel.TargetKubelet)
+	c, err := b.dialKubelet("edge-0001")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,13 +84,13 @@ func TestForwardToUnheldNodeRefused(t *testing.T) {
 	}
 }
 
-func TestDialNodeWithoutPeerConnection(t *testing.T) {
+func TestDialKubeletWithoutPeerConnection(t *testing.T) {
 	p := newPKI(t)
 	a, b := startHub(t, p, "core-a", hubOpts{}), startHub(t, p, "core-b", hubOpts{})
 	a.SetPeers([]Peer{b.peer()}) // a→b only: b knows a's claims, but cannot reach a
 	nodeEdge(t, p, a, "edge-0001")
 	eventually(t, holderIs(b, "edge-0001", "core-a"))
-	if _, err := b.DialNode(context.Background(), "edge-0001", tunnel.TargetKubelet); err == nil {
+	if _, err := b.dialKubelet("edge-0001"); err == nil {
 		t.Fatal("dialled without a peer connection")
 	}
 }

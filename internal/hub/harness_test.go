@@ -39,17 +39,16 @@ func (p *pki) nodeCert(t *testing.T, node string) tls.Certificate {
 	return p.clusterCA.Issue(t, tunneltest.NodeLeaf(node)).TLS
 }
 
-// echoServer is a TCP server echoing every connection: a stand-in apiserver.
-func echoServer(t *testing.T) string {
+// serverTLS is the TLS config of the hub named name.
+func (p *pki) serverTLS(t *testing.T, name string) *tls.Config {
 	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	dir := t.TempDir()
+	cert, key := p.hubCA.Issue(t, tunneltest.Localhost(name)).Write(t, dir, "tls")
+	cfg, err := tunnel.ServerTLS(cert, key, tunneltest.Write(t, dir, "ca.crt", p.clusterCA.PEM))
 	if err != nil {
 		t.Fatal(err)
 	}
-	go func() {
-		_ = tunnel.AcceptAll(t.Context(), ln, func(c net.Conn) { _, _ = io.Copy(c, c); c.Close() })
-	}()
-	return ln.Addr().String()
+	return cfg
 }
 
 type testHub struct {
@@ -91,7 +90,7 @@ func startHub(t *testing.T, p *pki, name string, o hubOpts) *testHub {
 		bootstrapReviews(o.client)
 	}
 	if o.apiserver == "" {
-		o.apiserver = echoServer(t)
+		o.apiserver = tunneltest.EchoServer(t)
 	}
 	th := &testHub{metrics: prometheus.NewRegistry()}
 	var d net.Dialer
@@ -105,15 +104,9 @@ func startHub(t *testing.T, p *pki, name string, o hubOpts) *testHub {
 		Logger:        quiet,
 	})
 	th.Hub = h
-	dir := t.TempDir()
-	cert, key := p.hubCA.Issue(t, tunneltest.Localhost(name)).Write(t, dir, "tls")
-	tlsCfg, err := tunnel.ServerTLS(cert, key, tunneltest.Write(t, dir, "ca.crt", p.clusterCA.PEM))
-	if err != nil {
-		t.Fatal(err)
-	}
 	th.srv = httptest.NewUnstartedServer(h)
 	th.srv.Config.ErrorLog = log.New(io.Discard, "", 0)
-	th.srv.Listener = tls.NewListener(th.srv.Listener, tlsCfg)
+	th.srv.Listener = tls.NewListener(th.srv.Listener, p.serverTLS(t, name))
 	th.srv.Start()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -128,6 +121,11 @@ func startHub(t *testing.T, p *pki, name string, o hubOpts) *testHub {
 func (th *testHub) url() string { return "wss://" + th.srv.Listener.Addr().String() + tunnel.Path }
 
 func (th *testHub) peer() Peer { return Peer{Name: th.cfg.Name, Addr: th.peerAddr} }
+
+// dialKubelet opens a stream to a node's kubelet through any hub.
+func (th *testHub) dialKubelet(node string) (net.Conn, error) {
+	return th.dialNode(context.Background(), tunnel.Header{Target: tunnel.TargetKubelet, Node: node})
+}
 
 // dialEdge opens a raw tunnel (no reconnects) with cert or token.
 func dialEdge(t *testing.T, p *pki, th *testHub, cert *tls.Certificate, token string) (*yamux.Session, error) {

@@ -136,21 +136,21 @@ func TestBootstrapTunnel(t *testing.T) {
 	if n := len(a.reg.local); n != 0 {
 		t.Fatalf("bootstrap tunnel registered: %d claims", n)
 	}
-	if _, err := a.DialNode(context.Background(), "system:bootstrap:abcdef", tunnel.TargetKubelet); !errors.Is(err, ErrNotConnected) {
+	if _, err := a.dialKubelet("system:bootstrap:abcdef"); !errors.Is(err, ErrNotConnected) {
 		t.Fatalf("bootstrap tunnel reachable by name: %v", err)
 	}
 }
 
-func TestDialNodeLocal(t *testing.T) {
+func TestDialKubeletLocal(t *testing.T) {
 	p := newPKI(t)
 	a := startHub(t, p, "core-a", hubOpts{})
 	nodeEdge(t, p, a, "edge-0001")
-	c, err := a.DialNode(context.Background(), "edge-0001", tunnel.TargetKubelet)
+	c, err := a.dialKubelet("edge-0001")
 	if err != nil {
 		t.Fatal(err)
 	}
 	roundTrip(t, c, "exec")
-	if _, err := a.DialNode(context.Background(), "edge-0002", tunnel.TargetKubelet); !errors.Is(err, ErrNotConnected) {
+	if _, err := a.dialKubelet("edge-0002"); !errors.Is(err, ErrNotConnected) {
 		t.Fatalf("unknown node: %v", err)
 	}
 }

@@ -193,12 +193,10 @@ func (h *Hub) serveControl(st net.Conn) {
 
 // forwardToEdge carries a peer's stream to the edge whose tunnel this hub holds.
 func (h *Hub) forwardToEdge(hd tunnel.Header, st net.Conn) {
-	edge, err := tunnel.Relay(h.ctx, st, func(ctx context.Context) (net.Conn, error) {
-		return h.dialLocal(ctx, hd.Node, hd.Target)
-	})
+	edge, err := tunnel.Relay(h.ctx, st, func(ctx context.Context) (net.Conn, error) { return h.dialLocal(ctx, hd) })
 	if err != nil {
 		return
 	}
 	h.m.PeerForwards.WithLabelValues("in").Inc()
-	h.splice("core_to_edge", edge, st)
+	h.spliceToEdge(hd, edge, st)
 }

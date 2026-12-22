@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path"
 	"slices"
 	"strings"
@@ -257,10 +258,25 @@ func TestDaemonSet(t *testing.T) {
 	for _, m := range hubC.VolumeMounts {
 		mounts[m.MountPath] = true
 	}
-	for _, f := range []string{"/etc/2k8s-hub/tls/tls.crt", "/etc/2k8s-hub/peer/ca.crt", strings.TrimPrefix(hubC.Args[0], "--client-ca=")} {
+	args := map[string]string{}
+	for _, a := range hubC.Args {
+		name, value, _ := strings.Cut(a, "=")
+		args[name] = value
+	}
+	socket := args["--egress-socket"]
+	for _, f := range []string{"/etc/2k8s-hub/tls/tls.crt", "/etc/2k8s-hub/peer/ca.crt", args["--client-ca"], socket} {
 		if !mounts[path.Dir(f)] {
 			t.Errorf("%s is not mounted: %v", f, mounts)
 		}
+	}
+	// The apiserver opens the socket at its path on the host.
+	i := slices.IndexFunc(pod.Volumes, func(v corev1.Volume) bool { return v.HostPath != nil })
+	b, err := os.ReadFile("../../deploy/hub/egress-selector.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "udsName: " + path.Join(pod.Volumes[i].HostPath.Path, path.Base(socket)) + "\n"; !strings.Contains(string(b), want) {
+		t.Errorf("egress-selector.yaml has no %q", want)
 	}
 }
 
@@ -275,6 +291,9 @@ func TestRunBadFiles(t *testing.T) {
 	}
 	if err := run(context.Background(), []string{"-name", "a", "-leader-elect-lease-duration", "0"}); err == nil || !strings.Contains(err.Error(), "lease") {
 		t.Fatalf("a Lease of no time: %v", err)
+	}
+	if err := run(context.Background(), []string{"-name", "a", "-kubelet-proxy-listen", ":0"}); err == nil || !strings.Contains(err.Error(), "kubelet-proxy-user") {
+		t.Fatalf("a kubelet proxy for everyone: %v", err)
 	}
 	if err := run(context.Background(), []string{"-default-pod-cidr", "10.0.0.0/30"}); err == nil {
 		t.Fatal("a range without room accepted")

@@ -18,7 +18,7 @@ import (
 // Stream targets.
 const (
 	TargetAPIServer = "apiserver" // edge→core: the kube-apiserver
-	TargetKubelet   = "kubelet"   // core→edge: the node's kubelet (S3)
+	TargetKubelet   = "kubelet"   // core→edge: the node's kubelet
 	TargetControl   = "control"   // hub→hub: registry messages
 )
 
@@ -37,6 +37,8 @@ type Header struct {
 	Target string `json:"target"`
 	// Node names the edge a hub→hub stream is forwarded to.
 	Node string `json:"node,omitempty"`
+	// Expendable streams, such as metrics scrapes, are not waited for by a hub that stops.
+	Expendable bool `json:"expendable,omitempty"`
 }
 
 // Reply answers a Header; an empty Error admits the stream.

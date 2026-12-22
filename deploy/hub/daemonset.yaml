@@ -16,6 +16,8 @@ spec:
 apiVersion: apps/v1
 kind: DaemonSet
 metadata:
+  # Webhooks with failurePolicy Fail must leave out this namespace: the apiserver calls them
+  # through the hub, and so could not create the hub's pod again.
   name: 2k8s-hub
   namespace: 2k8s-edge
   labels:
@@ -36,7 +38,7 @@ spec:
       serviceAccountName: 2k8s-hub
       hostNetwork: true
       priorityClassName: system-node-critical
-      # The drain of the tunnels takes 60 s.
+      # The drain of the tunnels and open streams takes 60 s.
       terminationGracePeriodSeconds: 90
       affinity:
         nodeAffinity:
@@ -59,6 +61,8 @@ spec:
           image: 2k8s-hub
           args:
             - --client-ca=/etc/2k8s-hub/cluster/ca.crt
+            # Named in egress-selector.yaml.
+            - --egress-socket=/run/2k8s-hub/egress.sock
           env:
             - name: NODE_NAME
               valueFrom:
@@ -104,6 +108,8 @@ spec:
             - name: cluster-ca
               mountPath: /etc/2k8s-hub/cluster
               readOnly: true
+            - name: egress
+              mountPath: /run/2k8s-hub
       volumes:
         - name: tls
           secret:
@@ -117,3 +123,9 @@ spec:
         - name: cluster-ca
           configMap:
             name: kube-root-ca.crt
+        # The core install makes it, owner 65532:65532 and mode 0700. Who can open the socket in it
+        # reaches all that this node can, and the edges' kubelets; the apiserver is root.
+        - name: egress
+          hostPath:
+            path: /var/snap/microk8s/common/2k8s-hub
+            type: Directory

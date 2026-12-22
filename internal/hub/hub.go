@@ -54,6 +54,8 @@ type tunnelConn struct {
 	id     Identity
 	sess   *yamux.Session
 	reason atomic.Pointer[string]
+	// streams counts those to the edge that Drain waits for.
+	streams atomic.Int64
 }
 
 // close ends the tunnel for reason. On a dead connection it can block for seconds.
@@ -76,6 +78,9 @@ type Hub struct {
 
 	draining atomic.Bool // set under mu: no tunnel is added after that
 
+	egress      atomic.Int64  // the CONNECT streams that Drain waits for
+	streamEnded chan struct{} // wakes Drain
+
 	mu      sync.Mutex // also held from a change of claims until the peers' dirty sets have it
 	tunnels map[*tunnelConn]struct{}
 	byNode  map[string]*tunnelConn
@@ -91,6 +96,8 @@ func New(cfg Config) *Hub {
 		tunnels: map[*tunnelConn]struct{}{},
 		byNode:  map[string]*tunnelConn{},
 		peers:   map[string]*peerClient{},
+
+		streamEnded: make(chan struct{}, 1),
 	}
 	h.m = newMetrics(cfg.Registerer, h)
 	h.ctx, h.cancel = context.WithCancel(context.Background())
@@ -263,35 +270,62 @@ func (h *Hub) splice(direction string, edge, core net.Conn) {
 	tunnel.Splice(edge, core, h.m.Bytes.WithLabelValues("up"), h.m.Bytes.WithLabelValues("down"))
 }
 
-// dialLocal opens a stream to target on node's edge if this hub holds its tunnel.
-func (h *Hub) dialLocal(ctx context.Context, node, target string) (net.Conn, error) {
-	h.mu.Lock()
-	t := h.byNode[node]
-	h.mu.Unlock()
+// hold has Drain wait for a stream, counted in n, until release is called.
+func (h *Hub) hold(n *atomic.Int64) (release func()) {
+	n.Add(1)
+	return func() {
+		n.Add(-1)
+		select {
+		case h.streamEnded <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// dialLocal opens a stream to hd.Node's edge if this hub holds its tunnel.
+func (h *Hub) dialLocal(ctx context.Context, hd tunnel.Header) (net.Conn, error) {
+	t := h.localTunnel(hd.Node)
 	if t == nil {
 		return nil, ErrNotConnected
 	}
-	return tunnel.Open(ctx, t.sess, tunnel.Header{Target: target})
+	return tunnel.Open(ctx, t.sess, tunnel.Header{Target: hd.Target})
 }
 
-// DialNode opens a stream to target on node's edge, through the peer holding its tunnel if need be.
-func (h *Hub) DialNode(ctx context.Context, node, target string) (net.Conn, error) {
-	holder, ok := h.reg.Holder(node)
+// localTunnel returns the node's tunnel, nil if this hub does not hold it.
+func (h *Hub) localTunnel(node string) *tunnelConn {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.byNode[node]
+}
+
+// dialNode is dialLocal, or the same through the peer holding the node's tunnel. Its
+// streams go to spliceToEdge, which counts them.
+func (h *Hub) dialNode(ctx context.Context, hd tunnel.Header) (net.Conn, error) {
+	holder, ok := h.reg.Holder(hd.Node)
 	if !ok {
 		return nil, ErrNotConnected
 	}
 	if holder == h.cfg.Name {
-		return h.dialLocal(ctx, node, target)
+		return h.dialLocal(ctx, hd)
 	}
 	sess := h.peerSession(holder)
 	if sess == nil {
-		return nil, fmt.Errorf("no connection to peer %s holding %s", holder, node)
+		return nil, fmt.Errorf("no connection to peer %s, which holds its tunnel", holder)
 	}
-	c, err := tunnel.Open(ctx, sess, tunnel.Header{Target: target, Node: node})
+	c, err := tunnel.Open(ctx, sess, hd)
 	if err == nil {
 		h.m.PeerForwards.WithLabelValues("out").Inc()
 	}
 	return c, err
+}
+
+// spliceToEdge copies between a stream to hd.Node's edge and its opener. Unless it is
+// expendable, Drain leaves the tunnel it runs in for last.
+func (h *Hub) spliceToEdge(hd tunnel.Header, edge, core net.Conn) {
+	if t := h.localTunnel(hd.Node); t != nil && !hd.Expendable {
+		defer h.hold(&t.streams)()
+	}
+	h.splice("core_to_edge", edge, core)
 }
 
 // peerSession returns the connection to a peer hub, nil while there is none.
@@ -304,25 +338,45 @@ func (h *Hub) peerSession(peer string) *yamux.Session {
 	return nil
 }
 
-// Drain stops taking tunnels and closes the held ones spread evenly over d (T4).
-// If ctx ends first, the rest are closed at once.
+// Drain stops taking tunnels and closes the held ones spread evenly over d (T4), those
+// with streams last; then it waits for the rest of d while CONNECT streams are open.
+// If ctx ends first, what is left is closed at once.
 func (h *Hub) Drain(ctx context.Context, d time.Duration) {
 	list := h.stopTaking()
-	h.log.Info("draining", "tunnels", len(list), "over", d)
-	if len(list) == 0 {
-		return
-	}
-	step := time.NewTicker(max(d/time.Duration(len(list)), 1))
-	defer step.Stop()
-	var wg sync.WaitGroup
-	for i, t := range list {
-		if i > 0 {
-			select {
-			case <-step.C:
-			case <-ctx.Done():
-			}
+	h.log.Info("draining", "tunnels", len(list), "streams", h.egress.Load(), "over", d)
+	next := time.Now()
+	deadline, step := next.Add(d), d/time.Duration(max(len(list), 1))
+	wait := func(until time.Time) (over bool) {
+		left := time.Until(until)
+		if left <= 0 || ctx.Err() != nil {
+			return true
 		}
+		select {
+		case <-time.After(left):
+		case <-h.streamEnded:
+		case <-ctx.Done():
+		}
+		return false
+	}
+	var wg sync.WaitGroup
+	for len(list) > 0 {
+		// The latest time that still leaves a step before each of the others.
+		due := deadline.Add(-step * time.Duration(len(list)-1))
+		i := slices.IndexFunc(list, func(t *tunnelConn) bool { return t.streams.Load() == 0 })
+		if i < 0 {
+			i = 0
+		} else if next.Before(due) {
+			due = next
+		}
+		if !wait(due) {
+			continue // a stream may have ended or begun
+		}
+		t := list[i]
+		list = slices.Delete(list, i, i+1)
+		next = time.Now().Add(step)
 		wg.Go(func() { t.close(reasonDrain) }) // a stalled edge must not delay the others
+	}
+	for h.egress.Load() > 0 && !wait(deadline) {
 	}
 	wg.Wait()
 }

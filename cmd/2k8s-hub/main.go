@@ -60,10 +60,11 @@ func run(ctx context.Context, args []string) error {
 		apiserver   = fs.String("apiserver", "127.0.0.1:16443", "kube-apiserver address for edge streams")
 		health      = fs.String("health-listen", ":10445", "readiness and metrics listener")
 		kubeconfig  = fs.String("kubeconfig", "", "kubeconfig; in-cluster config when empty")
-		drain       = fs.Duration("drain", 60*time.Second, "spread of tunnel closes on stop")
+		drain       = fs.Duration("drain", 60*time.Second, "spread of tunnel closes on stop, and the time open streams have to end")
 		debounce    = fs.Duration("debounce", 30*time.Second, "time a tunnel state must hold before EdgeConnected is written")
 		settle      = fs.Duration("controllers-delay", 45*time.Second, "time for the edges to be back before this hub may lead the controllers")
 		lease       = fs.Duration("leader-elect-lease-duration", 15*time.Second, "time after which the controllers of a dead leader move to another hub")
+		egress      = addEgressFlags(fs)
 
 		defaultRange netip.Prefix
 	)
@@ -81,6 +82,9 @@ func run(ctx context.Context, args []string) error {
 	}
 	if *lease < time.Second { // a Lease holds whole seconds
 		return errors.New("--leader-elect-lease-duration must be 1s or more")
+	}
+	if err := egress.validate(); err != nil {
+		return err
 	}
 	log := slog.With("hub", *name)
 
@@ -124,7 +128,7 @@ func run(ctx context.Context, args []string) error {
 	})
 	defer h.Close()
 
-	errc := make(chan error, 4)
+	errc := make(chan error, 6)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/readyz", func(w http.ResponseWriter, _ *http.Request) {
@@ -154,6 +158,10 @@ func run(ctx context.Context, args []string) error {
 	watchCtx, stopWatch := context.WithCancel(context.Background())
 	defer stopWatch()
 	go func() { errc <- hub.WatchPeers(watchCtx, client, *namespace, *peerService, *peerPort, h.SetPeers) }()
+
+	if err := egress.serve(watchCtx, h, client, tunnelTLS, errc); err != nil {
+		return err
+	}
 
 	// They stop as soon as this hub does, for another to lead during the drain.
 	leadCtx, stopLeading := context.WithCancel(ctx)
