@@ -9,7 +9,10 @@
 ## 2. Runs
 
 - [ ] 2.1 1000 edges, all scenarios
-- [ ] 2.2 3000, 5000, 10 000, until a step fails
+- [ ] 2.2 The hub's write to its own Node before a new kubelet connection (D4), with 1000 edges scraped by metrics-server and by
+  Prometheus, through the shared port and through `--kubelet-proxy-listen`: writes/s per hub (at most 10), what they cost the
+  apiserver, k8s-dqlite and all who watch Nodes, the added time per connection, and connections refused after 5 s
+- [ ] 2.3 3000, 5000, 10 000, until a step fails
 
 ## 3. Outcome
 

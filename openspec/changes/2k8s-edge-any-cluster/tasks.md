@@ -25,12 +25,20 @@
 ## 5. Tests
 
 - [x] 5.1 Unit tests for each scenario that needs no cluster
-- [x] 5.2 CI on kind and k3s, three Kubernetes versions, an edge behind NAT; logs kept on failure
+- [x] 5.2 CI on kind and k3s, four Kubernetes versions, an edge behind NAT; logs kept on failure
 - [x] 5.3 The `quick` profile of S13 on the kind cluster
-- [ ] 5.4 Kubernetes 1.34 too, on kind, k3s and MicroK8s: written, not run yet
-- [ ] 5.5 The shared port on kind, k3s and MicroK8s; two nodes with one address: written, not run yet
+- [x] 5.4 Kubernetes 1.34 too, on kind, k3s and MicroK8s
+- [x] 5.5 The shared port on kind, k3s and MicroK8s; two nodes with one address
 
 ## Verified on real clusters
+
+CI run 51142913196, commit 2d6274f, kind and k3s with Kubernetes 1.34 to 1.37 and MicroK8s 1.34, all with the shared port and
+one manifest:
+
+- [x] Install, join, a pod, a Service, `exec`, `logs -f`, `port-forward`, the hub's checks, the outage, reconnect, removal
+- [x] In an outage: a restart of the edge's host, after which the Service on the node answers
+- [x] Two sites and a node in none (kind 1.37)
+- [x] Two nodes with one address: both refused with condition and event, and the one left works again (kind 1.37)
 
 The runs below are from before the shared port: exec, logs and port-forward went through the egress selector or virtual addresses.
 
@@ -45,10 +53,5 @@ CI run 51101894609, commit 25706ad, the same and MicroK8s 1.35:
 - [x] A restart of the kubelet leaves the containers as they were, connected and in an outage
 - [x] In an outage: a container that dies comes back
 
-Not passed or not reached yet:
-
-- [ ] In an outage: a restart of the edge's host. Services on the node were dead after it; see O4 of `2k8s-kube-api-offline`
-- [ ] Two sites and a node in none
-- [ ] MicroK8s to the end, in a job that may fail
-
-Unit tests only: IPv6 addresses, a watch that is behind, a cluster without a signer.
+Not verified on a cluster: IPv6 addresses, a watch that is behind and a cluster without a signer (unit tests only); metrics-server
+through the shared port; the rule beside Cilium, Calico's eBPF mode, and kube-proxy with IPVS or nftables.
