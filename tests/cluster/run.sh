@@ -513,8 +513,13 @@ kubectl delete apiservice/v1alpha1.test.2you.io validatingwebhookconfiguration/f
 
 step "logs -f"
 kubectl logs -f --tail=1 ticker >"$work/ticker" &
-five_ticks() { [ "$(grep -c '^tick' "$work/ticker")" -ge 5 ]; }
-wait_for 30 five_ticks
+five_ticks() { [ "$(grep -c '^tick' "$1")" -ge 5 ]; }
+wait_for 30 five_ticks "$work/ticker"
+kill $! 2>/dev/null || :
+
+step "attach"
+kubectl attach ticker >"$work/attached" &
+wait_for 30 five_ticks "$work/attached"
 kill $! 2>/dev/null || :
 
 step "port-forward"
@@ -530,6 +535,16 @@ step "what 2k8s-hub says of the cluster"
 for check in KubeletAccess PodAccess NodeCertificates PodCertificates Authorization; do
     wait_for 180 kubectl -n 2k8s-edge wait --for="condition=edge.2you.io/$check" pod -l app.kubernetes.io/name=2k8s-hub --timeout=5s
 done
+
+step "kubectl top, with metrics-server on the network of the core's host"
+# shellcheck source=/dev/null
+. "$here/metrics-server.sh"
+metrics_server '{op: add, path: /spec/template/spec/hostNetwork, value: true}' \
+    '{op: add, path: /spec/template/spec/containers/0/args/-, value: --kubelet-insecure-tls}' \
+    '{op: replace, path: /spec/template/spec/containers/0/ports/0/containerPort, value: 4443}' \
+    '{op: add, path: /spec/template/spec/containers/0/args/-, value: --secure-port=4443}' # the host's kubelet has 10250
+wait_for 180 tops edge-1 web
+no_metrics_server
 
 step "a restart of the kubelet"
 containers() { on_edge crictl ps -q --no-trunc | sort; }
