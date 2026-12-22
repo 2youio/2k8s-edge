@@ -67,7 +67,7 @@ case $(failure_of broken) in *RolledBack*) ;; *) fail "broken failed for another
 same_containers
 
 kubectl apply -f dist/2k8s-edge-host-step.yaml
-# host_step <revision> <script> makes the PodTemplate.
+# host_step <revision> <script, one line> makes the PodTemplate.
 host_step() {
     kubectl apply -f - <<END
 apiVersion: v1
@@ -81,7 +81,11 @@ template:
     containers:
       - name: step
         image: docker.io/curlimages/curl:8.24.0 # it is there already
-        command: [sh, -c, "$2"]
+        command:
+          - sh
+          - -c
+          - |-
+            $2
         terminationMessagePolicy: FallbackToLogsOnError
         securityContext: {privileged: true, runAsUser: 0}
         env:
