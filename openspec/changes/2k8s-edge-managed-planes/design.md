@@ -35,14 +35,37 @@ Cross-stage decisions are in `openspec/reference/2k8s-edge/README.md` (D14 for t
 - Not yet read: the AKS flex node docs on Microsoft Learn (task 1.4), and which address GKE's
   Konnectivity agents dial.
 
-## M1 — Virtual addresses, not real ones
+## M1 — Private node addresses and a route, not real addresses
 
-A managed control plane dials the Node's `InternalIP` (its preferred-address list is the
+**Not built.** A managed control plane dials the Node's `InternalIP` (its preferred-address list is the
 provider's). Edge addresses are behind NAT, can repeat between sites, and are not routable from
-the provider's network. A virtual address per node, routed to the hubs, fixes all three, and
-cloudcore did the same: every edge advertised a port that core nodes DNAT-ed to cloudstream.
-kubelet accepts `--node-ip` only for an address on a local interface [i], so `2k8s-kube-api`
-puts it on a dummy interface. Traffic to it from the edge itself stays local.
+the provider's network. A private address per node, given by 2k8s-hub and routed to the hubs, fixes all three. kubelet accepts
+`--node-ip` only for an address on a local interface [i], so `2k8s-kube-api` puts it on a dummy interface. Traffic to it
+from the edge itself stays local.
+
+- **Reused from D4:** the shared kubelet port, the lookup by address, the wait for the watch, the tunnel. The route replaces the
+  rule. The hub gives the address, in a label that kubelets cannot write, so equal addresses and false claims do not arise.
+- **The range** is a setting. On EKS remote node networks must be in RFC 1918 or 100.64.0.0/10 [v: AWS docs], so 198.18.0.0/16
+  cannot be used; it must not overlap the VPC, the Services and the pods.
+- **What shows the private address instead of the real one:** `status.hostIP`; the IP of hostNetwork pods and the endpoints made
+  of them, which work on that node only; the addresses that NodePorts are served on (Q9); a CNI that detects a node's address by its
+  `InternalIP`, such as Calico with `kubernetes-internal-ip`, which must use another method.
+
+### The alternative: the hub's own address
+
+**Not built.** The Node's `InternalIP` is the address of a hub's host, the kubelet's port is one of its own per node, as in option A2 of
+`2k8s-edge-any-cluster`, and the hub listens on that port.
+
+| | Private addresses and a route | The hub's address |
+|---|---|---|
+| Needs of the provider | routes that we may change | only that the control plane reaches the hubs' hosts on the ports |
+| hostNetwork pods, `hostIP` | the node's private address | the hub's host: endpoints lead to the wrong machine |
+| A hub goes | the route moves | every Node with its address changes, and its certificate if the apiserver checks them |
+| Kubelet | `--node-ip` | `--cloud-provider=external`, whose taint the hub must remove [v] |
+| Exposure | what the route lets in | up to a port per node on the hub's host |
+| Certificates | for the node's own address | for a core host's address, which lets an edge pose as that host |
+
+The first is the plan. The second is for a provider on which no route can be made. Task 1.1 tries the first on EKS.
 
 ## M2 — EKS routes: one prefix per hub, moved on failure
 
@@ -84,11 +107,11 @@ any other work for that provider.
 | `system:node:<name>` from an IAM role session (`HYBRID_LINUX` access entry) | AWS [v] |
 | No cloud controller deleting the Node | AWS [v] |
 | The control plane's ENIs in the cluster VPC, which follow its route tables | AWS [v] |
-| Remote node network setting naming the virtual range | AWS setting, applied by the core install [i: needed for the control plane to send to it] |
+| Remote node network setting naming the private range | AWS setting, applied by the core install [i: needed for the control plane to send to it] |
 | Kubelet, containerd, CNI (Calico edge), kube-proxy on the node | ours (S2, S8), not `nodeadm` |
 | Roles Anywhere session and EKS token | `2k8s-kube-api` [?: the token format is the presigned STS URL that `aws eks get-token` makes; check it against the EKS authenticator] |
-| Routes from the virtual range to the hubs, prefix moves on hub loss | 2k8s-hub (M2) |
-| `:10250` on virtual addresses into the tunnel | 2k8s-hub (M1) |
+| Routes from the private range to the hubs, prefix moves on hub loss | 2k8s-hub (M2) |
+| `:10450` on private addresses into the tunnel | 2k8s-hub (M1) |
 
 AWS's own path (`nodeadm`, the SSM agent or `aws_signing_helper`, a VPN or Direct Connect to
 routable node networks) is replaced end to end. Only the identity and the billing stay AWS's.
@@ -113,7 +136,7 @@ worker nodes, while Azure runs the control plane. They have been in public previ
 They began as `Azure/aks-flex`, archived in June 2026 in favour of `Azure/AKSFlexNode` (not read).
 
 What 2k8s-edge takes from them is the node identity, as with EKS (M5). If the overlay is dialled from
-the node and needs nothing inbound (the write-up's routed-connectivity requirement suggests not), it may also carry kubelet traffic without our virtual address
+the node and needs nothing inbound (the write-up's routed-connectivity requirement suggests not), it may also carry kubelet traffic without our private address
 (R2); the spike (task 1.3) decides. They give no caching proxy, site-local filtering or long
 offline operation, so `2k8s-kube-api` stays.
 

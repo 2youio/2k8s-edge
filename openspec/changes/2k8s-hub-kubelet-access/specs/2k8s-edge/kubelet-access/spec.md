@@ -31,22 +31,40 @@ certificate as it does on a core node.
 - **WHEN** a stream reaches the kubelet without the apiserver's client certificate
 - **THEN** the kubelet refuses it with 401
 
-### Requirement: The apiserver's egress goes through the local 2k8s-hub
-Each core node's kube-apiserver SHALL send its `cluster` egress through the 2k8s-hub on the same
-node. 2k8s-hub SHALL send targets naming a 2k8s-edge node into that node's tunnel, and SHALL dial
-every other target directly, so webhooks, service and pod proxies and KubeEdge nodes keep working.
+### Requirement: One port leads to the local 2k8s-hub
+All 2k8s-edge kubelets SHALL listen on one port, a setting that is not 10250, and their Nodes SHALL keep their real
+`InternalIP`. What a control plane host's own processes dial at that port SHALL go to the 2k8s-hub on the same host, which
+SHALL send it into the tunnel of the edge node whose first `InternalIP` was dialled. No flag of the apiserver SHALL be needed.
 
 #### Scenario: Webhook
-- **WHEN** the apiserver calls an admission webhook whose Service runs on a core node
-- **THEN** the call succeeds through 2k8s-hub's direct dial
+- **WHEN** the apiserver calls an admission webhook whose Service has the shared port and runs on a core node
+- **THEN** kube-proxy's rule applies first, and the call does not go through 2k8s-hub
 
 #### Scenario: KubeEdge node in the same cluster
 - **WHEN** an operator runs `kubectl logs` on a pod of a KubeEdge node
 - **THEN** it works as before this change
 
-#### Scenario: Local 2k8s-hub down
-- **WHEN** the 2k8s-hub on one core node is not running
-- **THEN** only that node's apiserver loses its cluster egress, and the NLB health check takes that apiserver out until 2k8s-hub is back
+#### Scenario: Local 2k8s-hub removed
+- **WHEN** 2k8s-hub is removed from a control plane host
+- **THEN** its rule is gone from that host, and only connections to edge kubelets from that host fail
+
+### Requirement: An address leads to one node or to none
+2k8s-hub SHALL refuse connections to an address that is the first `InternalIP` of more than one 2k8s-edge node, and SHALL
+name these nodes in its log and in an event and a condition of each. A new connection SHALL go only to the node that has the
+address after all changes of Nodes made before that connection. Open connections SHALL end when the hub learns that their address went to
+another node.
+
+#### Scenario: Two nodes with one address
+- **WHEN** `edge-0002` reports the `InternalIP` of `edge-0001`
+- **THEN** exec fails on both, and both have the condition `EdgeKubeletUnreachable` that names both
+
+#### Scenario: One of them is gone
+- **WHEN** the Node `edge-0002` is then deleted
+- **THEN** exec on `edge-0001` works again
+
+#### Scenario: Watch behind
+- **WHEN** an address has moved to another node and the hub's watch does not show it yet
+- **THEN** a new connection to it waits, and is refused if the watch stays behind for 5 s
 
 ### Requirement: Resource metrics of 2k8s-edge nodes
 `kubectl top node` and `kubectl top pod` SHALL report 2k8s-edge nodes and their pods.

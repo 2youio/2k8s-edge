@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Upgrading a KubeEdge cluster adds 2k8s-edge beside KubeEdge
-Upgrading a KubeEdge cluster to a 2k8s-edge build SHALL install 2k8s-hub, the egress selector and
+Upgrading a KubeEdge cluster to a 2k8s-edge build SHALL install 2k8s-hub and
 the 2k8s-edge CRDs, SHALL keep cloudcore and every KubeEdge node running as before, and SHALL NOT
 convert any node.
 

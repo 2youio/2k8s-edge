@@ -8,7 +8,7 @@
 
 ## 2. Coexistence
 
-- [ ] 2.1 Core install on a KubeEdge cluster: 2k8s-hub, egress selector, CRDs beside cloudcore; no node touched
+- [ ] 2.1 Core install on a KubeEdge cluster: 2k8s-hub, CRDs beside cloudcore; no node touched
 - [ ] 2.2 NodeGroup ↔ site and zone sync controller in 2k8s-hub; `Site` objects
 - [ ] 2.3 KubeEdge-only DaemonSets select `edge-agent notin (2k8s-edge)`; edge DaemonSets keep one template
 - [ ] 2.4 New nodes join as 2k8s-edge on a mixed cluster; KubeEdge nodes keep today's node upgrade

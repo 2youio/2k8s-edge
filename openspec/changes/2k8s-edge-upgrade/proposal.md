@@ -14,7 +14,7 @@ cluster upgrades.
 ## What Changes
 
 - **A cluster upgrade to a 2k8s-edge build adds 2k8s-edge beside KubeEdge.** It installs
-  2k8s-hub, the egress selector and the CRDs, and converts no node. cloudcore, iptables-manager
+  2k8s-hub and the CRDs, and converts no node. cloudcore, iptables-manager
   and the NLB ports 10000-10004 stay in place.
 - **Nodes convert one by one, through the API (D12).** An operator, or the provisioning API,
   creates an `EdgeNodeUpgrade` in conversion mode that names the nodes. That can be one node, a

@@ -86,8 +86,8 @@ From a survey of `main`; file:line refs are where each was read [v: read].
  │ kubelet ─┐                    │                   │        ┌─ peer mesh ─┐            │
  │ pods  ───┤→ 2k8s-kube-api ════╪═ one TLS tunnel ═▶│ NLB → 2k8s-hub ──TLS──▶ apiserver │
  │          │   cache, filters   │  (edge dials out) │         ▲                        │
- │ kubelet :10250 ◀──────────────╪════ reverse ══════│─────────┘ HTTP CONNECT           │
- │ containerd                    │     streams       │   (apiserver egress selector)    │
+ │ kubelet :10450 ◀──────────────╪════ reverse ══════│─────────┘ :10450, any address    │
+ │ containerd                    │     streams       │   (nftables rule on the host)    │
  └───────────────────────────────┘                   └──────────────────────────────────┘
 ```
 
@@ -97,9 +97,8 @@ From a survey of `main`; file:line refs are where each was read [v: read].
   no plaintext API traffic (D2).
 - **Every hub active** (R11): the NLB spreads edges over the hubs; the hubs tell each other which
   tunnels each holds and forward streams to the holder (D9).
-- **The kubelet API through the apiserver's egress selector** (R3): kube-apiserver sends its
-  `cluster` egress as HTTP CONNECT to the 2k8s-hub on its own node; 2k8s-hub sends an edge node's
-  target into its tunnel and dials anything else directly (D4).
+- **The kubelet API through one port of all edge kubelets** (R3): what a control plane host dials at that
+  port goes to the 2k8s-hub on the same host, which finds the edge node by the address dialled (D4).
 - **Caching, discovery, site-local, offline: all in `2k8s-kube-api`** (R4–R8). Each local client's
   requests go upstream with that client's own credentials, so the real apiserver authorizes
   them; the cache answers a client only with what was fetched for the same identity (D5).
@@ -163,20 +162,28 @@ plane. Revisit if MicroK8s is ever replaced by a kubeadm control plane. Whether 
 kube-controller-manager signs kubelet client CSRs and its apiserver accepts bootstrap tokens is
 the first task of S2 [?].
 
-### D4 — kube-apiserver reaches kubelets through the egress selector, by node name
+### D4 — kube-apiserver reaches kubelets by one port of all edge nodes
 
-kube-apiserver's `--egress-selector-config-file` sends `cluster` traffic through an HTTP CONNECT
-proxy over a Unix socket; each core node's apiserver uses its own node's 2k8s-hub. Edge InternalIPs
-can repeat between sites, so the CONNECT target must be the node name:
-`--kubelet-preferred-address-types=Hostname,InternalIP,…` with each kubelet's hostname set to its
-node name. Core nodes' targets are dialled directly. The installer already edits
-`args/kube-apiserver` on each core node [v: `2k8s-core-install-tekton.sh:909-931`]; whether
-kubelite honours the egress selector is the first task of S3 [?]. Fallback: the DNAT scheme
-cloudcore uses today (a per-node port on core nodes).
+Decided 2026-12-22, for all clusters whose control plane hosts we have. Edge nodes keep their real `InternalIP`. All
+their kubelets have one port, 10450 by default and never 10250. On each control plane host one static nftables rule
+sends what the host dials at that port, at any address, to its own 2k8s-hub, which finds the node by the address. No flag of
+the apiserver is needed, one manifest serves all clusters, and TLS runs from end to end.
 
-The egress selector also carries the apiserver's traffic to webhooks and service proxies, so
-2k8s-hub on every core node is on that path: its failure on one node takes only that node's
-apiserver's cluster egress down, and that apiserver's NLB health check with it. S3 measures it.
+It replaces two ways that had been built: the egress selector, which needs apiserver flags and puts the hub on the
+path of all webhooks and aggregated APIs, and virtual node addresses, which hide the real `InternalIP`.
+
+- **The port.** No distribution uses 10450 and IANA has not assigned it [v: registry, 10444 to 10499]. NodePorts and
+  Linux' outgoing ports are above it. The rule runs after kube-proxy's, so Services with this port still work.
+- **Two nodes with one address are both refused**, with an error, an event and a condition that name them. Only the first
+  `InternalIP` counts, so a node that was taken over can hit one other at a time.
+- **An address that moves.** The apiserver may know before the hub's watch does. The hub cannot see whom the apiserver
+  wants: there is no name in the TLS handshake with an address, and TLS 1.3 encrypts the kubelet's certificate. So before each new
+  connection it writes a mark to its own Node and waits until its watch shows it: all earlier changes are then known. It
+  closes open connections whose address went to another node.
+- **What is left**, and what an operator can do, is in `docs/requirements.md`: a taken-over node can cut the kubelet API of
+  one other, and can get requests on a connection already open until the hub hears of the change.
+- **Not built, an option:** a port of its own per node, for clusters whose addresses repeat or that want no trust in reported
+  addresses. See the design.md of `2k8s-edge-any-cluster`.
 
 ### D5 — The cache is keyed by identity, and verified offline by signature
 
@@ -315,7 +322,7 @@ protobuf). KubeEdge's NodeGroup goes away in S9 (D11).
 2k8s-edge does not speak KubeEdge's protocols, does not read its CRDs, and joins no KubeEdge
 node. A KubeEdge cluster still gets to 2k8s-edge without a new cluster (S9):
 
-- **The cluster upgrade only adds 2k8s-edge.** 2k8s-hub, the egress selector and the CRDs are
+- **The cluster upgrade only adds 2k8s-edge.** 2k8s-hub and the CRDs are
   installed beside cloudcore, and no node changes.
 - **Nodes convert one by one, on request.** An `EdgeNodeUpgrade` in conversion mode names one node,
   a list or a selector. Each node is drained, switched by a Job pinned to it (no ssh, D12), and
@@ -390,7 +397,7 @@ its hosts. What carries over and what does not (sources in S11's design.md, read
 |---|---|---|---|
 | Tunnel, cache, discovery, site-local, offline, CRDs, APF | unchanged | unchanged | unchanged |
 | 2k8s-hub | worker nodes behind an NLB | worker nodes behind a GCP LB | worker nodes behind an Azure LB |
-| Kubelet access (D4 needs apiserver flags) | virtual node address routed by VPC route tables; the control plane reaches the VPC through its ENIs [v: EKS Hybrid Nodes networking] | virtual address; the control plane reaches nodes over Konnectivity [v: GKE cluster trust]; the route to the hubs [?] | virtual address; the path [?] |
+| Kubelet access (D4 needs the control plane's hosts); **not built** | private node address given by the hub, routed by VPC route tables; the control plane reaches the VPC through its ENIs [v: EKS Hybrid Nodes networking] | private address; the control plane reaches nodes over Konnectivity [v: GKE cluster trust]; the route to the hubs [?] | private address; the path [?] |
 | Node identity (S2 needs bootstrap tokens and the CSR signer) | Hybrid Nodes: IAM Roles Anywhere, `HYBRID_LINUX` access entry, `system:node:<name>` [v: EKS docs] | none for outside machines [v: not in GKE docs]; from 1.37.2-gke.1606000 new clusters default to control-plane node creation, where "an admission controller rejects any requests from the `kubelet` to create the `Node` object" [v: GKE control-plane-node-creation] → 2k8s-hub impersonates the node, and the Node must be created some other way [?] | flex nodes, public preview since 2026-09-22: on-premises, edge or other regions, joined with managed identity, Azure Arc or a service principal, "over an encrypted overlay network" [v: AKS blog and portal post]; who dials whom, and what the control plane needs to reach [?] |
 | Provider deletes Nodes with no VM | no: "there is no CCM for hybrid nodes"; their providerID is `eks-hybrid:///…` [v: EKS hybrid-nodes-concepts-kubernetes] | the gate [?] | flex nodes have none by design [i] |
 
@@ -401,7 +408,7 @@ So:
   infrastructure, including AWS Regions, AWS Local Zones, AWS Outposts, or in other clouds, is not
   supported" [v: EKS hybrid-nodes-overview]. Our EC2 edge hosts therefore cannot be supported
   Hybrid Nodes (Q10); bare metal and OpenShift VMs on premises can. Its only network demand, inbound
-  10250 from the control plane, is met by a virtual address the hubs own, not the edge's real one.
+  10250 from the control plane, is met by a private address the hubs own, not the edge's real one.
 - **EKS costs per edge.** Hybrid Nodes are billed per vCPU-hour from join to removal: $0.020 for
   the first 576 000 vCPU-hours a month per region, falling in tiers to $0.006, with nodes over 32
   vCPUs billed as 32. That is about $117 a month for an 8-vCPU edge, and at most about $467 for
@@ -411,15 +418,20 @@ So:
   not read].
 - **AKS: likely, through flex nodes** (preview). They are AKS's Hybrid Nodes and give edges a
   documented identity. Whether their overlay meets R2 (the node dials out, nothing inbound), or
-  whether the virtual-address path is still needed, is the spike's question.
+  whether the private-address path is still needed, is the spike's question.
 - **GKE: possible only against the provider.** It has no outside nodes. Newer clusters even
   refuse kubelet-created Nodes, so on top of the impersonating hub (D2 does not hold there), the
   Node must be created another way, and GKE must leave it alone. A 24-hour spike answers that
   yes or no before any build work.
-- **The kubelet path becomes pluggable.** MicroK8s keeps the egress selector (D4). Managed planes
-  use virtual node addresses, cloudcore's DNAT idea generalised.
-- **The virtual address changes `InternalIP`**, which `site-local/nodeport-addresses` serves on
-  (Q9).
+- **The kubelet path, not built.** Where we have the hosts, D4 is the way. Here a route takes the place of its
+  rule: the hub gives each edge node a private address, the kubelet reports it as `InternalIP`, the provider's network
+  routes the range to the hubs, and the hub finds the node by the address dialled at the shared port, as in D4. On EKS the
+  range must be in RFC 1918 or 100.64.0.0/10 [v: AWS docs, remote node networks], so 198.18.0.0/16 cannot be used.
+- **What then shows the private address:** `status.hostIP`, the address of hostNetwork pods and the endpoints made of
+  them, NodePorts on `InternalIP` (`site-local/nodeport-addresses`, Q9), and CNIs that detect a node's address by its
+  `InternalIP`. The address is on the edge host only as an alias, so other nodes cannot use any of these.
+- **The alternative, not built:** the hub's own address as `InternalIP`, and a port per node. It needs no route, but hostNetwork
+  pods and `hostIP` then show the hub's host, and Nodes change when a hub goes. S11's design.md compares them.
 
 ### D15 — Artefacts come from GHCR and GitHub releases
 
@@ -447,21 +459,21 @@ Decided 2026-12-22. MicroK8s is the first core, not a condition. 2k8s-edge asks 
 Kubernetes API, a place to run the hubs where edges can reach them, and two things that depend on who
 runs the control plane:
 
-| Need | The owner sets control plane flags (presets for k3s and MicroK8s) | No flags, but hubs run on the control plane's hosts (preset for kubeadm) | Managed: neither |
-|---|---|---|---|
-| The apiserver reaches kubelets | egress selector (D4) | virtual node addresses, redirected to the hub on the same host | virtual node addresses, routed to the hubs by the provider's network (D14, S11) |
-| Node identity | bootstrap tokens and the kubelet client signer, which upstream's controller manager has if it is given the cluster's CA key | the same | the provider's, or the hub impersonating the node (D14, S11) |
+| Need | Hubs run on the control plane's hosts | Managed: they cannot |
+|---|---|---|
+| The apiserver reaches kubelets | one port of all edge kubelets, redirected to the hub on the same host (D4) | not built: private node addresses, routed to the hubs by the provider's network (D14, S11) |
+| Node identity | bootstrap tokens and the kubelet client signer, which upstream's controller manager has if it is given the cluster's CA key | the provider's, or the hub impersonating the node (D14, S11) |
 
 - What a cluster offers is a setting, checked at the start with a clear error, not guessed from its
-  name. The way to the kubelets is one too: a kubeadm cluster may use the egress selector as well.
+  name. The way to the kubelets is the same for all clusters whose hosts we have.
 - That flags can be set does not mean that they are. k3s has an egress selector of its own, which must
   be off (`egress-selector-mode: disabled`), and two CAs: the one in `kube-root-ca.crt` does not sign
   kubelet client certificates. MicroK8s needs three more flags: `Node,RBAC`, `NodeRestriction` and
   bootstrap tokens.
 - kubeadm's apiserver does not check kubelets' certificates unless `--kubelet-certificate-authority` is
   set. TLS still runs from end to end.
-- Paths, ports and flags of a distribution are values with no default in the code. Presets for known
-  distributions live in the manifests.
+- Paths, ports and flags of a distribution are not in the code. One manifest serves all; the hub finds the
+  apiservers in the EndpointSlice `default/kubernetes`.
 - Calico, and anything else that 2k8s brings, is optional: a cluster with another CNI works, with the
   CNI's own way to give edge pods addresses offline.
 - 2k8s-edge installs without 2k8s, from the manifests of a release.
@@ -493,7 +505,7 @@ pass-through edge client before any node joins.
 |---|---|---|---|---|
 | S1 | `2k8s-hub`: tunnel server, authentication, HA peer registry, NLB listener; `2k8s-kube-api` in pass-through mode | R1, R2, R10, R11 | — | [`2k8s-hub-tunnel`](../../changes/2k8s-hub-tunnel/) |
 | S2 | Edge join: stock kubelet + containerd through `2k8s-kube-api` | R9, R10 | S1 | [`2k8s-edge-join`](../../changes/2k8s-edge-join/) |
-| S3 | Kubelet API: exec, logs, attach, port-forward, metrics through the egress selector | R3 | S2 | [`2k8s-hub-kubelet-access`](../../changes/2k8s-hub-kubelet-access/) |
+| S3 | Kubelet API: exec, logs, attach, port-forward, metrics through one port of all edge kubelets | R3 | S2 | [`2k8s-hub-kubelet-access`](../../changes/2k8s-hub-kubelet-access/) |
 | S4 | Caching proxy: get/list/watch from a disk cache per identity, JSON and protobuf | R4, R6, R10 | S2 | [`2k8s-kube-api-cache`](../../changes/2k8s-kube-api-cache/) |
 | S5 | Discovery and OpenAPI from the cache | R5 | S4 | [`2k8s-kube-api-discovery`](../../changes/2k8s-kube-api-discovery/) |
 | S6 | Site-local endpoint filter | R8 | S4 | [`2k8s-kube-api-site-local`](../../changes/2k8s-kube-api-site-local/) |
@@ -501,10 +513,10 @@ pass-through edge client before any node joins.
 | S8 | Node lifecycle through the API: `EdgeNodeUpgrade` and `Site` CRDs, the node agent, kubelet config from a ConfigMap; the rolling 2k8s upgrade drives `EdgeNodeUpgrade` | R13, R15 | S2 | [`2k8s-edge-lifecycle`](../../changes/2k8s-edge-lifecycle/) |
 | S9 | Upgrade from KubeEdge: 2k8s-edge beside KubeEdge, nodes converted one by one through the API, KubeEdge removed after the last | R12 | S3, S5, S6, S7, S8 | [`2k8s-edge-upgrade`](../../changes/2k8s-edge-upgrade/) |
 | S10 | Capacity: simulated edges, 1000 then 10 000 | R10 | S4 (S6, S7 for the full load) | [`2k8s-edge-scale`](../../changes/2k8s-edge-scale/) |
-| S11 | Managed control planes: virtual node addresses for kubelet access; EKS Hybrid Nodes identity; GKE and AKS through an impersonating hub, each after its spike | R14 | S2, S3, S7 | [`2k8s-edge-managed-planes`](../../changes/2k8s-edge-managed-planes/) |
+| S11 | Managed control planes: private node addresses for kubelet access; EKS Hybrid Nodes identity; GKE and AKS through an impersonating hub, each after its spike | R14 | S2, S3, S7 | [`2k8s-edge-managed-planes`](../../changes/2k8s-edge-managed-planes/) |
 | S12 | Optional, not scheduled: opt-in sharing of watches between the clients of a node, for a list of resources | R10 | S4; started only if S10 shows the need | [`2k8s-kube-api-shared-watches`](../../changes/2k8s-kube-api-shared-watches/) |
 | S13 | Kubernetes conformance tests on edge nodes: runner, explained exceptions, comparison with core and KubeEdge nodes | R3, R9 | none for the runner; S2, S3, S5, S6 for a run | [`2k8s-edge-conformance`](../../changes/2k8s-edge-conformance/) |
-| S14 | Any conformant cluster: no dependence on MicroK8s, kubelet access without apiserver flags, install without 2k8s, tests on kubeadm and k3s | R14 | S2, S3 | [`2k8s-edge-any-cluster`](../../changes/2k8s-edge-any-cluster/) |
+| S14 | Any conformant cluster: no dependence on MicroK8s, one manifest, kubelet access without apiserver flags, install without 2k8s, tests on kubeadm, k3s and MicroK8s | R14 | S2, S3 | [`2k8s-edge-any-cluster`](../../changes/2k8s-edge-any-cluster/) |
 | S15 | The apiserver reaches pods on edge nodes; edge pods reach `kubernetes.default` | R3, R14, R16 | S3, S6, S14 | [`2k8s-edge-pod-access`](../../changes/2k8s-edge-pod-access/) |
 
 S3, S4 and S8 can run in parallel after S2; S5, S6 and S7 in parallel after S4. S10 runs beside
@@ -534,7 +546,7 @@ Why this order:
 - **Q7** Answered 2026-12-22: GHCR for images, GitHub releases for the edge binaries (D15).
 - **Q8** Tenant pods with `imagePullPolicy: Always` on edge nodes: should the pod webhook set
   `IfNotPresent` on pods whose image has a digest, so they restart offline (D7)?
-- **Q9** Managed control planes (D14): EKS first as planned? Is the virtual InternalIP
+- **Q9** Managed control planes (D14): EKS first as planned? Is the private InternalIP
   acceptable for NodePorts (`site-local/nodeport-addresses` serves on InternalIP), or do
   NodePorts move to the `2you.io/public-ip` label alone?
 - **Q10** EC2 edge hosts on an EKS control plane (D14): AWS does not support them as Hybrid

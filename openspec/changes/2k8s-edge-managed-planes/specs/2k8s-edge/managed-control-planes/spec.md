@@ -1,23 +1,23 @@
 ## ADDED Requirements
 
-### Requirement: The control plane reaches kubelets at virtual node addresses
-On a managed control plane, each 2k8s-edge node SHALL report as its `InternalIP` a unique address
-from the cluster's virtual node range, held on a dummy interface on the node. The provider's
+### Requirement: The control plane reaches kubelets at private node addresses
+NOT BUILT. On a managed control plane, each 2k8s-edge node SHALL report as its `InternalIP` a unique address that 2k8s-hub gave
+it from the cluster's private node range, held on a dummy interface on the node. The provider's
 network SHALL route the range to the hubs. A hub SHALL send each connection to
-`<virtual address>:10250` into that node's tunnel. No connection SHALL go to an edge's real
-address.
+`<private address>:<shared kubelet port>` into that node's tunnel. No connection SHALL go to an edge's real
+address. On EKS the range SHALL be in RFC 1918 or 100.64.0.0/10.
 
 #### Scenario: logs on EKS
 - **WHEN** an operator runs `kubectl logs` on a pod of a 2k8s-edge node behind NAT, in an EKS cluster
 - **THEN** the logs arrive, and the node's firewall saw no inbound connection
 
 #### Scenario: Hub lost on EKS
-- **WHEN** the hub whose prefix routes a node's virtual address stops
+- **WHEN** the hub whose prefix routes a node's private address stops
 - **THEN** within 2 minutes the prefix routes to a live hub, and exec on that node works again
 
 #### Scenario: Repeated real addresses
 - **WHEN** two edge nodes in different sites have the same real address
-- **THEN** each has its own virtual address, and exec reaches the right one
+- **THEN** each has its own private address, and exec reaches the right one
 
 ### Requirement: Node identity on EKS is the Hybrid Nodes identity
 On EKS, a 2k8s-edge kubelet SHALL authenticate with IAM credentials from IAM Roles Anywhere under
@@ -53,9 +53,9 @@ the first.
 
 ### Requirement: The control plane type is a setting of the environment
 `envs/<name>.yaml` SHALL name the control plane type (`microk8s`, `eks`, `gke` or `aks`), the
-virtual node range and the identity mode, and the core installer and 2k8s-hub SHALL act on them.
-On `microk8s` the egress selector path of S3 SHALL stay.
+private node range and the identity mode, and the core installer and 2k8s-hub SHALL act on them.
+On `microk8s` the way of S3 SHALL stay.
 
 #### Scenario: MicroK8s unchanged
 - **WHEN** a cluster's control plane type is `microk8s`
-- **THEN** no virtual address is assigned, and kubelet access goes through the egress selector
+- **THEN** no private address is assigned, and kubelet access goes through the shared port of S3

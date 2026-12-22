@@ -8,16 +8,18 @@
 ## 2. Kubelet access without flags
 
 - [x] 2.1 Compare the ways to do it (redirect on the control plane's host, node addresses the hub holds, a port per node) by what they need of the cluster and what they break (NodePorts, CNI, a Node's `InternalIP`); choose, with reasons
-- [x] 2.2 Allocation of the virtual addresses, the kubelet's side on the edge, the hub's side on the host, clean-up
+- [x] 2.2 One shared port in place of the egress selector and the virtual addresses; the redirect after kube-proxy's, IPv6 too
+- [x] 2.3 Two nodes with one address: refused, event, condition; the time in which the hub's watch is behind
+- [ ] 2.4 Not built, an option: a port of its own per node, see design.md
 
 ## 3. Cluster checks and settings
 
-- [x] 3.1 Distribution defaults out of the code; presets for kubeadm, k3s, MicroK8s
+- [x] 3.1 Distribution defaults out of the code; one manifest; the apiservers from the EndpointSlice
 - [x] 3.2 Checks at the start, as events and conditions; metrics
 
 ## 4. Install
 
-- [x] 4.1 Manifests per release, with the presets; certificates without 2k8s
+- [x] 4.1 Manifests per release; certificates without 2k8s
 - [x] 4.2 `docs/`: requirements of a cluster and of a CNI, install, first edge node, removal
 
 ## 5. Tests
@@ -26,8 +28,11 @@
 - [x] 5.2 CI on kind and k3s, three Kubernetes versions, an edge behind NAT; logs kept on failure
 - [x] 5.3 The `quick` profile of S13 on the kind cluster
 - [ ] 5.4 Kubernetes 1.34 too, on kind, k3s and MicroK8s: written, not run yet
+- [ ] 5.5 The shared port on kind, k3s and MicroK8s; two nodes with one address: written, not run yet
 
 ## Verified on real clusters
+
+The runs below are from before the shared port: exec, logs and port-forward went through the egress selector or virtual addresses.
 
 CI run 51097352407, commit 44e8bac, kind and k3s with Kubernetes 1.35, 1.36 and 1.37:
 
@@ -46,4 +51,4 @@ Not passed or not reached yet:
 - [ ] Two sites and a node in none
 - [ ] MicroK8s to the end, in a job that may fail
 
-Unit tests only: two edge nodes with the same real address, a cluster without a signer.
+Unit tests only: IPv6 addresses, a watch that is behind, a cluster without a signer.

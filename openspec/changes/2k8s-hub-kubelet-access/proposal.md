@@ -11,21 +11,17 @@ node carry exec and logs; port-forward is untested.
 
 ## What Changes
 
-- **kube-apiserver's egress selector**: each core node's apiserver sends `cluster` egress as HTTP
-  CONNECT over a Unix socket to its own node's 2k8s-hub.
-- **2k8s-hub routes CONNECT by node name**: a target naming a 2k8s-edge node goes into that
-  node's tunnel (through the hub holding it) as a `kubelet` stream; any other target
-  (core nodes, KubeEdge nodes' tunnel ports, pods, services, webhooks) is dialled directly, as
-  the apiserver would.
-- **Addresses by name**: `--kubelet-preferred-address-types=Hostname,InternalIP,InternalDNS,ExternalDNS,ExternalIP`,
-  and 2k8s-edge kubelets report their node name as `Hostname`. A target naming any other node is
-  dialled at that Node's `InternalIP` (2k8s-hub watches Nodes: `nodes list/watch` added to its
-  RBAC), so core nodes and KubeEdge nodes keep working; for a KubeEdge node, the core node's
-  `TUNNEL-PORT` DNAT in `OUTPUT` still sends it to cloudstream [i: 2k8s-hub is `hostNetwork`, so
-  its connections pass `OUTPUT`; checked live in task 5.2].
-- **`2k8s-kube-api` splices `kubelet` streams to `127.0.0.1:10250`**. TLS runs end to end between
+- **One port for all edge kubelets**, 10450 by default (D4). The kubelet reports it in its Node with its real `InternalIP`,
+  so the apiserver dials `<InternalIP>:10450`.
+- **A rule on each control plane host** sends what the host dials at that port to the 2k8s-hub on it. It is a container of its
+  own, the only one with `NET_ADMIN`. No flag of the apiserver changes.
+- **2k8s-hub finds the node by the address dialled** and splices the connection into that node's tunnel (through the hub
+  holding it) as a `kubelet` stream. Core nodes, KubeEdge nodes, webhooks and Services are not on this path.
+- **Refusals**: two edge nodes with one address, and addresses that no edge node has.
+- **`2k8s-kube-api` splices `kubelet` streams to the kubelet's port on 127.0.0.1.** TLS runs end to end between
   the apiserver and the kubelet.
-- **metrics-server** reaches 2k8s-edge kubelets through 2k8s-hub as an HTTP proxy (D4) [?].
+- **metrics-server** runs on a control plane host's network, or reaches edge kubelets by node name through the hub's HTTPS proxy,
+  `--kubelet-proxy-listen`.
 
 ## Capabilities
 
@@ -39,9 +35,7 @@ None. KubeEdge nodes keep cloudstream until S9 removes it.
 
 ## Impact
 
-- Core installer: the egress selector config file and the two apiserver flags in
-  `args/kube-apiserver` on each core node, applied one node at a time (an apiserver restart each).
-- 2k8s-hub: the CONNECT listener on a Unix socket in `/var/snap/microk8s/common/`, the `kubelet`
-  stream type, direct dialling, metrics per target class.
+- Core installer: no apiserver flag for this; what it set before goes.
+- 2k8s-hub: the redirect, the listener on 127.0.0.1, the `kubelet` stream type, metrics per target class.
 - metrics-server manifest (`ke/metrics-server`).
 - `ke/tests`: live tests of exec, logs (follow), attach, port-forward and `kubectl top node`.
