@@ -21,7 +21,7 @@ labels, taints and site; its pods are made again.
 | `node-labels`, `node-taints` | `NODE_LABELS` and `NODE_TAINTS`. Labels that the node has already stay as they are |
 | `resolv-conf`, `https-proxy`, `no-proxy` | `RESOLV_CONF`, `HTTPS_PROXY`, `NO_PROXY`. The proxy is for the downloads too |
 | `client-ca.crt` | the certificates of `CLIENT_CA`, if the cluster has another CA for clients |
-| `releases-url` | a mirror of the releases |
+| `releases-url` | a mirror of the releases, with a certificate that the hosts trust |
 
 The kubelet's config is that of the ConfigMap `kubelet-config`, as for every node.
 

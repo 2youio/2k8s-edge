@@ -1,5 +1,5 @@
 # The image of the Jobs that convert KubeEdge nodes, see deploy/kubeedge; hack/build.sh makes
-# 2k8s-kube-api first. Alpine has the shell, nsenter and the CAs that the script needs.
+# 2k8s-kube-api first. Alpine has the shell and nsenter, which the script needs.
 FROM alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 ARG TARGETARCH
 LABEL org.opencontainers.image.source=https://github.com/2youio/2k8s-edge

@@ -65,12 +65,14 @@ prepare_convert() {
     done
     [ -s "$host/files/hub-ca.crt" ] || fail "the ConfigMap 2k8s-hub-ca has no certificate"
     [ -s "$host/files/cluster-ca.crt" ] || fail "the ConfigMap kube-root-ca.crt has no certificate"
-    [ -s "$inputs/sums" ] || fail "the ConfigMap edge-artifacts does not have the build"
+    input sums
+    [ -s "$host/files/sums" ] || fail "the ConfigMap edge-artifacts does not have the build"
     # Not downloaded if it is the build's.
     mkdir "$host/files/bin"
-    mv "$host/files/2k8s-kube-api" "$host/files/bin/2k8s-kube-api-$KUBE_API_VERSION"
-    "$src/2k8s-kube-api" fetch --sums="$inputs/sums" --kubelet="$KUBELET_VERSION" --kube-api="$KUBE_API_VERSION" \
-        --dir="$host/files" --timeout="${left}s" ${RELEASES_URL:+"--releases-url=$RELEASES_URL"} 2>"$host/files/err" ||
+    cp "$host/files/2k8s-kube-api" "$host/files/bin/2k8s-kube-api-$KUBE_API_VERSION"
+    # On the host: a mirror's certificate is one that the host trusts.
+    on_host "$files/2k8s-kube-api" fetch --sums="$files/sums" --kubelet="$KUBELET_VERSION" --kube-api="$KUBE_API_VERSION" \
+        --dir="$files" --timeout="${left}s" ${RELEASES_URL:+"--releases-url=$RELEASES_URL"} 2>"$host/files/err" ||
         fail "download: $(tail -n 1 "$host/files/err")"
     {
         for key in NODE_NAME HUB_URL NODE_LABELS NODE_TAINTS RESOLV_CONF HTTPS_PROXY NO_PROXY; do

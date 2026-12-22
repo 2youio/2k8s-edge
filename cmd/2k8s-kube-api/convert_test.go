@@ -71,7 +71,7 @@ func TestConvertScriptUsesKnownFlags(t *testing.T) {
 	flag := regexp.MustCompile(` "?--([a-z-]+)(=?)`)
 	calls := 0
 	for l := range strings.Lines(strings.ReplaceAll(string(b), "\\\n", "")) {
-		m := regexp.MustCompile(`"\$(?:kube_api|src/2k8s-kube-api|files/2k8s-kube-api)" (check|fetch) .*`).FindStringSubmatch(l)
+		m := regexp.MustCompile(`"\$(?:kube_api|files/2k8s-kube-api)" (check|fetch) .*`).FindStringSubmatch(l)
 		if m == nil {
 			continue
 		}
