@@ -1,8 +1,0 @@
-# /etc/rancher/k3s/config.yaml.d/2k8s-edge.yaml on every k3s server.
-egress-selector-mode: disabled
-kube-apiserver-arg+:
-  - egress-selector-config-file=/etc/rancher/k3s/2k8s-edge-egress-selector.yaml
-  # The addresses of edge nodes lead nowhere from here.
-  - kubelet-preferred-address-types=Hostname,InternalIP,ExternalIP
-kube-controller-manager-arg+:
-  - node-monitor-grace-period=180s

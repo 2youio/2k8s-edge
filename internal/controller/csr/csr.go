@@ -50,8 +50,6 @@ type Reconciler struct {
 	CA func() *pki.CA
 	// APIServer returns the apiserver's serving certificate: no node gets one for a name in it.
 	APIServer func(ctx context.Context) (*x509.Certificate, error)
-	// Virtual is the range of the virtual node addresses, if there are any.
-	Virtual netip.Prefix
 }
 
 // denied is why a request is refused for good, waiting why it is not answered yet.
@@ -256,9 +254,6 @@ func (r *Reconciler) checkKubelet(ctx context.Context, csr *certv1.CertificateSi
 		}
 		if slices.ContainsFunc(apiserver.IPAddresses, raw.Equal) {
 			return deny("IP %s is the apiserver's", ip)
-		}
-		if mine, _ := nodes.VirtualIP(node); r.Virtual.Contains(ip) && mine != ip {
-			return deny("IP %s is another node's virtual address", ip)
 		}
 		if !own.Has(ip) {
 			err := fmt.Errorf("IP %s is not among the InternalIPs of Node %s", ip, node.Name)

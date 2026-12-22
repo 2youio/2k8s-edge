@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -31,9 +30,6 @@ type state struct {
 	Failure *failure `json:"failure,omitempty"`
 	// ConfigFailure is a kubelet config that is not tried again until it changes.
 	ConfigFailure *configFailure `json:"configFailure,omitempty"`
-	// VirtualIPs are on this host's own link, which a reboot takes away: the node's address and,
-	// while the kubelet has it, the one before.
-	VirtualIPs []netip.Addr `json:"virtualIPs,omitempty"`
 }
 
 type attempt struct {

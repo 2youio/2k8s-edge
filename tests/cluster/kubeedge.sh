@@ -172,7 +172,7 @@ is_converted() {
         kubectl -n kube-system rollout status "daemonset/$ds" --timeout=180s
     done
     case $(kubectl get pods -l app=web -o 'jsonpath={.items[*].status.podIP}') in *10.201.0.*) ;; *) fail "web has no address of the site" ;; esac
-    wait_for 240 kubectl exec deployment/web -- true # the kubelet's serving certificate and its virtual address come a little later
+    wait_for 240 kubectl exec deployment/web -- true # the kubelet's serving certificate comes a little later
     for pod in deployment/web daemonset/agent; do
         kubectl exec "$pod" -- echo hello | grep -q hello || fail "no exec in $pod"
         kubectl logs --tail=1 "$pod" | grep -q '^tick' || fail "no logs of $pod"

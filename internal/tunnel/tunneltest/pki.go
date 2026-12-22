@@ -194,17 +194,6 @@ func EchoServer(t testing.TB) (addr string) {
 	return ln.Addr().String()
 }
 
-// SocketPath returns a path for a Unix socket; those under t.TempDir can be too long.
-func SocketPath(t testing.TB) string {
-	t.Helper()
-	dir, err := os.MkdirTemp("", "hub")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
-	return filepath.Join(dir, "s.sock")
-}
-
 // Run runs run, which must return nil soon after its ctx ends, until the test or the
 // returned func ends it.
 func Run(t testing.TB, run func(ctx context.Context) error) (stop func()) {

@@ -1,6 +1,6 @@
 # Tests on a real cluster
 
-`run.sh` makes a cluster in Docker, installs this checkout with the preset for it, joins an edge
+`run.sh` makes a cluster in Docker, installs this checkout, joins an edge
 node, and checks a pod, a Service, `exec`, `logs -f`, `port-forward`, a client in a pod with in-cluster config, that a restart of the kubelet leaves
 the containers alone, an outage, the reconnect and the removal. During the outage reads, in-cluster config, DNS and the
 Service must work, also after the end of a container, a restart of the node's services and one of its host.
@@ -19,9 +19,9 @@ the test of the removal, and its kubeconfig in `dist/kubeconfig`; `run.sh clean`
 
 | | |
 |---|---|
-| `kind` | kubeadm, no flag of the control plane changed: virtual node addresses; the edge node is in a site |
-| `k3s` | the apiserver's egress selector; the edge node is in no site |
-| `microk8s` | as k3s, but the snap, on the host itself: it runs only on a runner of GitHub Actions |
+| `kind` | kubeadm, no flag of the control plane changed; the edge node is in a site |
+| `k3s` | k3s without its own egress selector; the edge node is in no site |
+| `microk8s` | the snap, on the host itself: it runs only on a runner of GitHub Actions |
 
 The edge's host is a container of kind's node image, without kubeadm, in a Docker network of its own.
 A proxy in both networks is the only way between it and the core. During the outage that proxy is

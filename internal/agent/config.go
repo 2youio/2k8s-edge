@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -17,6 +18,7 @@ import (
 
 	edgev1 "github.com/2youio/2k8s-edge/api/edge/v1alpha1"
 	"github.com/2youio/2k8s-edge/internal/atomicfile"
+	"github.com/2youio/2k8s-edge/internal/controller/nodes"
 )
 
 // The ConfigMap with the KubeletConfiguration of every 2k8s-edge node.
@@ -129,27 +131,35 @@ func render(config string, labels map[string]string) (configFiles, error) {
 	if dns != "" {
 		c["clusterDNS"] = []string{dns}
 	}
-	// The virtual address goes first: the core has no other way to this kubelet.
-	ip, err := addressLabel(labels, edgev1.LabelVirtualIP)
-	if err == nil && ip == "" {
-		ip, err = addressLabel(labels, edgev1.LabelNodeIP)
-	}
+	ip, err := addressLabel(labels, edgev1.LabelNodeIP)
 	if err != nil {
 		return nil, err
+	}
+	if ip != "" {
+		ip = "--node-ip=" + ip
 	}
 	b, err := yaml.Marshal(c)
 	if err != nil {
 		return nil, err
 	}
-	return configFiles{configFile: b, envFile: kubeletArgs(ip)}, nil
+	return configFiles{configFile: b, envFile: []byte(ArgsVariable + "=" + ip + "\n")}, nil
 }
 
-// kubeletArgs is the environment file of a kubelet with a node IP, if there is one.
-func kubeletArgs(ip string) []byte {
-	if ip != "" {
-		ip = "--node-ip=" + ip
+// KubeletAddress is where the kubelet with the applied config of the agent's directory dir listens
+// on this host.
+func KubeletAddress(dir string) (string, error) {
+	file := KubeletConfigFile(dir)
+	b, err := os.ReadFile(file)
+	if err != nil {
+		return "", err
 	}
-	return []byte(ArgsVariable + "=" + ip + "\n")
+	var c struct {
+		Port uint16 `json:"port"`
+	}
+	if err := yaml.Unmarshal(b, &c); err != nil {
+		return "", fmt.Errorf("%s: %w", file, err)
+	}
+	return fmt.Sprintf("127.0.0.1:%d", cmp.Or(c.Port, nodes.DefaultKubeletPort)), nil
 }
 
 func addressLabel(labels map[string]string, key string) (string, error) {

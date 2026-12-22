@@ -2,10 +2,7 @@ package clustercheck
 
 import (
 	"context"
-	"errors"
-	"io"
-	"net"
-	"net/netip"
+	"fmt"
 	"slices"
 	"time"
 
@@ -15,7 +12,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/client-go/kubernetes"
-	"k8s.io/utils/ptr"
 
 	edgev1 "github.com/2youio/2k8s-edge/api/edge/v1alpha1"
 	"github.com/2youio/2k8s-edge/internal/controller/csr"
@@ -31,76 +27,21 @@ const (
 
 const noAccess = "exec, logs, port-forward and metrics do not reach edge nodes: "
 
-// NoKubeletAccess is the check of a hub that has no way to the kubelets set.
-func NoKubeletAccess() Check {
-	return Check{Type: KubeletAccess, Run: func(context.Context) Result {
-		return missing("NotConfigured", noAccess+"2k8s-hub has neither --egress-socket nor --virtual-node-cidr")
-	}}
-}
-
-// Redirect checks that what this host dials in the range of the virtual node addresses arrives
-// at this hub.
-func Redirect(r netip.Prefix, port uint16) Check {
+// Redirect checks that what this host dials at the kubelet port of the edge nodes arrives at this hub.
+func Redirect(port uint16) Check {
 	return Check{Type: KubeletAccess, Run: func(ctx context.Context) Result {
-		addr := netip.AddrPortFrom(redirect.Probe(r), port).String()
-		if err := probe(ctx, addr); err != nil {
-			return missing("NoRedirect", noAccess+"a connection from this host to %s, in the range of the virtual node addresses, does not arrive at 2k8s-hub: %v. "+
-				"See the log of the container redirect; the host also needs a route for the range, such as its default route", addr, err)
+		if err := redirect.Probe(ctx, redirect.Loopbacks()[0], port); err != nil {
+			return missing("NoRedirect", noAccess+"what this host dials at port %d, that of the edge nodes' kubelets, does not arrive at 2k8s-hub: %v. "+
+				"See the log of the container redirect", port, err)
 		}
-		return ok("connections from this host to " + r.String() + " arrive at 2k8s-hub")
-	}}
-}
-
-func probe(ctx context.Context, addr string) error {
-	d := net.Dialer{Deadline: time.Now().Add(3 * time.Second)}
-	c, err := d.DialContext(ctx, "tcp", addr)
-	if err != nil {
-		return cause(err)
-	}
-	defer c.Close()
-	_ = c.SetReadDeadline(d.Deadline)
-	b := make([]byte, len(redirect.Banner))
-	if _, err := io.ReadFull(c, b); err != nil {
-		return cause(err)
-	}
-	if string(b) != redirect.Banner {
-		return errors.New("something else answers there")
-	}
-	return nil
-}
-
-// cause is err without the addresses, of which the local one is another each time.
-func cause(err error) error {
-	if op, ok := errors.AsType[*net.OpError](err); ok {
-		return op.Err
-	}
-	return err
-}
-
-// Egress checks that this host's kube-apiserver sends its kubelet connections to this hub, by
-// node name. local talks to that apiserver; asking it for this Pod's log makes it dial this
-// node's kubelet. dialled returns the host of the last such connection, "" if none came yet.
-func Egress(local kubernetes.Interface, namespace, pod string, dialled func() string) Check {
-	return Check{Type: KubeletAccess, Run: func(ctx context.Context) Result {
-		var err error
-		// Once it was by name that is not repeated: the apiserver may keep its connection.
-		if host := dialled(); host == "" || net.ParseIP(host) != nil {
-			_, err = local.CoreV1().Pods(namespace).GetLogs(pod, &corev1.PodLogOptions{TailLines: ptr.To[int64](1)}).DoRaw(ctx)
+		message := fmt.Sprintf("what this host dials at port %d arrives at 2k8s-hub", port)
+		const unseen = ". Not checked: that its kube-apiserver dials the InternalIP of nodes and has no egress selector"
+		if hosts := redirect.Loopbacks(); len(hosts) == 1 {
+			return ok(message + ", by IPv4 alone: the host has no IPv6" + unseen)
+		} else if redirect.Probe(ctx, hosts[1], port) != nil {
+			return ok(message + ", by IPv4 alone: edge nodes with an IPv6 InternalIP cannot be reached. See the log of the container redirect")
 		}
-		host := dialled()
-		if host == "" {
-			why := ""
-			if err != nil {
-				why = " (" + err.Error() + ")"
-			}
-			return missing("NoEgressSelector", noAccess+"the kube-apiserver of this host does not use the socket of 2k8s-hub%s. "+
-				"Its --egress-selector-config-file must name the socket", why)
-		}
-		if net.ParseIP(host) != nil {
-			return missing("DialsByAddress", noAccess+"kube-apiserver dials kubelets by address (%s), and those of edge nodes lead nowhere. "+
-				"Its --kubelet-preferred-address-types must begin with Hostname", host)
-		}
-		return ok("kube-apiserver reaches kubelets through 2k8s-hub, by node name")
+		return ok(message + unseen)
 	}}
 }
 

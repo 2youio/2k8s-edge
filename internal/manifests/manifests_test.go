@@ -37,20 +37,18 @@ func TestWrite(t *testing.T) {
 	for _, f := range files {
 		names = append(names, f.Name())
 	}
-	if want := []string{"2k8s-edge-daemonsets.yaml", "2k8s-edge-deploy-1.2.3.tar.gz", "2k8s-edge-k3s.yaml", "2k8s-edge-kubeadm.yaml", "2k8s-edge-kubeedge.yaml", "2k8s-edge-microk8s.yaml"}; !slices.Equal(names, want) {
+	if want := []string{"2k8s-edge-daemonsets.yaml", "2k8s-edge-deploy-1.2.3.tar.gz", "2k8s-edge-kubeedge.yaml", "2k8s-edge.yaml"}; !slices.Equal(names, want) {
 		t.Fatalf("%v, want %v", names, want)
 	}
-	for name, n := range map[string]int{"k3s": 1, "kubeadm": 2, "microk8s": 1} {
-		b, _ := os.ReadFile(filepath.Join(dir, "2k8s-edge-"+name+".yaml"))
-		if got := strings.Count(string(b), "image: "+image+"\n"); got != n || strings.Count(string(b), "image: ") != n {
-			t.Errorf("%s: %d containers have the hub's image, want all of %d", name, got, n)
-		}
+	core, _ := os.ReadFile(filepath.Join(dir, "2k8s-edge.yaml"))
+	if got := strings.Count(string(core), "image: "+image+"\n"); got != 2 || strings.Count(string(core), "image: ") != got {
+		t.Errorf("%d containers have the hub's image, want all of 2", got)
 	}
 	checkEdge(t, filepath.Join(dir, "2k8s-edge-daemonsets.yaml"))
 	for _, name := range names {
 		if strings.HasSuffix(name, ".yaml") {
 			var exist []string
-			if name == "2k8s-edge-kubeedge.yaml" { // on top of a preset; to delete it must not delete the Namespace
+			if name == "2k8s-edge-kubeedge.yaml" { // on top of the other; to delete it must not delete the Namespace
 				exist = append(exist, "2k8s-edge")
 			}
 			checkApplies(t, filepath.Join(dir, name), exist...)
@@ -134,15 +132,16 @@ func checkEdge(t *testing.T, path string) {
 	}
 }
 
-// Distributions are named in the presets and docs, not in what every cluster gets.
+// Distributions are named in the docs, not in what every cluster gets, but for one label.
 func TestNoDistribution(t *testing.T) {
 	distro := regexp.MustCompile(`(?i)microk8s|/var/snap|16443|rancher|k3s`)
-	for _, dir := range []string{"../../cmd", "../../internal", deploy + "/hub", deploy + "/egress-socket", deploy + "/node", deploy + "/edge", deploy + "/kubeedge"} {
+	for _, dir := range []string{"../../cmd", "../../internal", deploy + "/hub", deploy + "/node", deploy + "/edge", deploy + "/kubeedge"} {
 		if err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
 			if err != nil || d.IsDir() || strings.HasSuffix(p, "_test.go") || strings.HasSuffix(p, ".md") {
 				return err
 			}
 			b, err := os.ReadFile(p)
+			b = bytes.ReplaceAll(b, []byte("node.kubernetes.io/microk8s-controlplane"), nil)
 			if m := distro.Find(b); m != nil {
 				t.Errorf("%s names %s", p, m)
 			}

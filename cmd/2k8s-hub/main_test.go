@@ -25,6 +25,7 @@ import (
 	authnv1 "k8s.io/api/authentication/v1"
 	certv1 "k8s.io/api/certificates/v1"
 	corev1 "k8s.io/api/core/v1"
+	discoveryv1 "k8s.io/api/discovery/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	certutil "k8s.io/client-go/util/cert"
@@ -69,6 +70,7 @@ type core struct {
 	api                *apitest.Server
 	hubCA, clusterCA   *tunneltest.CA
 	tunnelAddr, health string
+	redirectPort       string
 	args               []string
 }
 
@@ -78,15 +80,20 @@ func newCore(t *testing.T) *core {
 	t.Helper()
 	c := &core{t: t, api: apitest.New(), hubCA: tunneltest.NewCA(t, "hub-ca"), clusterCA: tunneltest.NewCA(t, "cluster-ca"),
 		tunnelAddr: tunneltest.FreeAddr(t), health: tunneltest.FreeAddr(t)}
+	_, c.redirectPort, _ = net.SplitHostPort(tunneltest.FreeAddr(t))
 	c.api.Users["t"] = authnv1.UserInfo{Username: hubUser}
 	srv := httptest.NewTLSServer(c.api) // client-go sends a kubeconfig's token over TLS only
 	t.Cleanup(srv.Close)
 	dir := t.TempDir()
+	at := srv.Listener.Addr().(*net.TCPAddr)
+	c.api.Put(&discoveryv1.EndpointSlice{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "kubernetes"},
+		Endpoints: []discoveryv1.Endpoint{{Addresses: []string{at.IP.String()}}},
+		Ports:     []discoveryv1.EndpointPort{{Name: ptr.To("https"), Port: ptr.To(int32(at.Port))}}})
 	c.api.Put(caSecret(t, castore.HubCA, c.hubCA.Cert, c.hubCA.Key))
 	c.args = []string{
-		"-name", "core-a", "-apiserver", srv.Listener.Addr().String(), "-kubeconfig", kubeconfig(t, dir, srv.URL),
+		"-name", "core-a", "-kubeconfig", kubeconfig(t, dir, srv.URL),
 		"-listen", c.tunnelAddr, "-health-listen", c.health, "-peer-listen", "127.0.0.1:0",
-		"-tunnel-names", "localhost, 127.0.0.1",
+		"-tunnel-names", "localhost, 127.0.0.1", "-redirect-port", c.redirectPort,
 		"-client-ca", tunneltest.Write(t, dir, "cluster.crt", c.clusterCA.PEM),
 		"-drain", "100ms", "-debounce", "50ms", "-controllers-delay", "0", "-leader-elect-lease-duration", "1500ms",
 	}
@@ -211,7 +218,7 @@ func TestRBAC(t *testing.T) {
 	sa := rbacv1.Subject{Kind: rbacv1.ServiceAccountKind, Namespace: "2k8s-edge", Name: "2k8s-hub"}
 	grants := apitest.LoadGrants(t, "../../deploy/hub/rbac.yaml", sa)
 	i := slices.Index(c.args, "-client-ca")
-	c.args = append(slices.Delete(c.args, i, i+2), "-kube-api-ca-namespaces", "kube-system", "-egress-socket", tunneltest.SocketPath(t))
+	c.args = append(slices.Delete(c.args, i, i+2), "-kube-api-ca-namespaces", "kube-system")
 	c.api.Put(&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "kube-system", Name: "extension-apiserver-authentication"},
 		Data: map[string]string{"client-ca-file": string(c.clusterCA.PEM)}})
 	t.Setenv("POD_NAME", "2k8s-hub-x")
@@ -268,7 +275,7 @@ func TestRBAC(t *testing.T) {
 	tunneltest.Eventually(t, func() bool {
 		return nodes.Condition(c.node("edge-1"), hub.ConditionEdgeConnected) != nil
 	})
-	want := map[corev1.PodConditionType]string{clustercheck.KubeletAccess: "NoEgressSelector", clustercheck.NodeCertificates: "NoneAsked", clustercheck.Authorization: "OK"}
+	want := map[corev1.PodConditionType]string{clustercheck.KubeletAccess: "NoRedirect", clustercheck.NodeCertificates: "NoneAsked", clustercheck.Authorization: "OK"}
 	tunneltest.Eventually(t, func() bool { return maps.Equal(conditions(), want) })
 	if _, body := c.get("/metrics"); !strings.Contains(body, `edge_hub_cluster_check{check="edge.2you.io/KubeletAccess"} 0`) {
 		t.Error("the check is not in the metrics")

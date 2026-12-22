@@ -21,5 +21,8 @@ healthzBindAddress: 127.0.0.1
 healthzPort: 10248
 nodeLeaseDurationSeconds: 120
 nodeStatusReportFrequency: 5m
+# All edge nodes have this port, and no other node: the core finds them by it. It is that of
+# 2k8s-hub's --kubelet-port.
+port: 10450
 rotateCertificates: true
 serverTLSBootstrap: true

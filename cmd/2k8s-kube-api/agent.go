@@ -46,7 +46,7 @@ type agentConfig struct {
 
 // newAgent returns an Agent without what only a running one needs.
 func newAgent(dir string) *agent.Agent {
-	return &agent.Agent{Version: version, Dir: dir, Systemd: agent.Systemctl{}, Link: agent.DummyLink{}, Clock: clock.RealClock{},
+	return &agent.Agent{Version: version, Dir: dir, Systemd: agent.Systemctl{}, Clock: clock.RealClock{},
 		HealthTimeout: agent.DefaultHealthTimeout, HealthPoll: agent.DefaultHealthPoll,
 		FetchTimeout: agent.DefaultFetchTimeout, Interval: agent.DefaultInterval}
 }

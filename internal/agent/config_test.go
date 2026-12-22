@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -162,4 +163,23 @@ func TestConfigReadError(t *testing.T) {
 		t.Fatal("no error")
 	}
 	h.want(oldVersions, corev1.ConditionFalse, edgev1.ReasonInstallFailed, "kubelet config: forbidden")
+}
+
+func TestKubeletAddress(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := KubeletAddress(dir); err == nil {
+		t.Error("an address without a config")
+	}
+	file := KubeletConfigFile(dir)
+	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for config, want := range map[string]string{"port: 10450\n": "127.0.0.1:10450", "maxPods: 1\n": "127.0.0.1:10250", "port: x\n": ""} {
+		if err := os.WriteFile(file, []byte(config), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := KubeletAddress(dir); got != want || (err == nil) != (want != "") {
+			t.Errorf("%q: %q, %v", config, got, err)
+		}
+	}
 }

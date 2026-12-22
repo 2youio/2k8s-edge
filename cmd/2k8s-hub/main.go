@@ -9,7 +9,6 @@ import (
 	"errors"
 	"flag"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/netip"
 	"os"
@@ -26,6 +25,7 @@ import (
 	ctrlmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 
 	edgev1 "github.com/2youio/2k8s-edge/api/edge/v1alpha1"
+	"github.com/2youio/2k8s-edge/internal/apiservers"
 	"github.com/2youio/2k8s-edge/internal/clustercheck"
 	"github.com/2youio/2k8s-edge/internal/controller/leader"
 	"github.com/2youio/2k8s-edge/internal/controller/podcidr"
@@ -59,14 +59,14 @@ func run(ctx context.Context, args []string) error {
 		peerPort    = fs.Int("peer-port", 10444, "peers' listener port")
 		namespace   = fs.String("namespace", edgev1.Namespace, "namespace of the peer Service, the CAs and the controllers' Lease; edges look for the hubs' CA in "+edgev1.Namespace+" only")
 		peerService = fs.String("peer-service", "edge-hub-peers", "headless Service of the hubs")
-		apiserver   = fs.String("apiserver", "", "address, host:port, of the kube-apiserver for edge streams: best this host's own; required")
+		apiserver   = fs.String("apiserver", "", "address, host:port, of the kube-apiserver for edge streams; when empty, those in the EndpointSlice default/kubernetes, this host's own first")
 		health      = fs.String("health-listen", ":10445", "readiness and metrics listener")
 		kubeconfig  = fs.String("kubeconfig", "", "kubeconfig; in-cluster config when empty")
 		drain       = fs.Duration("drain", 60*time.Second, "spread of tunnel closes on stop, and the time open streams have to end")
 		debounce    = fs.Duration("debounce", 30*time.Second, "time a tunnel state must hold before EdgeConnected is written")
 		settle      = fs.Duration("controllers-delay", 45*time.Second, "time for the edges to be back before this hub may lead the controllers")
 		lease       = fs.Duration("leader-elect-lease-duration", 15*time.Second, "time after which the controllers of a dead leader move to another hub")
-		egress      = addEgressFlags(fs)
+		kubelets    = addKubeletFlags(fs)
 
 		defaultRange netip.Prefix
 	)
@@ -84,13 +84,10 @@ func run(ctx context.Context, args []string) error {
 	if *name == "" {
 		return errors.New("--name or NODE_NAME is required")
 	}
-	if *apiserver == "" {
-		return errors.New("--apiserver is required: the host:port of a kube-apiserver")
-	}
 	if *lease < time.Second { // a Lease holds whole seconds
 		return errors.New("--leader-elect-lease-duration must be 1s or more")
 	}
-	if err := egress.validate(); err != nil {
+	if err := kubelets.validate(); err != nil {
 		return err
 	}
 	if err := certs.check(); err != nil {
@@ -121,16 +118,18 @@ func run(ctx context.Context, args []string) error {
 	tunnelTLS := tunnel.ServerTLS(hubCerts.Tunnel, nodeCAs)
 
 	reg := prometheus.NewRegistry() // the Go and process metrics are in controller-runtime's
-	var d net.Dialer
-	dialAPIServer := func(ctx context.Context) (net.Conn, error) { return d.DialContext(ctx, "tcp", *apiserver) }
 	// These go on through the drain.
 	watchCtx, stopWatch := context.WithCancel(context.Background())
 	defer stopWatch()
-	nodes := hub.WatchNodes(watchCtx, client, egress.virtual.Range)
+	apiserverAt := apiservers.Fixed(*apiserver)
+	if *apiserver == "" {
+		apiserverAt = apiservers.Watch(watchCtx, client)
+	}
+	nodes := hub.WatchNodes(watchCtx, client, *name)
 	h := hub.New(hub.Config{
 		Name:          *name,
 		Auth:          &hub.Authenticator{Client: authClient},
-		DialAPIServer: dialAPIServer,
+		DialAPIServer: apiserverAt.Dial,
 		DialPeer:      hubCerts.DialPeer,
 		Nodes:         nodes,
 		Conditions:    &hub.ConditionWriter{Client: client, Debounce: *debounce},
@@ -144,8 +143,8 @@ func run(ctx context.Context, args []string) error {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/readyz", func(w http.ResponseWriter, _ *http.Request) {
-		if !h.Ready() || !hubCerts.Ready() || !nodes.Synced() {
-			http.Error(w, "stopping, or without a certificate or the Nodes yet", http.StatusServiceUnavailable)
+		if !h.Ready() || !hubCerts.Ready() || !nodes.Synced() || !apiserverAt.Synced() {
+			http.Error(w, "stopping, or without a certificate, the Nodes or the apiserver's address yet", http.StatusServiceUnavailable)
 			return
 		}
 		_, _ = w.Write([]byte("ok"))
@@ -168,17 +167,13 @@ func run(ctx context.Context, args []string) error {
 	go func() { errc <- h.ServePeers(pln) }()
 	go func() { errc <- hub.WatchPeers(watchCtx, client, *namespace, *peerService, *peerPort, h.SetPeers) }()
 
-	if err := egress.serve(h, nodes, tunnelTLS, errc); err != nil {
+	if err := kubelets.serve(h, nodes, tunnelTLS, errc); err != nil {
 		return err
 	}
 
 	if pod := os.Getenv("POD_NAME"); pod != "" { // its checks of the cluster report on it
-		access, err := egress.check(h, rc, *apiserver, *namespace, pod)
-		if err != nil {
-			return err
-		}
 		checks := &clustercheck.Reporter{Client: client, Namespace: *namespace, Pod: pod, Registerer: reg, Logger: log,
-			Checks: []clustercheck.Check{access, clustercheck.Signer(client), clustercheck.Authorized(client)}}
+			Checks: []clustercheck.Check{clustercheck.Redirect(kubelets.redirect.Port), clustercheck.Signer(client), clustercheck.Authorized(client)}}
 		go checks.Run(watchCtx)
 	}
 
@@ -189,8 +184,8 @@ func run(ctx context.Context, args []string) error {
 	defer stopLeading()
 	controllers.Go(func() {
 		leader.Run(leadCtx, leader.Config{REST: rc, Namespace: *namespace, Tunnels: h,
-			CANamespaces: certs.caNamespaces, APIServer: func(ctx context.Context) (*x509.Certificate, error) { return apiserverCert(ctx, dialAPIServer) },
-			DefaultRange: defaultRange, VirtualRange: egress.virtual.Range, MaintenanceTaint: *maintenance, Settle: *settle, LeaseDuration: *lease, Logger: log})
+			CANamespaces: certs.caNamespaces, APIServer: func(ctx context.Context) (*x509.Certificate, error) { return apiserverCert(ctx, apiserverAt.Dial) },
+			DefaultRange: defaultRange, MaintenanceTaint: *maintenance, Settle: *settle, LeaseDuration: *lease, Logger: log})
 	})
 
 	select {

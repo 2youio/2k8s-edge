@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -58,8 +57,6 @@ type host struct {
 	timer       []string
 	timerAt     time.Time
 	wantSelf    bool // a restart of the agent was asked for
-	links       []netip.Addr
-	linkErr     error
 }
 
 func (h *host) Digest(_ context.Context, build string, a Artifact) (string, error) {
@@ -165,16 +162,9 @@ func (h *host) put(a Artifact, b []byte) {
 // agent starts 2k8s-kube-api from the linked binary, as systemd does.
 func (h *host) agent() *Agent {
 	h.wantSelf = false
-	return &Agent{Client: h.c, NodeName: "edge-1", Version: h.linked(KubeAPI), Dir: h.dir, Fetcher: h.fetcher, Systemd: h, Link: h,
+	return &Agent{Client: h.c, NodeName: "edge-1", Version: h.linked(KubeAPI), Dir: h.dir, Fetcher: h.fetcher, Systemd: h,
 		Health: h, Clock: h.clk, HealthTimeout: DefaultHealthTimeout, HealthPoll: DefaultHealthPoll,
 		FetchTimeout: DefaultFetchTimeout, Interval: DefaultInterval}
-}
-
-func (h *host) Set(_ context.Context, ips []netip.Addr) error {
-	if h.linkErr == nil {
-		h.links = slices.Clone(ips)
-	}
-	return h.linkErr
 }
 
 // pass reconciles, restarting the agent as often as it asks for.

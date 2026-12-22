@@ -2,18 +2,18 @@
 
 Any Kubernetes that passes the conformance tests, of the minor versions 1.34 to 1.37 for now. The
 hubs must run where edge nodes can reach one TCP port of theirs, 10443. CI tests kubeadm (kind) and
-k3s; MicroK8s has a preset, whose test may still fail.
+k3s; MicroK8s too, but that test may still fail.
 
 ## Control plane
 
 | Needed | Without it | kubeadm | k3s | MicroK8s |
 |---|---|---|---|---|
-| An apiserver address for the hub | the hub does not start | `127.0.0.1:6443` | `127.0.0.1:6443` | `127.0.0.1:16443` |
+| The apiservers' addresses in the EndpointSlice `default/kubernetes` | the hub is not ready; `--apiserver` names one instead | default | default | default |
 | `--authorization-mode=Node,RBAC` and `NodeRestriction` | whoever takes an edge node over can do anything in the cluster | default | default | **to be set** |
 | `--enable-bootstrap-token-auth` | nodes cannot join | default | default | **to be set** |
 | A signer of `kube-apiserver-client-kubelet` and `kubelet-serving` requests: kube-controller-manager with the cluster's CA key | nodes cannot join; no `exec` and `logs` | default | default | default |
-| A way to the kubelets, see below | no `exec`, `logs`, `port-forward` and metrics of edge nodes | nothing to set | two files | flags |
-| `--node-monitor-grace-period=180s` (kube-controller-manager) | short breaks of a link make a node `NotReady` | to be set, optional | in the preset | to be set, optional |
+| A way to the kubelets, see below | no `exec`, `logs`, `port-forward` and metrics of edge nodes | nothing to set | `egress-selector-mode: disabled` | nothing to set |
+| `--node-monitor-grace-period=180s` (kube-controller-manager) | short breaks of a link make a node `NotReady` | to be set, optional | to be set, optional | to be set, optional |
 | podCIDRs for edge nodes | their pods do not start | kube-controller-manager gives them, if the cluster has a pod subnet | the same | `--default-pod-cidr` or a `Site` |
 
 Either kube-controller-manager gives podCIDRs (`--allocate-node-cidrs`), or `2k8s-hub` does, with
@@ -35,7 +35,7 @@ kubectl -n 2k8s-edge describe pods -l app.kubernetes.io/name=2k8s-hub
 
 | Condition | False when |
 |---|---|
-| `edge.2you.io/KubeletAccess` | what this host's apiserver sends to edge kubelets does not arrive at the hub |
+| `edge.2you.io/KubeletAccess` | what this host dials at the kubelet port of the edge nodes does not arrive at the hub |
 | `edge.2you.io/NodeCertificates` | requests for kubelet certificates stay unapproved or unsigned; `Unknown` while no new edge node has asked lately |
 | `edge.2you.io/Authorization` | the apiserver allows the hub what no role gives it |
 
@@ -44,36 +44,53 @@ kubectl -n 2k8s-edge describe pods -l app.kubernetes.io/name=2k8s-hub
 The apiserver opens connections to kubelets for `exec`, `logs`, `port-forward` and metrics. An edge
 node cannot be dialled, so these have to end up at the hub.
 
-| | Egress selector | Virtual node addresses |
-|---|---|---|
-| Flags of the hub | `--egress-socket` | `--virtual-node-cidr` |
-| Flags of the apiserver | `--egress-selector-config-file`, and `--kubelet-preferred-address-types` with `Hostname` first | none |
-| The hub runs | on every control plane host, with a directory shared with the apiserver | on every control plane host, on the host's network |
-| Rights on the host | none | `NET_ADMIN`, in a container of its own |
-| Nodes keep their real `InternalIP` | yes | no |
+Edge nodes keep their real `InternalIP`. All their kubelets have one port, **10450**, and no other node has it. On
+the control plane's hosts one nftables rule turns what the host dials at this port, at any address, over to the hub on
+127.0.0.1. The hub finds the edge node by the address dialled. TLS runs from the apiserver to the kubelet.
 
-**Virtual addresses.** Each edge node gets an address from a range that exists nowhere, such as
-198.18.0.0/16. The leading hub writes it into the node label
-`edge.2you.io.node-restriction.kubernetes.io/virtual-ip`, which a kubelet may not write. The node agent puts it on
-a link of the edge's host with nothing behind it, and the kubelet reports it as `InternalIP`. On the control
-plane's hosts one nftables rule turns connections to the range, kubelet port only, over to the hub on
-127.0.0.1, and the hub finds the node by the label. TLS runs from the apiserver to the kubelet.
-
+- **Why 10450:** Kubernetes uses 10250 to 10259, KubeEdge 10350 and up, k3s 6443 and 6444, MicroK8s 16443, 19001 and
+  25000, OpenShift 9000 to 9999, NodePorts begin at 30000 and Linux' outgoing ports at 32768. IANA has assigned nobody 10444 to
+  10499. `--kubelet-port` changes it, in both containers of the hub; the kubelets' config must have the same. If they
+  differ, the node has the condition `EdgeKubeletUnreachable`.
 - The rule catches only what the host's own processes send: neither pods nor other hosts get in. The kernel
   removes it with the process that made it (Linux 5.12 and newer; before that the process does it at its end).
-- The hosts need Linux with nftables and a route for the range: a default route is enough.
-- Pods on the host's network of an edge node have the virtual address as their IP. Endpoints made
-  of it, a hostNetwork pod behind a Service, work on that node only.
-- Clients that dial kubelets by `InternalIP` from pods, such as metrics-server, do not get through. Run
-  metrics-server with `hostNetwork: true` on a control plane node, or point it at `--kubelet-proxy-listen`.
-- By default kubeadm's apiserver does not check kubelets' certificates (no `--kubelet-certificate-authority`), on edge nodes
-  as on all others. Set the flag, if all your kubelets have certificates of the cluster's CA.
+- It comes after kube-proxy's rules, so a Service with the port 10450 still leads to its pods. With kube-proxy in IPVS
+  mode it does not from the control plane's hosts: do not use the port for Services there. Anything else that these hosts
+  dial at port 10450 does not get there either.
+- The hosts need Linux with nftables, and a route for the edge nodes' addresses: a default route is enough. A host
+  without IPv6 cannot reach edge nodes with an IPv6 `InternalIP`; `KubeletAccess` tells.
+- The apiserver must dial `InternalIP`: `--kubelet-preferred-address-types` with it first, as kubeadm, k3s and MicroK8s have
+  it. Without the flag the apiserver takes the node's `Hostname`. It must have no egress selector for `cluster` either.
+  `KubeletAccess` sees neither: it is a dial of the hub, not of the apiserver.
+- Clients that dial kubelets from pods, such as metrics-server, do not get through. Run metrics-server with
+  `hostNetwork: true` on a control plane node and `--kubelet-use-node-status-port`, or point it at `--kubelet-proxy-listen`.
+  The second is better with many edge nodes: a hub that stops does not wait for its idle connections.
 
-**Why not another way.** Giving the hub's host the addresses themselves would open the host's other
-ports under the nodes' names, and the port of its own kubelet is taken. A port on the hub's host for
-each node keeps real addresses, but needs as many free ports as there are edge nodes, and could not be routed by a
-cloud's network later. Names that lead to the hub need an apiserver flag, and then the
-egress selector does more.
+### Two nodes with one address
+
+A node is found by its address alone, and it reports that address itself.
+
+**The same address twice.** The hub refuses connections to all edge nodes that share an `InternalIP`; everything else on
+them goes on. Each has the condition `EdgeKubeletUnreachable` and an event, which name the others. This also happens by
+chance, with nodes behind different NATs. Give one of them another address: on its host add one that is unique, such as
+`ip address add 10.99.0.7/32 dev lo`, made permanent, and label the node `edge.2you.io/node-ip=10.99.0.7`.
+
+**A node that was taken over** can use this:
+
+- It can report the address of one other edge node at a time, as only the first `InternalIP` counts, and so cut off `exec`,
+  `logs`, `port-forward` and metrics of that node, open sessions included. It cannot stop its pods, nor reach nodes of the core.
+- It can take an address that another node has just given up, and get what is meant for that one. Before each new connection
+  the hub makes sure that it knows all changes of Nodes until then, and it closes open connections when their address goes to
+  another node. What remains is the time until the hub hears of that change, normally milliseconds: a request that the
+  apiserver sends in it on a connection already open goes to the node that had the address before.
+
+What you can do:
+
+- Look at the condition, the event and the hub's log, and the metric `edge_hub_kubelet_connects_total` with the result `shared_address`.
+  Delete the Node that does not belong there: the hub then refuses it, and the other is reached again.
+- Set `--kubelet-certificate-authority` on the apiserver, if all your kubelets have certificates of the cluster's CA. By
+  default kubeadm's does not check them, on edge nodes as on all others. With it, a node gets nothing at an address for which it has
+  no certificate. The hub approves certificates for the addresses that a node reports, so this narrows the gap and does not close it.
 
 ## The network of the core
 
@@ -84,7 +101,6 @@ nodes that it does not run on:
   the label `capability.2you.io/edge-agent`: [install.md](install.md) has a patch.
 - A CNI that makes a route to each Node's podCIDR through its `InternalIP` gets routes it cannot make.
   Kind's kindnet stops because of that; Flannel and Calico look only at nodes they run on.
-- The range of the virtual addresses must be used nowhere in the cluster and its networks.
 - An edge pod's address may be the same as in another cluster, but not as in this one: podCIDRs are the cluster's.
 
 Calico is optional. If its `IPPool`s are there, `2k8s-hub` keeps its own podCIDRs out of them.
@@ -98,7 +114,7 @@ nodes with the label `capability.2you.io/edge-agent` alone; if it cannot, do not
 ## An edge node
 
 - Linux with systemd, containerd with the systemd cgroup driver, `iptables`, `ip`; the kernel module
-  `dummy` for the pods' way to the API, virtual addresses and the node's DNS.
+  `dummy` for the pods' way to the API and the node's DNS.
 - A CNI that works without the core and takes the pod's addresses from the node's podCIDR, a kube-proxy
   and a DNS server on the node. `2k8s-edge-daemonsets.yaml` has simple ones, which need the standard CNI
   plugins `ptp`, `host-local`, `portmap` and `loopback` in `/opt/cni/bin`.
@@ -107,6 +123,7 @@ nodes with the label `capability.2you.io/edge-agent` alone; if it cannot, do not
 - Pods must be able to connect to 169.254.20.11:10550 on their host, which is where `kubernetes.default` leads on
   an edge node: a firewall on the host, or a CNI that closes the host to its pods, must let them. The host must use the
   address for nothing else; `--pod-listen` of `2k8s-kube-api` changes it.
+- An `InternalIP` that no other edge node has. TCP port 10450 of the host, for the kubelet.
 - Outgoing TCP to the hub. Nothing incoming.
 
 ## Pods that use the API

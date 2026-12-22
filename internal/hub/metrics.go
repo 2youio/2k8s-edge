@@ -8,16 +8,16 @@ import (
 
 // metrics are 2k8s-hub's Prometheus metrics.
 type metrics struct {
-	Tunnels        *prometheus.GaugeVec   // kind=node|bootstrap
-	Connects       *prometheus.CounterVec // kind
-	Disconnects    *prometheus.CounterVec // reason
-	AuthFailures   prometheus.Counter
-	StreamsOpen    *prometheus.GaugeVec   // direction=edge_to_core|core_to_edge
-	StreamsRefused *prometheus.CounterVec // target
-	Bytes          *prometheus.CounterVec // direction=up|down (edge→core, core→edge)
-	PeerForwards   *prometheus.CounterVec // direction=out|in
-	EgressConnects *prometheus.CounterVec // target=edge|direct|none, result
-	EgressOpen     *prometheus.GaugeVec   // target=edge|direct
+	Tunnels         *prometheus.GaugeVec   // kind=node|bootstrap
+	Connects        *prometheus.CounterVec // kind
+	Disconnects     *prometheus.CounterVec // reason
+	AuthFailures    prometheus.Counter
+	StreamsOpen     *prometheus.GaugeVec   // direction=edge_to_core|core_to_edge
+	StreamsRefused  *prometheus.CounterVec // target
+	Bytes           *prometheus.CounterVec // direction=up|down (edge→core, core→edge)
+	PeerForwards    *prometheus.CounterVec // direction=out|in
+	KubeletConnects *prometheus.CounterVec // target=edge|direct|none, result
+	KubeletOpen     *prometheus.GaugeVec   // target=edge|direct
 }
 
 // newMetrics creates the metrics of h, on reg if not nil.
@@ -49,11 +49,11 @@ func newMetrics(reg prometheus.Registerer, h *Hub) *metrics {
 			Name: "edge_hub_stream_bytes_total", Help: "Bytes spliced; up is edge to core."}, []string{"direction"}),
 		PeerForwards: f.NewCounterVec(prometheus.CounterOpts{
 			Name: "edge_hub_peer_forwards_total", Help: "Streams forwarded between hubs."}, []string{"direction"}),
-		EgressConnects: f.NewCounterVec(prometheus.CounterOpts{
-			Name: "edge_hub_egress_connects_total", Help: "CONNECT requests of kube-apiserver and metrics-server, by target and result."},
+		KubeletConnects: f.NewCounterVec(prometheus.CounterOpts{
+			Name: "edge_hub_kubelet_connects_total", Help: "Connections of the core to kubelets, by target and result."},
 			[]string{"target", "result"}),
-		EgressOpen: f.NewGaugeVec(prometheus.GaugeOpts{
-			Name: "edge_hub_egress_open", Help: "Open CONNECT streams."}, []string{"target"}),
+		KubeletOpen: f.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "edge_hub_kubelet_open", Help: "Open connections to kubelets."}, []string{"target"}),
 	}
 }
 

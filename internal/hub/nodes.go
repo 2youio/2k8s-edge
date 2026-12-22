@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"sync"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -20,27 +22,32 @@ import (
 // NodeWatch knows every Node's age, edge label, InternalIP and kubelet port. It is apart from the
 // controllers' cache, which only the leading hub has.
 type NodeWatch struct {
+	client   kubernetes.Interface
 	informer cache.SharedIndexInformer
-	// virtual is the range of the virtual node addresses, if there are any.
-	virtual netip.Prefix
+	// hub is the Node that catchUp writes to: this hub's own.
+	hub string
+
+	mu   sync.Mutex
+	next *round     // of catchUp, not begun yet
+	turn sync.Mutex // held by the round that runs
+	last time.Time  // when that began
 }
 
-// byVirtualIP indexes the edge nodes by the address that 2k8s-hub gave them.
-const byVirtualIP = "virtualIP"
+// byAddress indexes the edge nodes by nodes.KubeletAddress.
+const byAddress = "address"
 
-// WatchNodes watches the Nodes until ctx ends. virtual is the range of the virtual node
-// addresses; without one no address leads to an edge node.
-func WatchNodes(ctx context.Context, client kubernetes.Interface, virtual netip.Prefix) *NodeWatch {
+// WatchNodes watches the Nodes until ctx ends, for the hub on the Node named hub.
+func WatchNodes(ctx context.Context, client kubernetes.Interface, hub string) *NodeWatch {
 	f := informers.NewSharedInformerFactoryWithOptions(client, 0, informers.WithTransform(slim))
 	inf := f.Core().V1().Nodes().Informer()
-	utilruntime.Must(inf.AddIndexers(cache.Indexers{byVirtualIP: func(o any) ([]string, error) {
+	utilruntime.Must(inf.AddIndexers(cache.Indexers{byAddress: func(o any) ([]string, error) {
 		if n, ok := o.(*corev1.Node); ok {
-			return nodes.VirtualIPKeys(n), nil
+			return nodes.KubeletAddressKeys(n), nil
 		}
 		return nil, nil
 	}})) // fails only when started
 	f.Start(ctx.Done())
-	return &NodeWatch{informer: inf, virtual: virtual}
+	return &NodeWatch{client: client, informer: inf, hub: hub}
 }
 
 // slim keeps what NodeWatch needs of a Node.
@@ -50,12 +57,13 @@ func slim(o any) (any, error) {
 		return o, nil
 	}
 	out := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: n.Name, UID: n.UID, ResourceVersion: n.ResourceVersion, CreationTimestamp: n.CreationTimestamp}}
-	for _, l := range []string{edgev1.LabelEdgeAgent, edgev1.LabelVirtualIP} {
-		if v, ok := n.Labels[l]; ok {
-			metav1.SetMetaDataLabel(&out.ObjectMeta, l, v)
-		}
+	if v, ok := n.Labels[edgev1.LabelEdgeAgent]; ok {
+		metav1.SetMetaDataLabel(&out.ObjectMeta, edgev1.LabelEdgeAgent, v)
 	}
-	if ip := internalIP(n); ip != "" {
+	if v, ok := n.Annotations[annotationSeen]; ok {
+		metav1.SetMetaDataAnnotation(&out.ObjectMeta, annotationSeen, v)
+	}
+	if ip := nodes.InternalIP(n); ip != "" {
 		out.Status.Addresses = []corev1.NodeAddress{{Type: corev1.NodeInternalIP, Address: ip}}
 	}
 	out.Status.DaemonEndpoints = n.Status.DaemonEndpoints
@@ -88,20 +96,38 @@ func (w *NodeWatch) wait(ctx context.Context) error {
 	return nil
 }
 
-// byVirtual returns the edge node with a virtual address, nil if none has it. It does not go
-// by the addresses in a Node's status: a node writes those itself.
-func (w *NodeWatch) byVirtual(ctx context.Context, ip netip.Addr) (*corev1.Node, error) {
-	if err := w.wait(ctx); err != nil {
+// at returns the edge node whose kubelet has an address, nil if none has it. Two that say they
+// have it are both refused: one of them may lie to get the other's connections.
+func (w *NodeWatch) at(ip netip.Addr) (*corev1.Node, error) {
+	found, err := w.informer.GetIndexer().ByIndex(byAddress, ip.String())
+	if err != nil || len(found) == 0 {
 		return nil, err
 	}
-	found, err := w.informer.GetIndexer().ByIndex(byVirtualIP, ip.String())
-	switch {
-	case err != nil || len(found) == 0:
-		return nil, err
-	case len(found) > 1:
-		return nil, fmt.Errorf("%d nodes have the virtual address %s", len(found), ip)
+	if len(found) > 1 {
+		var names []string
+		for _, o := range found {
+			names = append(names, o.(*corev1.Node).Name)
+		}
+		return nil, &connectError{result: resultShared, msg: fmt.Sprintf("%s is the InternalIP of more than one edge node, none of which can be reached: %s", ip, nodes.Names(names))}
 	}
 	return found[0].(*corev1.Node), nil
+}
+
+// onAddress has got called for each edge node that has got an address, once at finds it there.
+func (w *NodeWatch) onAddress(got func(node string, ip netip.Addr)) {
+	tell := func(o any) {
+		if n := o.(*corev1.Node); nodes.KubeletAddress(n).IsValid() {
+			got(n.Name, nodes.KubeletAddress(n))
+		}
+	}
+	_, _ = w.informer.AddEventHandler(cache.ResourceEventHandlerFuncs{ // fails only when stopped
+		AddFunc: tell,
+		UpdateFunc: func(before, after any) {
+			if nodes.KubeletAddress(before.(*corev1.Node)) != nodes.KubeletAddress(after.(*corev1.Node)) {
+				tell(after)
+			}
+		},
+	})
 }
 
 // onChange has made called for each new Node, and removed for each that is deleted. One that was
@@ -124,13 +150,4 @@ func (w *NodeWatch) onChange(made func(n *corev1.Node, replaced bool), removed f
 
 func (w *NodeWatch) has(name string) bool {
 	return w.lookup(name) != nil
-}
-
-func internalIP(n *corev1.Node) string {
-	for _, a := range n.Status.Addresses {
-		if a.Type == corev1.NodeInternalIP {
-			return a.Address
-		}
-	}
-	return ""
 }

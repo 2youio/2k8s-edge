@@ -1,5 +1,4 @@
-# What every cluster gets. The hub does not run without --apiserver: apply a preset, or an
-# overlay of your own that sets it and a way to the kubelets. See docs/install.md.
+# All for the core, the same for every cluster. See docs/install.md.
 resources:
   - ../crds
   - ../node

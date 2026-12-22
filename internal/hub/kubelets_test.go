@@ -12,7 +12,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/netip"
 	"net/url"
 	"os"
 	"strings"
@@ -24,7 +23,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilproxy "k8s.io/apimachinery/pkg/util/proxy"
-	"k8s.io/apiserver/pkg/server/egressselector"
 	apiproxy "k8s.io/apiserver/pkg/util/proxy"
 	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/rest"
@@ -40,8 +38,18 @@ import (
 )
 
 func edgeNode(name string) *corev1.Node {
-	return &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{edgev1.LabelEdgeAgent: edgev1.EdgeAgent2k8sEdge}}}
+	n := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{edgev1.LabelEdgeAgent: edgev1.EdgeAgent2k8sEdge}}}
+	n.Status.Addresses = []corev1.NodeAddress{{Type: corev1.NodeInternalIP, Address: ipOf(name)}}
+	return n
 }
+
+// ipOf is the InternalIP of a test's edge node.
+func ipOf(name string) string { return "10.0.0." + strings.TrimPrefix(name, "edge-") }
+
+// kubeletAt is where the apiserver dials an edge node's kubelet.
+func kubeletAt(name string) string { return sharedPort(ipOf(name)) }
+
+func sharedPort(ip string) string { return net.JoinHostPort(ip, fmt.Sprint(edgev1.KubeletPort)) }
 
 // coreNode is a node that is no 2k8s-edge one, whose kubelet listens on addr.
 func coreNode(t *testing.T, name, addr string) *corev1.Node {
@@ -63,15 +71,15 @@ func joinEdge(t *testing.T, p *pki, th *testHub, node, kubelet string) {
 	c := p.nodeCert(t, node)
 	cl := tunnel.NewClient(tunnel.ClientConfig{
 		Dial:     tunnel.DialOptions{URL: th.url(), TLSConfig: tlsClient(p, &c)},
-		Handlers: map[string]tunnel.StreamHandler{tunnel.TargetKubelet: tunnel.ToLocal(kubelet)},
+		Handlers: map[string]tunnel.StreamHandler{tunnel.TargetKubelet: tunnel.ToLocal(func() (string, error) { return kubelet, nil })},
 		Logger:   quiet,
 	})
 	go cl.Run(t.Context())
 	eventually(t, func() bool { return th.role(node) == roleHolder })
 }
 
-// apiserver stands in for a core node's kube-apiserver, built from its own egress, transport
-// and streaming code. A path is /<node>:<port>/<kubelet path>.
+// apiserver stands in for a core node's kube-apiserver, built from its own transport and
+// streaming code. A path is /<node>:<port>/<kubelet path>.
 type apiserver struct {
 	*httptest.Server
 	dial func(ctx context.Context, network, addr string) (net.Conn, error)
@@ -79,41 +87,18 @@ type apiserver struct {
 
 func watchNodes(t *testing.T, nodes ...runtime.Object) *NodeWatch {
 	t.Helper()
-	return WatchNodes(t.Context(), fake.NewClientset(nodes...), virtualRange)
+	w, _ := watchClient(t, nodes...)
+	return w
 }
 
-func startEgress(t *testing.T, p *pki, th *testHub, nodes ...runtime.Object) *apiserver {
-	t.Helper()
-	sock := tunneltest.SocketPath(t)
-	ln, err := net.Listen("unix", sock)
-	if err != nil {
-		t.Fatal(err)
-	}
-	watch := watchNodes(t, nodes...)
-	go func() { _ = th.ServeEgress(ln, watch) }()
+// hubsOwn is the Node of the hub that watches.
+const hubsOwn = "hubs-own"
 
-	// The file the installer writes, with this socket.
-	b, err := os.ReadFile("../../deploy/presets/k3s/egress-selector.yaml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	b = bytes.ReplaceAll(b, []byte("/var/lib/2k8s-hub/egress.sock"), []byte(sock))
-	cfg, err := egressselector.ReadEgressSelectorConfiguration(tunneltest.Write(t, t.TempDir(), "egress.yaml", b))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if errs := egressselector.ValidateEgressSelectorConfiguration(cfg); len(errs) > 0 {
-		t.Fatal(errs)
-	}
-	es, err := egressselector.NewEgressSelector(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	dial, err := es.Lookup(egressselector.Cluster.AsNetworkContext())
-	if err != nil {
-		t.Fatal(err)
-	}
-	return startAPIServer(t, p, dial)
+// watchClient is watchNodes with the client whose Nodes are watched.
+func watchClient(t *testing.T, nodes ...runtime.Object) (*NodeWatch, *fake.Clientset) {
+	t.Helper()
+	client := fake.NewClientset(append(nodes, node(hubsOwn))...)
+	return WatchNodes(t.Context(), client, hubsOwn), client
 }
 
 // startAPIServer starts one that reaches the kubelets with dial.
@@ -166,7 +151,7 @@ func (a *apiserver) get(t *testing.T, path string) (int, string) {
 // logs follows a node's logs; the lines end with an error once the stream does.
 func (a *apiserver) logs(t *testing.T, node string) *bufio.Scanner {
 	t.Helper()
-	resp, err := http.Get(a.url(node + ":10250/containerLogs?follow=true").String())
+	resp, err := http.Get(a.url(kubeletAt(node) + "/containerLogs?follow=true").String())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -197,7 +182,7 @@ type execSession struct {
 // exec starts a session with kubectl's own client.
 func (a *apiserver) exec(t *testing.T, node string, websocket bool) *execSession {
 	t.Helper()
-	cfg, u := &rest.Config{Host: a.URL}, a.url(node+":10250/exec")
+	cfg, u := &rest.Config{Host: a.URL}, a.url(kubeletAt(node)+"/exec")
 	ex, err := remotecommand.NewSPDYExecutor(cfg, "POST", u)
 	if websocket {
 		ex, err = remotecommand.NewWebSocketExecutor(cfg, "GET", u.String())
@@ -242,13 +227,13 @@ func (s *execSession) end(t *testing.T) {
 func TestExecAndLogs(t *testing.T) {
 	p := newPKI(t)
 	a := startHub(t, p, "core-a", hubOpts{})
-	api := startEgress(t, p, a, edgeNode("edge-1"))
-	joinEdge(t, p, a, "edge-1", fakeKubelet(t, p, "edge-1"))
+	api := startCore(t, p, a, edgeNode("edge-1"))
+	joinEdge(t, p, a, "edge-1", fakeKubelet(t, p, "edge-1", net.ParseIP(ipOf("edge-1"))))
 	for _, websocket := range []bool{false, true} {
 		t.Run(fmt.Sprintf("websocket=%v", websocket), func(t *testing.T) {
 			s := api.exec(t, "edge-1", websocket)
 			s.say(t, "one\n")
-			if metric(a.m.StreamsOpen.WithLabelValues("core_to_edge")) == 0 || metric(a.m.EgressOpen.WithLabelValues(targetEdge)) == 0 {
+			if metric(a.m.StreamsOpen.WithLabelValues("core_to_edge")) == 0 || metric(a.m.KubeletOpen.WithLabelValues(targetEdge)) == 0 {
 				t.Error("open stream not counted")
 			}
 			s.say(t, "two\n")
@@ -259,7 +244,7 @@ func TestExecAndLogs(t *testing.T) {
 		})
 	}
 	readLines(t, api.logs(t, "edge-1"), 50)
-	if metric(a.m.Bytes.WithLabelValues("up")) == 0 || metric(a.m.EgressConnects.WithLabelValues(targetEdge, resultOK)) < 3 {
+	if metric(a.m.Bytes.WithLabelValues("up")) == 0 || metric(a.m.KubeletConnects.WithLabelValues(targetEdge, resultOK)) < 3 {
 		t.Error("streams not counted")
 	}
 }
@@ -268,8 +253,8 @@ func TestPortForward(t *testing.T) {
 	p := newPKI(t)
 	a, b := startHub(t, p, "core-a", hubOpts{}), startHub(t, p, "core-b", hubOpts{})
 	mesh(a, b)
-	api := startEgress(t, p, a, edgeNode("edge-1"))
-	joinEdge(t, p, b, "edge-1", fakeKubelet(t, p, "edge-1")) // held by the other hub
+	api := startCore(t, p, a, edgeNode("edge-1"))
+	joinEdge(t, p, b, "edge-1", fakeKubelet(t, p, "edge-1", net.ParseIP(ipOf("edge-1")))) // held by the other hub
 	eventually(t, holderIs(a, "edge-1", "core-b"))
 	eventually(t, func() bool { return a.peerSession("core-b") != nil })
 
@@ -278,7 +263,7 @@ func TestPortForward(t *testing.T) {
 		t.Fatal(err)
 	}
 	stop, ready, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
-	fw, err := portforward.New(spdy.NewDialer(up, &http.Client{Transport: tr}, "POST", api.url("edge-1:10250/portForward")),
+	fw, err := portforward.New(spdy.NewDialer(up, &http.Client{Transport: tr}, "POST", api.url(kubeletAt("edge-1")+"/portForward")),
 		[]string{"0:80"}, stop, ready, io.Discard, io.Discard)
 	if err != nil {
 		t.Fatal(err)
@@ -323,111 +308,15 @@ func TestPortForward(t *testing.T) {
 	}
 }
 
-func TestEgressRefusals(t *testing.T) {
-	p := newPKI(t)
-	a := startHub(t, p, "core-a", hubOpts{})
-	otherPort := edgeNode("edge-4")
-	otherPort.Status.DaemonEndpoints.KubeletEndpoint.Port = 10350
-	api := startEgress(t, p, a, edgeNode("edge-1"), edgeNode("edge-2"), edgeNode("edge-3"), otherPort)
-	joinEdge(t, p, a, "edge-1", fakeKubelet(t, p, "edge-1"))
-	joinEdge(t, p, a, "edge-3", tunneltest.FreeAddr(t)) // whose kubelet is down
-	for _, c := range []struct{ target, result, want string }{
-		{"edge-2:10250", resultNoTunnel, "edge node edge-2 has no tunnel to 2k8s-hub"},
-		{"edge-1:22", resultRefused, "only the kubelet's, 10250, can be reached"},
-		{"EDGE-1:22", resultRefused, "only the kubelet's, 10250, can be reached"},
-		{"edge-3:10250", resultFailed, "connection refused"},
-		{"edge-4:10250", resultRefused, "only the kubelet's, 10350, can be reached"},
-		{"edge-4:10350", resultNoTunnel, "edge node edge-4 has no tunnel to 2k8s-hub"},
-	} {
-		began := time.Now()
-		code, body := api.get(t, c.target+"/metrics/resource")
-		if code != http.StatusBadGateway || !strings.Contains(body, c.want) {
-			t.Errorf("%s: %d %q", c.target, code, body)
-		}
-		if d := time.Since(began); d > 4*time.Second {
-			t.Errorf("%s took %s", c.target, d)
-		}
-		if metric(a.m.EgressConnects.WithLabelValues(targetEdge, c.result)) == 0 {
-			t.Errorf("%s not counted as %s", c.target, c.result)
-		}
-	}
-	if s := api.exec(t, "edge-2", true); !tells(<-s.done, "has no tunnel") {
-		t.Error("exec does not tell why")
-	}
-}
-
-func TestEgressDialsOthersDirectly(t *testing.T) {
-	p := newPKI(t)
-	a := startHub(t, p, "core-a", hubOpts{})
-	kubelet := fakeKubelet(t, p, "core-b")
-	_, port, _ := net.SplitHostPort(kubelet)
-	web := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "hook") }))
-	t.Cleanup(web.Close)
-	api := startEgress(t, p, a, coreNode(t, "core-b", kubelet))
-
-	if code, body := api.get(t, "core-b:"+port+"/metrics/resource"); code != http.StatusOK || body != "node core-b\n" {
-		t.Errorf("another node by name: %d %q", code, body)
-	}
-	_, webPort, _ := net.SplitHostPort(web.Listener.Addr().String())
-	for _, host := range []string{"127.0.0.1", "localhost"} { // a pod or service, and a webhook's URL
-		tr := &http.Transport{DialContext: api.dial, DisableKeepAlives: true}
-		resp, err := (&http.Client{Transport: tr}).Get("http://" + net.JoinHostPort(host, webPort))
-		if err != nil {
-			t.Fatal(err)
-		}
-		b, _ := io.ReadAll(resp.Body)
-		resp.Body.Close()
-		if string(b) != "hook" {
-			t.Errorf("%s: %q", host, b)
-		}
-	}
-	if _, err := api.dial(t.Context(), "tcp", tunneltest.FreeAddr(t)); !tells(err, "connection refused") {
-		t.Errorf("a closed port: %v", err)
-	}
-	if metric(a.m.EgressConnects.WithLabelValues(targetDirect, resultOK)) != 3 ||
-		metric(a.m.EgressConnects.WithLabelValues(targetDirect, resultFailed)) != 1 {
-		t.Error("direct dials not counted")
-	}
-	eventually(t, func() bool { return metric(a.m.EgressOpen.WithLabelValues(targetDirect)) <= 1 }) // the kubelet's is kept alive
-}
-
-// The check of the cluster goes by how the apiserver dials the kubelet of the hub's own node.
-func TestOwnKubeletDialled(t *testing.T) {
-	p := newPKI(t)
-	a := startHub(t, p, "core-a", hubOpts{})
-	kubelet := fakeKubelet(t, p, "core-a")
-	_, port, _ := net.SplitHostPort(kubelet)
-	other := fakeKubelet(t, p, "core-b")
-	_, otherPort, _ := net.SplitHostPort(other)
-	core := []runtime.Object{coreNode(t, "core-a", kubelet), coreNode(t, "core-b", other)}
-	if _, err := startProxy(t, p, a, core...)(metricsUser, "https://core-a:"+port+"/metrics/resource"); err != nil {
-		t.Fatal(err)
-	}
-	api := startEgress(t, p, a, core...)
-	for _, c := range []struct{ target, want string }{
-		{"core-b:" + otherPort, ""}, // nor did the proxy's client count
-		{"core-a:" + otherPort, ""},
-		{kubelet, "127.0.0.1"},
-		{"core-a:" + port, "core-a"},
-	} {
-		if conn, err := api.dial(t.Context(), "tcp", c.target); err == nil {
-			conn.Close()
-		}
-		if got := a.OwnKubeletDialled(); got != c.want {
-			t.Errorf("after %s: %q, not %q", c.target, got, c.want)
-		}
-	}
-}
-
 // The kubelet, not the hub, tells who may use it.
 func TestKubeletWantsTheApiserversCertificate(t *testing.T) {
 	p := newPKI(t)
 	a := startHub(t, p, "core-a", hubOpts{})
-	api := startEgress(t, p, a, edgeNode("edge-1"))
-	joinEdge(t, p, a, "edge-1", fakeKubelet(t, p, "edge-1"))
+	api := startCore(t, p, a, edgeNode("edge-1"))
+	joinEdge(t, p, a, "edge-1", fakeKubelet(t, p, "edge-1", net.ParseIP(ipOf("edge-1"))))
 	tr := &http.Transport{DialContext: api.dial, TLSClientConfig: &tls.Config{RootCAs: p.clusterCA.Pool()}}
 	defer tr.CloseIdleConnections()
-	resp, err := (&http.Client{Transport: tr}).Get("https://edge-1:10250/metrics/resource")
+	resp, err := (&http.Client{Transport: tr}).Get("https://" + kubeletAt("edge-1") + "/metrics/resource")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -440,15 +329,14 @@ func TestKubeletWantsTheApiserversCertificate(t *testing.T) {
 func TestBadConnects(t *testing.T) {
 	p := newPKI(t)
 	a := startHub(t, p, "core-a", hubOpts{})
-	nodes := watchNodes(t, edgeNode("edge-1"))
+	proxy := &kubeletProxy{h: a.Hub, nodes: watchNodes(t, edgeNode("edge-1"))}
 	for req, want := range map[string]string{
 		"GET / HTTP/1.1\r\nHost: x\r\n\r\n":                     "405",
 		"nonsense\r\n\r\n":                                      "400",
-		"CONNECT edge-1 HTTP/1.1\r\nHost: x\r\n\r\n":            "400",
 		"CONNECT edge-1:10250 HTTP/1.1\r\nHost: x\r\n\r\nearly": "400",
 	} {
 		c, s := net.Pipe()
-		go (&egress{h: a.Hub, nodes: nodes}).serveConn(s)
+		go proxy.serveConn(s)
 		go func() { _, _ = io.WriteString(c, req) }()
 		line, _ := bufio.NewReader(c).ReadString('\n')
 		if !strings.HasPrefix(line, "HTTP/1.1 "+want+" ") {
@@ -458,16 +346,19 @@ func TestBadConnects(t *testing.T) {
 	}
 	c, s := net.Pipe()
 	c.Close()
-	(&egress{h: a.Hub, nodes: nodes}).serveConn(s) // a health check, say
-	if metric(a.m.EgressConnects.WithLabelValues(targetNone, resultRefused)) != 4 {
+	proxy.serveConn(s) // a health check, say
+	if metric(a.m.KubeletConnects.WithLabelValues(targetNone, resultRefused)) != 3 {
 		t.Error("refusals not counted, or no request counted as one")
+	}
+	if _, err := proxy.route("edge-1"); !tells(err, "bad target") {
+		t.Errorf("no port: %v", err)
 	}
 }
 
 func TestNodesNotReadYet(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	w := WatchNodes(ctx, fake.NewClientset(), netip.Prefix{})
+	w := WatchNodes(ctx, fake.NewClientset(), "")
 	if _, err := w.get(ctx, "edge-1"); err == nil {
 		t.Error("a node known before the first list")
 	}
@@ -520,12 +411,20 @@ func TestKubeletProxy(t *testing.T) {
 	a := startHub(t, p, "core-a", hubOpts{})
 	coreKubelet := fakeKubelet(t, p, "core-b")
 	_, corePort, _ := net.SplitHostPort(coreKubelet)
-	get := startProxy(t, p, a, edgeNode("edge-1"), coreNode(t, "core-b", coreKubelet))
-	joinEdge(t, p, a, "edge-1", fakeKubelet(t, p, "edge-1"))
+	otherPort := edgeNode("edge-4")
+	otherPort.Status.DaemonEndpoints.KubeletEndpoint.Port = 10350
+	get := startProxy(t, p, a, edgeNode("edge-1"), edgeNode("edge-2"), edgeNode("edge-3"), otherPort, coreNode(t, "core-b", coreKubelet))
+	joinEdge(t, p, a, "edge-1", fakeKubelet(t, p, "edge-1", net.ParseIP(ipOf("edge-1"))))
+	joinEdge(t, p, a, "edge-3", tunneltest.FreeAddr(t)) // whose kubelet is down
 	for _, c := range []struct{ user, url, want, wantErr string }{
 		{metricsUser, "https://edge-1:10250/metrics/resource", "200 OK node edge-1\n", ""},
 		{metricsUser, "https://core-b:" + corePort + "/metrics/resource", "200 OK node core-b\n", ""},
-		{metricsUser, "https://edge-1:22/", "", "only the kubelet's"},
+		{metricsUser, "https://edge-1:22/", "", "only the kubelet's, 10250, can be reached"},
+		{metricsUser, "https://EDGE-1:22/", "", "only the kubelet's, 10250, can be reached"},
+		{metricsUser, "https://edge-2:10250/", "", "edge node edge-2 has no tunnel to 2k8s-hub"},
+		{metricsUser, "https://edge-3:10250/", "", "connection refused"},
+		{metricsUser, "https://edge-4:10250/", "", "only the kubelet's, 10350, can be reached"},
+		{metricsUser, "https://edge-4:10350/", "", "edge node edge-4 has no tunnel to 2k8s-hub"},
 		{metricsUser, "https://core-b:22/", "", "only the kubelet's"},
 		{metricsUser, "https://" + coreKubelet + "/", "", "is not a node"},
 		{metricsUser, "https://localhost:10250/", "", "is not a node"},
@@ -535,6 +434,13 @@ func TestKubeletProxy(t *testing.T) {
 		got, err := get(c.user, c.url)
 		if got != c.want || (c.wantErr == "") != (err == nil) || err != nil && !strings.Contains(err.Error(), c.wantErr) {
 			t.Errorf("%q to %s: %q, %v", c.user, c.url, got, err)
+		}
+	}
+	for class, results := range map[string][]string{targetEdge: {resultOK, resultRefused, resultNoTunnel, resultFailed}, targetDirect: {resultOK, resultRefused}} {
+		for _, result := range results {
+			if metric(a.m.KubeletConnects.WithLabelValues(class, result)) == 0 {
+				t.Errorf("%s %s not counted", class, result)
+			}
 		}
 	}
 	if a.ServeKubeletProxy(nil, nil, nil, "") == nil {
@@ -558,13 +464,13 @@ func TestDrainLetsStreamsEnd(t *testing.T) {
 			hubs := map[string]*testHub{"core-a": startHub(t, p, "core-a", hubOpts{}), "core-b": startHub(t, p, "core-b", hubOpts{})}
 			a := hubs["core-a"]
 			mesh(a, hubs["core-b"])
-			api := startEgress(t, p, a, edgeNode("edge-1"))
+			api := startCore(t, p, a, edgeNode("edge-1"))
 			eventually(t, func() bool { return a.peerSession("core-b") != nil })
 			var idle []func() bool
 			for _, n := range []string{"idle-1", "idle-2"} {
 				idle = append(idle, nodeEdge(t, p, hubs[stops], n).IsClosed)
 			}
-			joinEdge(t, p, hubs[held], "edge-1", fakeKubelet(t, p, "edge-1"))
+			joinEdge(t, p, hubs[held], "edge-1", fakeKubelet(t, p, "edge-1", net.ParseIP(ipOf("edge-1"))))
 			eventually(t, holderIs(a, "edge-1", held))
 			s := api.exec(t, "edge-1", false)
 			s.say(t, "before\n")
@@ -583,9 +489,9 @@ func TestDrainLetsStreamsEnd(t *testing.T) {
 func TestDrainEndsStreamsInTime(t *testing.T) {
 	p := newPKI(t)
 	a := startHub(t, p, "core-a", hubOpts{})
-	api := startEgress(t, p, a, edgeNode("edge-1"))
+	api := startCore(t, p, a, edgeNode("edge-1"))
 	get := startProxy(t, p, a, edgeNode("edge-2"))
-	joinEdge(t, p, a, "edge-1", fakeKubelet(t, p, "edge-1"))
+	joinEdge(t, p, a, "edge-1", fakeKubelet(t, p, "edge-1", net.ParseIP(ipOf("edge-1"))))
 	joinEdge(t, p, a, "edge-2", fakeKubelet(t, p, "edge-2"))
 	if _, err := get(metricsUser, "https://edge-2:10250/metrics/resource"); err != nil { // stays open, idle
 		t.Fatal(err)

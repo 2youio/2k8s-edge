@@ -7,7 +7,6 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
-	"k8s.io/client-go/rest"
 	certutil "k8s.io/client-go/util/cert"
 )
 
@@ -27,13 +26,4 @@ func clientCAs(ctx context.Context, client kubernetes.Interface, file string) (*
 		return nil, fmt.Errorf("the CA of the nodes' client certificates, for want of --client-ca: %s in ConfigMap %s/%s: %w", key, namespace, name, err)
 	}
 	return pool, nil
-}
-
-// localClient talks to the apiserver at an address, whatever the kubeconfig says. Every
-// apiserver has the name kubernetes.default.svc in its certificate.
-func localClient(rc *rest.Config, apiserver string) (kubernetes.Interface, error) {
-	rc = rest.CopyConfig(rc)
-	rc.Host = "https://" + apiserver
-	rc.ServerName = "kubernetes.default.svc"
-	return kubernetes.NewForConfig(rc)
 }

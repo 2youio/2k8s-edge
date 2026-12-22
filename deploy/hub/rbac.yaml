@@ -29,7 +29,8 @@ rules:
     resources: [signers]
     resourceNames: [edge.2you.io/kube-api-serving]
     verbs: [sign]
-  # Cordons, target versions, podCIDRs, Site settings, the edge role.
+  # Cordons, target versions, podCIDRs, Site settings, the edge role; on the hub's own Node a mark
+  # by which it sees that it knows all changes.
   - apiGroups: [""]
     resources: [nodes]
     verbs: [get, list, watch, patch]
@@ -101,14 +102,10 @@ rules:
   - apiGroups: [""]
     resources: [events]
     verbs: [create]
-  # What the cluster lacks, in the conditions of the hub's Pod. The log is read to see how the
-  # apiserver reaches a kubelet.
+  # What the cluster lacks, in the conditions of the hub's Pod.
   - apiGroups: [""]
     resources: [pods/status]
     verbs: [patch]
-  - apiGroups: [""]
-    resources: [pods/log]
-    verbs: [get]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -140,13 +137,18 @@ subjects:
     name: 2k8s-hub
     namespace: 2k8s-edge
 ---
-# Events about Nodes and EdgeNodeUpgrades: those of cluster-scoped objects are in default.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
-  name: 2k8s-hub-events
+  name: 2k8s-hub
   namespace: default
 rules:
+  # The apiservers' addresses.
+  - apiGroups: [discovery.k8s.io]
+    resources: [endpointslices]
+    resourceNames: [kubernetes]
+    verbs: [list, watch]
+  # Events about Nodes and EdgeNodeUpgrades: those of cluster-scoped objects are in default.
   - apiGroups: [events.k8s.io]
     resources: [events]
     verbs: [create, patch]
@@ -154,12 +156,12 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
-  name: 2k8s-hub-events
+  name: 2k8s-hub
   namespace: default
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
-  name: 2k8s-hub-events
+  name: 2k8s-hub
 subjects:
   - kind: ServiceAccount
     name: 2k8s-hub

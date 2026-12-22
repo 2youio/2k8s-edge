@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"net"
 	"net/http/httptest"
-	"net/netip"
 	"sync"
 	"testing"
 
@@ -29,7 +28,7 @@ func Start(t testing.TB, hubCA, clusterCA *tunneltest.CA, client kubernetes.Inte
 // Serve runs a hub like Start, with its tunnel listener's TLS given.
 func Serve(t testing.TB, tlsConfig *tls.Config, client kubernetes.Interface, apiserver string) (h *hub.Hub, url string, stop func()) {
 	t.Helper()
-	nodes := hub.WatchNodes(t.Context(), client, netip.Prefix{})
+	nodes := hub.WatchNodes(t.Context(), client, "core")
 	var d net.Dialer
 	h = hub.New(hub.Config{
 		Name:          "core-a",

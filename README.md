@@ -28,8 +28,8 @@ what is described here are still being built, and flags, formats and APIs still 
    - Every component has the fewest rights it can work with, tested against the calls it makes, and
      binaries are installed only if they match the sums the cluster holds.
 4. **Any conformant cluster.** The core is any Kubernetes that passes the conformance tests, in the
-   cloud or on your own machines. Nothing depends on one distribution. Where a cluster lets you set
-   control plane flags they are used, and where it does not there is another way.
+   cloud or on your own machines. Nothing depends on one distribution, and one
+   manifest serves all. For now it needs the hosts of the control plane, so not a managed one.
 
 And what follows from them:
 
@@ -87,7 +87,7 @@ read in the code of KubeEdge v1.23.1 and OpenYurt v1.7.0 in December 2026.
 | Protobuf from the edge API | yes | no, JSON and YAML | yes |
 | Discovery offline | all groups, OpenAPI | what was asked before | a few fixed paths |
 | Clusters it joins | any conformant cluster | any conformant cluster | kubeadm and others, with `yurtadm` |
-| exec and logs behind NAT | yes, through the apiserver's egress selector or, where it cannot be set, node addresses that lead to the hub | yes, through `cloudstream` | yes, through Raven |
+| exec and logs behind NAT | yes, through a port of the edge kubelets that leads to the hub | yes, through `cloudstream` | yes, through Raven |
 | Also has | | device management, MQTT, edge-to-edge messaging | layer 3 network between sites, node pools, workload sets per pool |
 
 Choose **KubeEdge** for devices and very small nodes, **OpenYurt** for node pools and a network between
@@ -100,7 +100,7 @@ everything that runs on them, and keep doing so without the core.
 |---|---|
 | `api/` | CRD types and generated clients |
 | `cmd/`, `internal/` | the two binaries |
-| `deploy/` | CRDs, RBAC, the hub, presets for kubeadm, k3s and MicroK8s, joining a node, DaemonSets of the edge |
+| `deploy/` | CRDs, RBAC, the hub, joining a node, DaemonSets of the edge |
 | `docs/requirements.md` | what 2k8s-edge needs of a cluster, its CNI and an edge node |
 | `docs/install.md` | install on a cluster, the first edge node, removal |
 | `docs/releases.md` | releases, and what a cluster needs of them |

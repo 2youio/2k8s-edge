@@ -473,7 +473,7 @@ func TestUnits(t *testing.T) {
 func TestNames(t *testing.T) {
 	for file, want := range map[string][]string{
 		"join.sh": {"NODE_LABELS=" + edgev1.LabelEdgeAgent + "=" + edgev1.EdgeAgent2k8sEdge + "$", "NODE_TAINTS=" + edgev1.TaintPodCIDRPending + ":NoSchedule$",
-			"NODE_TAINTS='" + edgev1.LabelEdgeRole + ":NoSchedule'", agent.RollbackTimer + ".timer", " " + agent.VirtualLink + " ", "/pki/" + serving.LocalCAFile},
+			"NODE_TAINTS='" + edgev1.LabelEdgeRole + ":NoSchedule'", agent.RollbackTimer + ".timer", "/pki/" + serving.LocalCAFile},
 		"kubelet.service":              {"$" + agent.ArgsVariable + "\n"},
 		"2k8s-kube-api-failed.service": {" " + agent.RollbackCommand + " --" + agent.DirFlag + "="},
 		"bootstrap-rbac.yaml":          {"name: " + edgev1.BootstrapGroup + "\n", "name: " + edgev1.NodesGroup + "\n"},

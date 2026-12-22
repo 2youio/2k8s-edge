@@ -3,18 +3,23 @@ package redirect
 import (
 	"net/netip"
 	"testing"
+
+	"github.com/2youio/2k8s-edge/internal/tunnel/tunneltest"
 )
 
-func TestRange(t *testing.T) {
-	for s, ok := range map[string]bool{
-		"198.18.0.0/16": true, "10.0.0.0/8": true, "10.0.0.0/30": true,
-		"198.18.0.1/16": false, "10.0.0.0/31": false, "0.0.0.0/0": false, "fd00::/64": false, "": false, "x": false,
-	} {
-		if _, err := ParseRange(s); (err == nil) != ok {
-			t.Errorf("%q: %v", s, err)
-		}
+func TestListen(t *testing.T) {
+	port := netip.MustParseAddrPort(tunneltest.FreeAddr(t)).Port()
+	lns, err := Listen(port)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if p := Probe(netip.MustParsePrefix("198.18.0.0/16")); p.String() != "198.18.0.0" {
-		t.Errorf("probe %s", p)
+	if want := Loopbacks(); len(lns) != len(want) {
+		t.Errorf("%d listeners for %v", len(lns), want)
+	}
+	if _, err := Listen(port); err == nil {
+		t.Error("the same port twice")
+	}
+	for _, ln := range lns {
+		ln.Close()
 	}
 }

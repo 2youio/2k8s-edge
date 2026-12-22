@@ -59,10 +59,6 @@ const (
 	LabelClusterDNS = "edge.2you.io/cluster-dns"
 	LabelNodeIP     = "edge.2you.io/node-ip"
 
-	// LabelVirtualIP is the address at which the core dials the node's kubelet, given by 2k8s-hub
-	// where kube-apiserver has no egress selector. NodeRestriction keeps kubelets from writing it.
-	LabelVirtualIP = "edge.2you.io.node-restriction.kubernetes.io/virtual-ip"
-
 	// LabelConversion marks a node that was given to a conversion from KubeEdge. It is a hash of
 	// AnnotationConversion, which a kubelet could write: a record with another hash is not used.
 	// It ends in -switching while the node may change sides.
@@ -89,6 +85,11 @@ const (
 	SignerKubeAPIServing = "edge.2you.io/kube-api-serving"
 	KubeAPINamePrefix    = "2k8s-kube-api:"
 )
+
+// KubeletPort is the port of the kubelets of all edge nodes, unless 2k8s-hub's --kubelet-port and the
+// kubelets' config have another. The hosts of the control plane dial nothing else on it: neither
+// Kubernetes, its distributions nor IANA's registry use it.
+const KubeletPort = 10450
 
 // NodeUserPrefix and NodesGroup are the user and the group of a node's certificate.
 const (

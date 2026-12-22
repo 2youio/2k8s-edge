@@ -2,6 +2,7 @@
 package nodes
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"net/netip"
@@ -40,18 +41,54 @@ func IsEdge(n *corev1.Node) bool {
 	return n.Labels[edgev1.LabelEdgeAgent] == edgev1.EdgeAgent2k8sEdge
 }
 
-// VirtualIP returns the virtual address 2k8s-hub gave an edge node.
-func VirtualIP(n *corev1.Node) (netip.Addr, bool) {
-	ip, err := netip.ParseAddr(n.Labels[edgev1.LabelVirtualIP])
-	return ip, err == nil && ip.Is4() && IsEdge(n)
+// KubeletAddress returns the address by which the core dials an edge node's kubelet: the first
+// InternalIP. A node writes its addresses itself; the others do not count, so that one that lies
+// can claim the address of one other node at a time. Without one it is the zero Addr.
+func KubeletAddress(n *corev1.Node) netip.Addr {
+	if !IsEdge(n) {
+		return netip.Addr{}
+	}
+	ip, _ := netip.ParseAddr(InternalIP(n)) // else the zero Addr
+	return PlainAddr(ip)
 }
 
-// VirtualIPKeys are a node's keys in an index by VirtualIP.
-func VirtualIPKeys(n *corev1.Node) []string {
-	if ip, ok := VirtualIP(n); ok {
+// PlainAddr is the one form of an address in which two of them are compared.
+func PlainAddr(ip netip.Addr) netip.Addr { return ip.Unmap().WithZone("") }
+
+// KubeletAddressKeys are a node's keys in an index by KubeletAddress.
+func KubeletAddressKeys(n *corev1.Node) []string {
+	if ip := KubeletAddress(n); ip.IsValid() {
 		return []string{ip.String()}
 	}
 	return nil
+}
+
+// Names lists nodes for a message, sorted, and only the first of many.
+func Names(names []string) string {
+	const most = 5
+	names = slices.Sorted(slices.Values(names))
+	if len(names) > most { // not how many: a condition would change with each
+		return strings.Join(names[:most], ", ") + " and others"
+	}
+	return strings.Join(names, ", ")
+}
+
+// InternalIP returns a Node's first InternalIP, "" if it has none.
+func InternalIP(n *corev1.Node) string {
+	for _, a := range n.Status.Addresses {
+		if a.Type == corev1.NodeInternalIP {
+			return a.Address
+		}
+	}
+	return ""
+}
+
+// DefaultKubeletPort is that of a kubelet whose config has none.
+const DefaultKubeletPort = 10250
+
+// KubeletPort returns the port of a Node's kubelet.
+func KubeletPort(n *corev1.Node) int {
+	return cmp.Or(int(n.Status.DaemonEndpoints.KubeletEndpoint.Port), DefaultKubeletPort)
 }
 
 // IsKubeEdge reports whether KubeEdge's kubelet was the last to report the node's status.

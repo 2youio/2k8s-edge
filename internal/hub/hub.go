@@ -83,9 +83,8 @@ type Hub struct {
 
 	draining atomic.Bool // set under mu: no tunnel is added after that
 
-	egress      atomic.Int64           // the CONNECT streams that Drain waits for
-	ownKubelet  atomic.Pointer[string] // how the apiserver last dialled this node's kubelet
-	streamEnded chan struct{}          // wakes Drain
+	kubeletStreams atomic.Int64  // those that Drain waits for
+	streamEnded    chan struct{} // wakes Drain
 
 	mu      sync.Mutex // also held from a change of claims until the peers' dirty sets have it
 	tunnels map[*tunnelConn]struct{}
@@ -357,11 +356,11 @@ func (h *Hub) peerSession(peer string) *yamux.Session {
 }
 
 // Drain stops taking tunnels and closes the held ones spread evenly over d (T4), those
-// with streams last; then it waits for the rest of d while CONNECT streams are open.
+// with streams last; then it waits for the rest of d while streams to kubelets are open.
 // If ctx ends first, what is left is closed at once.
 func (h *Hub) Drain(ctx context.Context, d time.Duration) {
 	list := h.stopTaking()
-	h.log.Info("draining", "tunnels", len(list), "streams", h.egress.Load(), "over", d)
+	h.log.Info("draining", "tunnels", len(list), "streams", h.kubeletStreams.Load(), "over", d)
 	next := time.Now()
 	deadline, step := next.Add(d), d/time.Duration(max(len(list), 1))
 	wait := func(until time.Time) (over bool) {
@@ -394,7 +393,7 @@ func (h *Hub) Drain(ctx context.Context, d time.Duration) {
 		next = time.Now().Add(step)
 		wg.Go(func() { t.close(reasonDrain) }) // a stalled edge must not delay the others
 	}
-	for h.egress.Load() > 0 && !wait(deadline) {
+	for h.kubeletStreams.Load() > 0 && !wait(deadline) {
 	}
 	wg.Wait()
 }

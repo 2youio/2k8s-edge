@@ -4,7 +4,7 @@ First see [what it needs](requirements.md). A release has:
 
 | File | |
 |---|---|
-| `2k8s-edge-<preset>.yaml` | everything for the core, for `kubeadm` (kind too), `k3s` or `microk8s` |
+| `2k8s-edge.yaml` | everything for the core, the same for every cluster |
 | `2k8s-edge-daemonsets.yaml` | CNI config, kube-proxy and DNS of the edge nodes |
 | `2k8s-edge-kubeedge.yaml` | only to [convert the nodes of KubeEdge](../deploy/kubeedge/README.md) |
 | `2k8s-edge-deploy-<version>.tar.gz` | the sources of both, for kustomize, the files below, and `node/`, with which a host joins |
@@ -16,37 +16,34 @@ The kubelet is the upstream one, from `dl.k8s.io` or a release `kubelet-v<versio
 
 **kubeadm:** nothing.
 
-**k3s**, on every server. k3s's own egress selector knows only k3s agents, so it is replaced.
+**k3s**, on every server: its own egress selector knows only k3s agents, and has to be off.
 
 ```sh
-install -d -o 65532 -g 65532 -m 0700 /var/lib/2k8s-hub
-install -D -m 0644 presets/k3s/egress-selector.yaml /etc/rancher/k3s/2k8s-edge-egress-selector.yaml
-install -D -m 0644 presets/k3s/config.yaml /etc/rancher/k3s/config.yaml.d/2k8s-edge.yaml
+install -d /etc/rancher/k3s/config.yaml.d
+echo 'egress-selector-mode: disabled' >/etc/rancher/k3s/config.yaml.d/2k8s-edge.yaml
 systemctl restart k3s
 ```
 
-**MicroK8s**, on every control plane node: `microk8s enable rbac`, the flags in
-`presets/microk8s/apiserver-args`, and
+**MicroK8s**, on every control plane node: `microk8s enable rbac`, then these flags in
+`/var/snap/microk8s/current/args/kube-apiserver`, in place of those of the same name, and
+`snap restart microk8s.daemon-kubelite`:
 
-```sh
-install -d -o 65532 -g 65532 -m 0700 /var/snap/microk8s/common/2k8s-hub
-install -m 0644 presets/microk8s/egress-selector.yaml /var/snap/microk8s/common/2k8s-hub.yaml
-snap restart microk8s.daemon-kubelite
+```
+--authorization-mode=RBAC,Node
+--enable-admission-plugins=NodeRestriction
+--enable-bootstrap-token-auth=true
 ```
 
 It gives nodes no podCIDRs: set `--default-pod-cidr`, below, or the ranges of `Site`s.
 
-With an egress selector the apiserver reaches **all** kubelets, webhooks and aggregated APIs through the
-hub on its host. Until the hub runs there, `kubectl logs` and `exec` do not work on any node. Webhooks
-with `failurePolicy: Fail` must leave out the namespace `2k8s-edge`.
-
-**Another distribution:** make an overlay of `hub/` like one of `presets/`, with `--apiserver` and
-one of the two ways to the kubelets.
+**Another distribution:** see [what the control plane needs](requirements.md#control-plane). The hub runs on the
+nodes with the label `node-role.kubernetes.io/control-plane` or `node.kubernetes.io/microk8s-controlplane`; each
+host with an apiserver must have one of them.
 
 ## 2. The core
 
 ```sh
-kubectl apply -f 2k8s-edge-kubeadm.yaml
+kubectl apply -f 2k8s-edge.yaml
 kubectl -n 2k8s-edge create configmap 2k8s-hub-settings --from-literal=tunnel-names=edge.example.com
 ```
 
@@ -54,7 +51,9 @@ kubectl -n 2k8s-edge create configmap 2k8s-hub-settings --from-literal=tunnel-na
 load balancer in front of port 10443 of the control plane's nodes, or such a node itself. After a change:
 `kubectl -n 2k8s-edge rollout restart daemonset 2k8s-hub`.
 
-If 198.18.0.0/16 is used in your network, change it in both containers, before the first node joins.
+The kubelets of all edge nodes have the port 10450, see [requirements.md](requirements.md#the-way-to-the-kubelets). If
+your control plane's hosts dial that port elsewhere, choose another before the first node joins: `--kubelet-port` in both
+containers of the DaemonSet, and `port` in the ConfigMap `kubelet-config`.
 If kube-controller-manager gives no podCIDRs, add `--default-pod-cidr`.
 
 **Settings of your own** belong in a kustomization over the release's file. A change made only in the
@@ -62,7 +61,7 @@ cluster is lost when the next release is applied; for the kubelets' config that 
 
 ```yaml
 # kustomization.yaml; kubectl apply -k .
-resources: [2k8s-edge-kubeadm.yaml]
+resources: [2k8s-edge.yaml]
 patches:
   - target: {kind: DaemonSet, name: 2k8s-hub}
     patch: |
@@ -161,8 +160,7 @@ For a node in a site add `NODE_LABELS=topology.2you.io/site=site-1,topology.kube
 
 [deploy/node/README.md](../deploy/node/README.md) has all values. The node is `Ready` once it has a
 podCIDR and the CNI config; it has the taint `node-role.kubernetes.io/edge:NoSchedule`, which its pods must tolerate.
-`kubectl logs` and `exec` work once the node agent has applied the virtual address or, with an egress
-selector, at once.
+No two edge nodes may have the same `InternalIP`, see [requirements.md](requirements.md#two-nodes-with-one-address).
 
 ## Removal
 
@@ -172,10 +170,8 @@ A node: `join.sh reset` on the host, then `kubectl delete node <name>`. Then del
 2k8s-edge, after the last node:
 
 ```sh
-kubectl delete --ignore-not-found -f 2k8s-edge-daemonsets.yaml -f 2k8s-edge-kubeadm.yaml
+kubectl delete --ignore-not-found -f 2k8s-edge-daemonsets.yaml -f 2k8s-edge.yaml
 ```
 
-This deletes the CRDs with all `Site`s and `EdgeNodeUpgrade`s, and the hubs' CAs. With an egress selector **first**
-take its flags out of the apiserver and restart it: without the hub it would reach no kubelet and no
-webhook. The redirect of virtual addresses is gone with the hub's pods. Remove the affinity from the
-cluster's DaemonSets or leave it: it matches no node.
+This deletes the CRDs with all `Site`s and `EdgeNodeUpgrade`s, and the hubs' CAs. The redirect is gone with the hub's
+pods. Remove the affinity from the cluster's DaemonSets or leave it: it matches no node.

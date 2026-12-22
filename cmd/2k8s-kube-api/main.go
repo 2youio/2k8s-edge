@@ -85,7 +85,6 @@ func serve(ctx context.Context, args []string) error {
 		af            = addAPIServerFlags(fs)
 		storePath     = fs.String("store", "/var/lib/2k8s-kube-api/cache.db", "cache file")
 		agentDir      = agentDirFlag(fs)
-		kubeletAddr   = fs.String("kubelet-address", "127.0.0.1:10250", "the kubelet's API, for the core's exec, logs, port-forward and metrics")
 		kubeletHealth = fs.String("kubelet-health-url", "http://127.0.0.1:10248/healthz", "the kubelet's health endpoint")
 		podListen     = fs.String("pod-listen", podaccess.DefaultListen, "where pods reach this API as kubernetes.default: a link-local IPv4 address of no other use, and a port; empty for not at all")
 		releasesURL   = fs.String("releases-url", agent.ReleasesURL, "https:// URL of the releases' files or a mirror, with <tag>/<file> below it")
@@ -103,7 +102,9 @@ func serve(ctx context.Context, args []string) error {
 		return err
 	}
 	// TLS is the apiserver's with the kubelet; only bytes are copied here.
-	tunnelConfig.Handlers = map[string]tunnel.StreamHandler{tunnel.TargetKubelet: tunnel.ToLocal(*kubeletAddr)}
+	tunnelConfig.Handlers = map[string]tunnel.StreamHandler{tunnel.TargetKubelet: tunnel.ToLocal(func() (string, error) {
+		return agent.KubeletAddress(*agentDir) // which an upgrade can change
+	})}
 	tun := tunnel.NewClient(tunnelConfig)
 	apiserver, transport, err := af.transport(tun)
 	if err != nil {

@@ -3,7 +3,6 @@ package hub
 import (
 	"context"
 	"net"
-	"net/netip"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -27,7 +26,7 @@ func TestNodeRemoved(t *testing.T) {
 	client := fake.NewClientset(made("edge-0001", time.Hour), made("edge-0002", time.Hour), made("edge-0003", time.Hour))
 	bootstrapReviews(client)
 	start := func(name string) *testHub {
-		return startHub(t, p, name, hubOpts{client: client, nodes: WatchNodes(t.Context(), client, netip.Prefix{})})
+		return startHub(t, p, name, hubOpts{client: client, nodes: WatchNodes(t.Context(), client, "")})
 	}
 	cert := func(node string, issued time.Time) *Identity { return &Identity{Name: node, issued: issued} }
 	dial := func(h *testHub, id *Identity) error {
@@ -117,7 +116,7 @@ func TestRemovalHeardOfLate(t *testing.T) {
 	}
 
 	client := fake.NewClientset(node("1", now))
-	w := WatchNodes(t.Context(), client, netip.Prefix{})
+	w := WatchNodes(t.Context(), client, "")
 	calls := make(chan bool, 9)
 	w.onChange(func(_ *corev1.Node, replaced bool) { calls <- replaced }, func(string) { t.Error("deleted") })
 	if <-calls {
@@ -147,7 +146,7 @@ func TestTunnelsThatMustNotLast(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		client := fake.NewClientset(edgeNode("edge-0001"))
-		h := New(Config{Name: "core-a", Logger: quiet, Nodes: WatchNodes(ctx, client, netip.Prefix{})})
+		h := New(Config{Name: "core-a", Logger: quiet, Nodes: WatchNodes(ctx, client, "")})
 		defer func() { h.Close(); cancel(); synctest.Wait() }()
 		synctest.Wait()
 		const never = 3 * bootstrapLife
@@ -177,7 +176,7 @@ func TestTunnelsThatMustNotLast(t *testing.T) {
 }
 
 func TestTunnelWithoutANodeEnds(t *testing.T) {
-	h := New(Config{Name: "core-a", Logger: quiet, Nodes: WatchNodes(t.Context(), fake.NewClientset(), netip.Prefix{})})
+	h := New(Config{Name: "core-a", Logger: quiet, Nodes: WatchNodes(t.Context(), fake.NewClientset(), "")})
 	defer h.Close()
 	eventually(t, h.cfg.Nodes.Synced)
 	edge, core := net.Pipe()

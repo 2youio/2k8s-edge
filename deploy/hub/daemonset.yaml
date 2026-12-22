@@ -1,6 +1,6 @@
-# 2k8s-hub on every core node, all active. What depends on the cluster is in the presets: the
-# apiserver's address, the way to the kubelets, the nodes to run on. Where kube-controller-manager
-# gives nodes no podCIDRs, set --default-pod-cidr too.
+# 2k8s-hub on every node of the control plane, all active: what their hosts dial at the kubelet
+# port of the edge nodes ends up at the hub on the same host. Where kube-controller-manager gives
+# nodes no podCIDRs, set --default-pod-cidr.
 apiVersion: v1
 kind: Service
 metadata:
@@ -17,8 +17,6 @@ spec:
 apiVersion: apps/v1
 kind: DaemonSet
 metadata:
-  # Webhooks with failurePolicy Fail must leave out this namespace: the apiserver calls them
-  # through the hub, and so could not create the hub's pod again.
   name: 2k8s-hub
   namespace: 2k8s-edge
   labels:
@@ -44,13 +42,16 @@ spec:
       affinity:
         nodeAffinity:
           requiredDuringSchedulingIgnoredDuringExecution:
-            nodeSelectorTerms:
+            nodeSelectorTerms: # one of them
               - matchExpressions:
-                  - key: node-role.kubernetes.io/edge
-                    operator: DoesNotExist
+                  - {key: node-role.kubernetes.io/control-plane, operator: Exists}
+                  - &notEdge {key: node-role.kubernetes.io/edge, operator: DoesNotExist}
                   # An edge node that has just registered has only this one.
-                  - key: capability.2you.io/edge-agent
-                    operator: DoesNotExist
+                  - &notNewEdge {key: capability.2you.io/edge-agent, operator: DoesNotExist}
+              - matchExpressions: # some distributions have this label instead
+                  - {key: node.kubernetes.io/microk8s-controlplane, operator: Exists}
+                  - *notEdge
+                  - *notNewEdge
       tolerations:
         - operator: Exists
       securityContext:
@@ -60,6 +61,22 @@ spec:
         fsGroup: 65532
         seccompProfile:
           type: RuntimeDefault
+      # It starts before the hub and stops after it: its rule must be there while the hub drains.
+      initContainers:
+        - name: redirect
+          image: 2k8s-hub
+          restartPolicy: Always
+          args: [redirect] # --kubelet-port, if changed, here, in the hub and in the kubelets' config
+          resources:
+            requests: {cpu: 5m, memory: 16Mi}
+            limits: {memory: 64Mi}
+          securityContext:
+            # The right to change the host's network, which the hub itself does not get.
+            runAsNonRoot: false
+            runAsUser: 0
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL], add: [NET_ADMIN]}
       containers:
         - name: 2k8s-hub
           image: 2k8s-hub

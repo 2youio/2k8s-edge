@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -429,7 +430,11 @@ func TestCoreReachesTheKubelet(t *testing.T) {
 	t.Cleanup(srv.Close)
 	setArg(t, e.args, "-hub-url", "wss://"+srv.Listener.Addr().String()+tunnel.Path)
 	setArg(t, e.args, "-hub-ca", tunneltest.Write(t, e.dir, "other-hub-ca.crt", hubCA.PEM))
-	e.args = append(e.args, "-kubelet-address", tunneltest.EchoServer(t))
+	config := agent.KubeletConfigFile(e.agentDir())
+	if err := os.MkdirAll(filepath.Dir(config), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	tunneltest.Write(t, filepath.Dir(config), filepath.Base(config), fmt.Appendf(nil, "port: %d\n", netip.MustParseAddrPort(tunneltest.EchoServer(t)).Port()))
 	e.start()
 	select {
 	case got := <-results:

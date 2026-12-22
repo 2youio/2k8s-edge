@@ -31,6 +31,7 @@ name=2k8s-edge-test
 edge_net=$name-edge
 edge=$name-edge
 gateway=$name-gateway # the only way from the edge to the core
+kubelet_port=$(sed -n 's/^port: //p' deploy/node/kubelet-config.yaml)
 curl_image=docker.io/curlimages/curl:8.24.0
 nginx_image=docker.io/library/nginx:1.29-alpine
 
@@ -80,13 +81,11 @@ kind)
     core=$name-control-plane
     labels=$(site_labels site-1)
     core_net=kind # it makes this one itself
-    preset=kubeadm
     ;;
 k3s)
     core=$name-k3s
     labels= # in no site, as in plain Kubernetes
     core_net=$name-core
-    preset=k3s
     ;;
 microk8s) # a snap, so not in Docker but on this host, which it changes for good
     [ "${GITHUB_ACTIONS:-}" = true ] || {
@@ -96,7 +95,6 @@ microk8s) # a snap, so not in Docker but on this host, which it changes for good
     core=
     labels=
     core_net=$name-core
-    preset=microk8s
     ;;
 *) usage ;;
 esac
@@ -159,7 +157,6 @@ collect() {
         save core-pods sudo sh -c 'tail -n +1 /var/log/pods/2k8s-edge_*/*/*.log'
     else
         save k3s docker logs "$core"
-        # kubectl logs needs the hub here.
         save core-pods docker exec "$core" sh -c 'tail -n +1 /var/log/pods/*/*/*.log'
     fi
     for host in "$edge" "$edge-2" "$edge-3"; do
@@ -236,12 +233,10 @@ elif [ "$distribution" = microk8s ]; then
     # As docs/install.md has it for MicroK8s.
     sudo microk8s enable rbac
     api_args=/var/snap/microk8s/current/args/kube-apiserver
-    grep '^--' deploy/presets/microk8s/apiserver-args | while IFS= read -r arg; do
+    for arg in --authorization-mode=RBAC,Node --enable-admission-plugins=NodeRestriction --enable-bootstrap-token-auth=true; do
         sudo sed -i "/^${arg%%=*}[= ]/d" $api_args
         echo "$arg" | sudo tee -a $api_args >/dev/null
     done
-    sudo install -d -o 65532 -g 65532 -m 0700 /var/snap/microk8s/common/2k8s-hub
-    sudo install -m 0644 deploy/presets/microk8s/egress-selector.yaml /var/snap/microk8s/common/2k8s-hub.yaml
     sudo snap restart microk8s.daemon-kubelite
     sudo microk8s status --wait-ready --timeout 300 >/dev/null
     # shellcheck disable=SC2024 # the file is this user's
@@ -252,14 +247,12 @@ else
     # As docs/install.md has it for k3s.
     conf=$work/etc/rancher/k3s
     mkdir -p "$conf/config.yaml.d"
-    cp deploy/presets/k3s/egress-selector.yaml "$conf/2k8s-edge-egress-selector.yaml"
-    cp deploy/presets/k3s/config.yaml "$conf/config.yaml.d/2k8s-edge.yaml"
+    echo 'egress-selector-mode: disabled' >"$conf/config.yaml.d/2k8s-edge.yaml"
     docker create --name "$core" --hostname core --network "$core_net" --privileged \
         --tmpfs /run --tmpfs /var/run -p 127.0.0.1::6443 \
         "$k3s_image" server --disable=traefik,servicelb,metrics-server --node-name=core --tls-san=127.0.0.1 >/dev/null
     docker cp -q "$work/etc/." "$core:/etc"
     docker start "$core" >/dev/null
-    docker exec "$core" sh -c 'mkdir -p /var/lib/2k8s-hub && chown 65532:65532 /var/lib/2k8s-hub && chmod 700 /var/lib/2k8s-hub'
     wait_for 120 docker exec "$core" test -s /etc/rancher/k3s/k3s.yaml
     port=$(docker port "$core" 6443/tcp | sed -n '1s/.*://p')
     docker exec "$core" cat /etc/rancher/k3s/k3s.yaml | sed "s/127.0.0.1:6443/127.0.0.1:$port/" >"$KUBECONFIG"
@@ -268,7 +261,7 @@ else
 fi
 
 step "install"
-kubectl apply -f "dist/2k8s-edge-$preset.yaml"
+kubectl apply -f dist/2k8s-edge.yaml
 if [ "$distribution" = microk8s ]; then # its kube-controller-manager gives no podCIDRs
     kubectl -n 2k8s-edge patch daemonset 2k8s-hub --type=json \
         -p '[{"op": "add", "path": "/spec/template/spec/containers/0/args/-", "value": "--default-pod-cidr=10.200.0.0/16"}]'
@@ -314,8 +307,9 @@ docker network connect "$core_net" "$gateway"
 docker start "$gateway" >/dev/null
 if [ "$distribution" = microk8s ]; then # Docker keeps the networks apart, but not this host from them
     subnet=$(ipam "$edge_net" Subnet)
-    sudo iptables -I OUTPUT -d "$subnet" -j REJECT
-    sudo iptables -I INPUT -s "$subnet" -j REJECT
+    # Not on lo: what is redirected to the hub keeps its source, this host's address in that network.
+    sudo iptables -I OUTPUT -d "$subnet" ! -o lo -j REJECT
+    sudo iptables -I INPUT -s "$subnet" ! -i lo -j REJECT
 fi
 
 # start_host <container> <hostname> starts a host for an edge node. kind prepares the kubelet's
@@ -402,27 +396,23 @@ kubectl get nodes -o wide
 step "no other way between the core and the edge"
 edge_ip=$(docker inspect -f "{{(index .NetworkSettings.Networks \"$edge_net\").IPAddress}}" "$edge")
 if [ "$distribution" = microk8s ]; then
-    core_api=$(ipam "$edge_net" Gateway):16443 # this host
-    if curl -sk -m 5 -o /dev/null "https://$edge_ip:10250/"; then
-        fail "the core's host reaches the kubelet at $edge_ip"
+    core_api=$(ipam "$edge_net" Gateway):16443 # this host, on which the kubelet's port leads to the hub
+    ping -c 1 127.0.0.1 >/dev/null
+    if ping -c 1 -W 5 "$edge_ip" >/dev/null 2>&1; then
+        fail "the core's host reaches $edge_ip"
     fi
 else
     core_api=$(docker inspect -f "{{(index .NetworkSettings.Networks \"$core_net\").IPAddress}}" "$core"):6443
 fi
-on_edge curl -sk -o /dev/null "https://$edge_ip:10250/" || fail "the kubelet does not listen at $edge_ip"
-if docker run --rm --network "$core_net" "$curl_image" -sk -m 5 -o /dev/null "https://$edge_ip:10250/"; then
+on_edge curl -sk -o /dev/null "https://$edge_ip:$kubelet_port/" || fail "the kubelet does not listen at $edge_ip"
+if docker run --rm --network "$core_net" "$curl_image" -sk -m 5 -o /dev/null "https://$edge_ip:$kubelet_port/"; then
     fail "the core's network reaches the kubelet at $edge_ip"
 fi
 if on_edge curl -sk -m 5 -o /dev/null "https://$core_api/"; then
     fail "the edge reaches the apiserver at $core_api"
 fi
-if [ "$distribution" = kind ]; then
-    virtual=$(kubectl get node edge-1 -o 'jsonpath={.metadata.labels.edge\.2you\.io\.node-restriction\.kubernetes\.io/virtual-ip}')
-    [ -n "$virtual" ] || fail "edge-1 has no virtual address"
-    internal_ip() { kubectl get node edge-1 -o 'jsonpath={.status.addresses[?(@.type=="InternalIP")].address}'; }
-    has_virtual_ip() { [ "$(internal_ip)" = "$virtual" ]; }
-    wait_for 120 has_virtual_ip
-fi
+internal_ip=$(kubectl get node edge-1 -o 'jsonpath={.status.addresses[?(@.type=="InternalIP")].address}')
+[ "$internal_ip" = "$edge_ip" ] || fail "edge-1 has the InternalIP $internal_ip, not its own $edge_ip"
 
 step "pods, a Service, exec"
 kubectl apply -f $here/workload.yaml
@@ -612,11 +602,12 @@ kubectl delete -f $here/workload.yaml --wait=false
 on_edge sh /root/join/join.sh reset
 kubectl delete node edge-1
 kubectl delete --ignore-not-found -f dist/2k8s-edge-daemonsets.yaml --wait=false
-kubectl delete --ignore-not-found -f "dist/2k8s-edge-$preset.yaml" --timeout=180s
-if [ "$distribution" = kind ] && docker exec "$core" nft list table ip edge-hub; then
-    fail "the redirect stays on the host"
-fi
-if on_edge ip link show type dummy | grep -E 'dummy-(2k8s-edge|edge-dns|edge-api)'; then
+kubectl delete --ignore-not-found -f dist/2k8s-edge.yaml --timeout=180s
+netns=container:$core
+[ "$distribution" != microk8s ] || netns=host
+tables=$(docker run --rm --network "$netns" --cap-add NET_ADMIN --entrypoint nft "$node_image" list tables)
+case $tables in *edge-hub*) fail "the redirect stays on the host" ;; esac
+if on_edge ip link show type dummy | grep -E 'dummy-edge-(dns|api)'; then
     fail "addresses stay on the edge's host"
 fi
 echo "=== passed: $distribution $2"

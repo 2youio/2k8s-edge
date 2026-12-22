@@ -3,6 +3,7 @@ package clustercheck
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -25,6 +26,8 @@ import (
 
 	edgev1 "github.com/2youio/2k8s-edge/api/edge/v1alpha1"
 	"github.com/2youio/2k8s-edge/internal/redirect"
+	"github.com/2youio/2k8s-edge/internal/tunnel"
+	"github.com/2youio/2k8s-edge/internal/tunnel/tunneltest"
 )
 
 func want(t *testing.T, r Result, status corev1.ConditionStatus, reason, msg string) {
@@ -120,7 +123,8 @@ func TestRemind(t *testing.T) {
 			}
 			return true, nil, nil
 		})
-		r := &Reporter{Client: client, Namespace: "ns", Pod: "hub", Registerer: prometheus.NewRegistry(), Logger: slog.New(slog.DiscardHandler), Checks: []Check{NoKubeletAccess()}}
+		r := &Reporter{Client: client, Namespace: "ns", Pod: "hub", Registerer: prometheus.NewRegistry(), Logger: slog.New(slog.DiscardHandler), Checks: []Check{
+			{Type: KubeletAccess, Run: func(context.Context) Result { return missing("NoRedirect", "") }}}}
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		go r.Run(ctx)
@@ -160,49 +164,37 @@ func TestHolds(t *testing.T) {
 }
 
 func TestRedirectCheck(t *testing.T) {
-	loop := netip.MustParsePrefix("127.8.0.0/16") // stands in for a range that is redirected
-	want(t, Redirect(loop, 1).Run(t.Context()), corev1.ConditionFalse, "NoRedirect", "127.8.0.0:1")
+	closed := netip.MustParseAddrPort(tunneltest.FreeAddr(t)).Port()
+	want(t, Redirect(closed).Run(t.Context()), corev1.ConditionFalse, "NoRedirect", fmt.Sprint(closed))
 
+	serve := func(ln net.Listener, says string) {
+		t.Cleanup(func() { ln.Close() })
+		_ = tunnel.AcceptAll(t.Context(), ln, func(c net.Conn) {
+			_, _ = io.WriteString(c, says)
+			c.Close()
+		})
+	}
 	for _, c := range []struct {
-		says   string
-		status corev1.ConditionStatus
-		reason string
-	}{{redirect.Banner, corev1.ConditionTrue, "OK"}, {"SSH-2.0-OpenSSH_9.9\n", corev1.ConditionFalse, "NoRedirect"}, {"", corev1.ConditionFalse, "NoRedirect"}} {
-		ln, err := net.Listen("tcp", "127.8.0.0:0")
+		says, says6 string
+		status      corev1.ConditionStatus
+		message     string
+	}{
+		{redirect.Banner, redirect.Banner, corev1.ConditionTrue, "arrives at 2k8s-hub"},
+		{redirect.Banner, "", corev1.ConditionTrue, "by IPv4 alone"},
+		{"SSH-2.0-OpenSSH_9.9\n", redirect.Banner, corev1.ConditionFalse, "something else"},
+		{"", redirect.Banner, corev1.ConditionFalse, "EOF"},
+	} {
+		addr := netip.MustParseAddrPort(tunneltest.FreeAddr(t))
+		lns, err := redirect.Listen(addr.Port())
 		if err != nil {
-			t.Skip("only Linux has all of 127/8: ", err)
+			t.Fatal(err)
 		}
-		go func() {
-			if conn, err := ln.Accept(); err == nil {
-				_, _ = io.WriteString(conn, c.says)
-				conn.Close()
-			}
-		}()
-		want(t, Redirect(loop, uint16(ln.Addr().(*net.TCPAddr).Port)).Run(t.Context()), c.status, c.reason, "")
-		ln.Close()
+		for i, says := range []string{c.says, c.says6}[:len(lns)] {
+			go serve(lns[i], says)
+		}
+		reason := map[corev1.ConditionStatus]string{corev1.ConditionTrue: "OK", corev1.ConditionFalse: "NoRedirect"}[c.status]
+		want(t, Redirect(addr.Port()).Run(t.Context()), c.status, reason, c.message)
 	}
-}
-
-func TestEgressCheck(t *testing.T) {
-	host := ""
-	client := fake.NewClientset()
-	c := Egress(client, "ns", "hub", func() string { return host })
-	want(t, c.Run(t.Context()), corev1.ConditionFalse, "NoEgressSelector", "--egress-selector-config-file")
-	host = "10.0.0.1"
-	want(t, c.Run(t.Context()), corev1.ConditionFalse, "DialsByAddress", "Hostname")
-	asked := 0 // the apiserver, which now has the flag
-	client.PrependReactor("get", "pods", func(clienttesting.Action) (bool, runtime.Object, error) {
-		asked++
-		host = "core-a"
-		return false, nil, nil
-	})
-	for range 2 {
-		want(t, c.Run(t.Context()), corev1.ConditionTrue, "OK", "")
-	}
-	if asked != 1 {
-		t.Errorf("asked %d times", asked)
-	}
-	want(t, NoKubeletAccess().Run(t.Context()), corev1.ConditionFalse, "NotConfigured", "--virtual-node-cidr")
 }
 
 func TestSigner(t *testing.T) {

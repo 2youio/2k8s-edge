@@ -20,16 +20,6 @@ import (
 // hubImage is the placeholder of 2k8s-hub's image in deploy/.
 const hubImage = "image: 2k8s-hub\n"
 
-// Presets returns the directories in deploy/presets.
-func Presets(deploy string) ([]string, error) {
-	dirs, err := os.ReadDir(filepath.Join(deploy, "presets"))
-	var names []string
-	for _, d := range dirs {
-		names = append(names, d.Name())
-	}
-	return names, err
-}
-
 // Render builds a kustomization in deploy/, in the order in which it can be applied: Namespaces
 // and CRDs first, as kubectl does it.
 func Render(deploy, dir string) ([]byte, error) {
@@ -42,17 +32,10 @@ func Render(deploy, dir string) ([]byte, error) {
 	return res.AsYaml()
 }
 
-// Write writes a release's manifests into the directory out: one file per preset, the
-// DaemonSets of the edge, what conversions from KubeEdge need, and what a host needs to join.
+// Write writes a release's manifests into the directory out: all for the core, the DaemonSets of
+// the edge, what conversions from KubeEdge need, and what a host needs to join.
 func Write(deploy, out, version, image string) error {
-	presets, err := Presets(deploy)
-	if err != nil {
-		return err
-	}
-	dirs := map[string]string{"2k8s-edge-daemonsets.yaml": "edge", "2k8s-edge-kubeedge.yaml": "kubeedge"}
-	for _, p := range presets {
-		dirs["2k8s-edge-"+p+".yaml"] = "presets/" + p
-	}
+	dirs := map[string]string{"2k8s-edge.yaml": "hub", "2k8s-edge-daemonsets.yaml": "edge", "2k8s-edge-kubeedge.yaml": "kubeedge"}
 	for file, dir := range dirs {
 		b, err := Render(deploy, dir)
 		if err != nil {
