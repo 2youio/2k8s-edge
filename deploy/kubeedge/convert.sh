@@ -284,7 +284,9 @@ convert() { # <until> <kubelet version>
 }
 
 revert() { # <until>
-    [ -e "$converted" ] && [ -s "$saved/paths" ] || die "this host was not converted from KubeEdge"
+    if ! [ -e "$converted" ] || ! [ -s "$saved/paths" ]; then
+        die "this host was not converted from KubeEdge"
+    fi
     env=$ROOT/opt/2k8s-edge/etc/node.env
     : >"$ROOT$run/to-kubeedge"
     restore
