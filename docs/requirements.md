@@ -148,8 +148,8 @@ Service's names and address, which the cluster signs. The key is made on the nod
     verbs: [approve]
   ```
 
-  That one is for EKS, whose `kubernetes.io/kubelet-serving` signs only for EC2 instances. It has signed for the address
-  169.254.20.11 there, on EKS 1.35, with the CA of `kube-root-ca.crt`; names were not tried. A signer must
+  That one is for EKS, whose `kubernetes.io/kubelet-serving` signs only for EC2 instances. It has signed such a
+  request on EKS 1.35, with all names and addresses, for a year, with the CA of `kube-root-ca.crt`. A signer must
   keep the subject and all names of the request. Look at the condition `PodCertificates` after the first node has joined: a node
   whose request is refused asks again every half minute, and one whose certificate is of a CA that pods do not trust about every hour. `--pod-listen=` turns all of it off.
 - **`2k8s-hub` approves** only what the node itself asks for, and only for exactly the names of

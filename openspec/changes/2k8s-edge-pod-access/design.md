@@ -66,8 +66,8 @@ pods he wants to deceive, and the certificate ends.
 | EKS | only for the addresses and names of an EC2 instance [v: AWS' docs, aws/containers-roadmap#1604] | – |
 
 - So the signer is a setting, of the hub and of the nodes: `--pod-signer`. On EKS `beta.eks.amazonaws.com/app-serving` signs what is
-  approved [v: tried on EKS 1.35 with SAN IP 169.254.20.11: valid a year, good against the CA in `kube-root-ca.crt`; DNS names
-  were not tried, AWS' docs honour them]. `2k8s-hub` then needs the right to approve for that signer.
+  approved [v: tried on EKS 1.35 with the subject, names and addresses that a node asks for: all kept, valid a year, good
+  against the CA in `kube-root-ca.crt`]. `2k8s-hub` then needs the right to approve for that signer.
 - Others use such a signer too: the hub leaves requests alone there that are not a node's for these names.
 - A signer must keep the subject and all names of a request: client-go's manager asks again at once for what is missing.
 - A signer with another CA is noticed twice: the node checks each new certificate against the CA of the cluster, takes none that
