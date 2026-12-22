@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
@@ -40,7 +41,7 @@ func TestAuthenticate(t *testing.T) {
 		want Identity
 		ok   bool
 	}{
-		{"node cert", certReq("system:node:edge-0001", "system:nodes"), Identity{Name: "edge-0001"}, true},
+		{"node cert", certReq("system:node:edge-0001", "system:nodes"), Identity{Name: "edge-0001", issued: time.Time{}.Add(certBackdate)}, true},
 		{"node cert, no group", certReq("system:node:edge-0001", "other"), Identity{}, false},
 		{"empty node name", certReq("system:node:", "system:nodes"), Identity{}, false},
 		{"user cert", certReq("alice", "system:nodes"), Identity{}, false},

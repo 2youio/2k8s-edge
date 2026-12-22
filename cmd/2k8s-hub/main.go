@@ -103,7 +103,11 @@ func run(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	tunnelTLS, err := tunnel.ServerTLS(*tlsCert, *tlsKey, *clientCA)
+	tunnelCert := tunnel.KeyPairLoader(*tlsCert, *tlsKey)
+	if _, err := tunnelCert(); err != nil {
+		return err
+	}
+	tunnelTLS, err := tunnel.ServerTLS(tunnelCert, *clientCA)
 	if err != nil {
 		return err
 	}
@@ -115,6 +119,10 @@ func run(ctx context.Context, args []string) error {
 	reg := prometheus.NewRegistry() // the Go and process metrics are in controller-runtime's
 	var d net.Dialer
 	peerDialer := &tls.Dialer{Config: peerClientTLS}
+	// These go on through the drain.
+	watchCtx, stopWatch := context.WithCancel(context.Background())
+	defer stopWatch()
+	nodes := hub.WatchNodes(watchCtx, client)
 	h := hub.New(hub.Config{
 		Name:          *name,
 		Auth:          &hub.Authenticator{Client: authClient},
@@ -122,6 +130,7 @@ func run(ctx context.Context, args []string) error {
 		DialPeer: func(ctx context.Context, addr string) (net.Conn, error) {
 			return peerDialer.DialContext(ctx, "tcp", addr)
 		},
+		Nodes:      nodes,
 		Conditions: &hub.ConditionWriter{Client: client, Debounce: *debounce},
 		Registerer: reg,
 		Logger:     log,
@@ -132,8 +141,8 @@ func run(ctx context.Context, args []string) error {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/readyz", func(w http.ResponseWriter, _ *http.Request) {
-		if !h.Ready() {
-			http.Error(w, "stopping", http.StatusServiceUnavailable)
+		if !h.Ready() || !nodes.Synced() {
+			http.Error(w, "stopping, or without the Nodes yet", http.StatusServiceUnavailable)
 			return
 		}
 		_, _ = w.Write([]byte("ok"))
@@ -154,12 +163,9 @@ func run(ctx context.Context, args []string) error {
 		return err
 	}
 	go func() { errc <- h.ServePeers(pln) }()
-	// Peers matter while draining too, so ctx does not end their discovery.
-	watchCtx, stopWatch := context.WithCancel(context.Background())
-	defer stopWatch()
 	go func() { errc <- hub.WatchPeers(watchCtx, client, *namespace, *peerService, *peerPort, h.SetPeers) }()
 
-	if err := egress.serve(watchCtx, h, client, tunnelTLS, errc); err != nil {
+	if err := egress.serve(h, nodes, tunnelTLS, errc); err != nil {
 		return err
 	}
 

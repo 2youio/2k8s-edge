@@ -205,7 +205,7 @@ func TestRBAC(t *testing.T) {
 		return ok
 	}
 	const token = "abcdef.0123456789abcdef"
-	c.api.Users[token] = authnv1.UserInfo{Username: "system:bootstrap:abcdef", Groups: []string{"system:bootstrappers"}}
+	c.api.Users[token] = authnv1.UserInfo{Username: "system:bootstrap:abcdef", Groups: []string{edgev1.BootstrapGroup}}
 
 	n := edgeNode("edge-1")
 	n.Labels[edgev1.LabelSite] = "berlin" // the hub makes the Site

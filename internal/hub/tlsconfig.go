@@ -12,7 +12,11 @@ const PeerServerName = "2k8s-hub-peer"
 // PeerTLS is mutual TLS between hubs: both sides present the peer certificate,
 // issued for PeerServerName by the hub CA.
 func PeerTLS(certFile, keyFile, caFile string) (server, client *tls.Config, err error) {
-	server, err = tunnel.ServerTLS(certFile, keyFile, caFile)
+	cert := tunnel.KeyPairLoader(certFile, keyFile)
+	if _, err := cert(); err != nil {
+		return nil, nil, err
+	}
+	server, err = tunnel.ServerTLS(cert, caFile)
 	if err != nil {
 		return nil, nil, err
 	}

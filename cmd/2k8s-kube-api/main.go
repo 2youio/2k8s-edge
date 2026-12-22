@@ -95,7 +95,11 @@ func serve(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	servingTLS, err := tunnel.ServerTLS(*tlsCert, *tlsKey, *clientCA)
+	servingCert := tunnel.KeyPairLoader(*tlsCert, *tlsKey)
+	if _, err := servingCert(); err != nil {
+		return err
+	}
+	servingTLS, err := tunnel.ServerTLS(servingCert, *clientCA)
 	if err != nil {
 		return err
 	}

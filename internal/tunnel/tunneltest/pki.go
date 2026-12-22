@@ -65,11 +65,12 @@ func (ca *CA) Pool() *x509.CertPool {
 
 // Leaf describes a certificate to issue.
 type Leaf struct {
-	CN       string
-	Orgs     []string
-	DNS      []string
-	IPs      []net.IP
-	NotAfter time.Time // zero: in a day
+	CN        string
+	Orgs      []string
+	DNS       []string
+	IPs       []net.IP
+	NotBefore time.Time // zero: five minutes ago, as kube-controller-manager does
+	NotAfter  time.Time // zero: in a day
 }
 
 // Issued is an issued certificate in both forms.
@@ -91,12 +92,15 @@ func (ca *CA) Issue(t testing.TB, l Leaf) Issued {
 	if l.NotAfter.IsZero() {
 		l.NotAfter = time.Now().Add(24 * time.Hour)
 	}
+	if l.NotBefore.IsZero() {
+		l.NotBefore = time.Now().Add(-5 * time.Minute)
+	}
 	tmpl := &x509.Certificate{
 		SerialNumber: big.NewInt(100 + serial.Add(1)),
 		Subject:      pkix.Name{CommonName: l.CN, Organization: l.Orgs},
 		DNSNames:     l.DNS,
 		IPAddresses:  l.IPs,
-		NotBefore:    time.Now().Add(-2 * time.Hour),
+		NotBefore:    l.NotBefore,
 		NotAfter:     l.NotAfter,
 		KeyUsage:     x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth},
@@ -117,6 +121,9 @@ func (ca *CA) Issue(t testing.TB, l Leaf) Issued {
 	}
 	return Issued{TLS: c, CertPEM: certPEM, KeyPEM: keyPEM}
 }
+
+// Get returns the certificate, for tunnel.ServerTLS.
+func (i Issued) Get() (*tls.Certificate, error) { return &i.TLS, nil }
 
 // Write writes b to dir/name and returns the path.
 func Write(t testing.TB, dir, name string, b []byte) string {
@@ -216,7 +223,13 @@ func Run(t testing.TB, run func(ctx context.Context) error) (stop func()) {
 // Eventually fails t unless cond becomes true within 10 seconds.
 func Eventually(t testing.TB, cond func() bool) {
 	t.Helper()
-	for deadline := time.Now().Add(10 * time.Second); !cond(); time.Sleep(5 * time.Millisecond) {
+	EventuallyWithin(t, 10*time.Second, cond)
+}
+
+// EventuallyWithin fails t unless cond becomes true within d.
+func EventuallyWithin(t testing.TB, d time.Duration, cond func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(d); !cond(); time.Sleep(5 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatal("condition not reached")
 		}

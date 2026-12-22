@@ -33,6 +33,8 @@ const (
 	reasonSuperseded = "superseded" // a later connect on another hub won
 	reasonDrain      = "drain"
 	reasonShutdown   = "shutdown"
+	reasonRemoved    = "removed" // the Node was deleted
+	reasonExpired    = "expired" // a token's, or without a Node for too long
 )
 
 // Config configures a Hub.
@@ -44,6 +46,8 @@ type Config struct {
 	DialAPIServer func(ctx context.Context) (net.Conn, error)
 	// DialPeer connects to a peer hub's peer port.
 	DialPeer func(ctx context.Context, addr string) (net.Conn, error)
+	// Nodes, if set, has the nodes refused whose Node was deleted.
+	Nodes *NodeWatch
 	// Conditions, if set, keeps EdgeConnected on the Nodes.
 	Conditions *ConditionWriter
 	Registerer prometheus.Registerer // for the hub's metrics; may be nil
@@ -69,12 +73,13 @@ func (t *tunnelConn) setReason(reason string) { t.reason.CompareAndSwap(nil, &re
 
 // Hub holds the tunnels of this core node's edges.
 type Hub struct {
-	cfg    Config
-	log    *slog.Logger
-	m      *metrics
-	reg    *Registry
-	ctx    context.Context
-	cancel context.CancelFunc
+	cfg     Config
+	started time.Time // in whole seconds, as certificates have them
+	log     *slog.Logger
+	m       *metrics
+	reg     *Registry
+	ctx     context.Context
+	cancel  context.CancelFunc
 
 	draining atomic.Bool // set under mu: no tunnel is added after that
 
@@ -85,17 +90,20 @@ type Hub struct {
 	tunnels map[*tunnelConn]struct{}
 	byNode  map[string]*tunnelConn
 	peers   map[string]*peerClient // outbound, by hub name
+	removed map[string]time.Time   // nodes whose Node was deleted, and when
 }
 
 // New returns a Hub; Close releases it.
 func New(cfg Config) *Hub {
 	h := &Hub{
 		cfg:     cfg,
+		started: time.Now().Truncate(time.Second),
 		log:     cmp.Or(cfg.Logger, slog.Default()),
 		reg:     NewRegistry(cfg.Name),
 		tunnels: map[*tunnelConn]struct{}{},
 		byNode:  map[string]*tunnelConn{},
 		peers:   map[string]*peerClient{},
+		removed: map[string]time.Time{},
 
 		streamEnded: make(chan struct{}, 1),
 	}
@@ -103,6 +111,9 @@ func New(cfg Config) *Hub {
 	h.ctx, h.cancel = context.WithCancel(context.Background())
 	if cfg.Conditions != nil {
 		cfg.Conditions.start(h.role, h.log)
+	}
+	if cfg.Nodes != nil {
+		cfg.Nodes.onChange(h.nodeMade, h.nodeRemoved)
 	}
 	return h
 }
@@ -121,6 +132,11 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id, err := h.cfg.Auth.Authenticate(r.Context(), r)
+	if err == nil {
+		ctx, cancel := context.WithTimeout(r.Context(), tunnel.HandshakeTimeout/2)
+		err = h.checkNode(ctx, id)
+		cancel()
+	}
 	if err != nil {
 		h.log.Info("tunnel refused", "remote", r.RemoteAddr, "err", err)
 		code := http.StatusServiceUnavailable
@@ -145,13 +161,14 @@ func (h *Hub) serveTunnel(t *tunnelConn) {
 		return
 	}
 	defer h.removeTunnel(t)
+	defer h.limit(t.id, func() { t.close(reasonExpired) })()
 	_ = tunnel.Serve(t.sess, h.serveEdgeStream)
 }
 
-// addTunnel registers t, unless the hub is stopping.
+// addTunnel registers t, unless the hub is stopping or the node was removed meanwhile.
 func (h *Hub) addTunnel(t *tunnelConn) bool {
 	h.mu.Lock()
-	if h.draining.Load() {
+	if h.draining.Load() || h.isRemovedLocked(t.id) {
 		h.mu.Unlock()
 		return false
 	}

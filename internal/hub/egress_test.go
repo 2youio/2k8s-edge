@@ -27,6 +27,7 @@ import (
 	apiproxy "k8s.io/apiserver/pkg/util/proxy"
 	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/tools/portforward"
 	"k8s.io/client-go/tools/remotecommand"
 	"k8s.io/client-go/transport"
@@ -426,7 +427,7 @@ func TestBadConnects(t *testing.T) {
 func TestNodesNotReadYet(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := (&NodeWatch{synced: func() bool { return false }}).get(ctx, "edge-1"); err == nil {
+	if _, err := (&NodeWatch{informer: cache.NewSharedIndexInformer(nil, &corev1.Node{}, 0, nil)}).get(ctx, "edge-1"); err == nil {
 		t.Error("a node known before the first list")
 	}
 }

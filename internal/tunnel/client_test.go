@@ -104,8 +104,8 @@ func TestDialWebSocketHTTPError(t *testing.T) {
 		URL:       "wss://" + srv.Listener.Addr().String() + Path,
 		TLSConfig: srv.Client().Transport.(*http.Transport).TLSClientConfig,
 	}, "")
-	if err == nil || !strings.Contains(err.Error(), "401") {
-		t.Fatalf("want 401, got %v", err)
+	if !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("got %v", err)
 	}
 }
 
@@ -459,20 +459,10 @@ func TestIdleSpliceHoldsNoBuffer(t *testing.T) {
 	}
 }
 
-func TestServerTLSErrors(t *testing.T) {
-	ca := tunneltest.NewCA(t, "ca")
-	dir := t.TempDir()
-	cert, key := ca.Issue(t, tunneltest.Leaf{CN: "x"}).Write(t, dir, "x")
-	caFile := tunneltest.Write(t, dir, "ca", ca.PEM)
-	missing := filepath.Join(dir, "missing")
-	if _, err := ServerTLS(cert, key, missing); err == nil {
-		t.Error("no error without a CA")
-	}
-	if _, err := ServerTLS(missing, key, caFile); err == nil {
-		t.Error("no error without a certificate")
-	}
-	if _, err := ServerTLS(cert, key, caFile); err != nil {
-		t.Error(err)
+func TestServerTLSWithoutCA(t *testing.T) {
+	cert := tunneltest.NewCA(t, "ca").Issue(t, tunneltest.Leaf{CN: "x"})
+	if _, err := ServerTLS(cert.Get, filepath.Join(t.TempDir(), "missing")); err == nil {
+		t.Error("no error")
 	}
 }
 

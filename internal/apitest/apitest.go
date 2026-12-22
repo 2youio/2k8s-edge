@@ -108,9 +108,9 @@ type event struct {
 // Server is the apiserver's http.Handler. A client is the user of its bearer token, or the
 // common name of its client certificate.
 type Server struct {
-	// Users are the accepted bearer tokens' users. Set it before use.
+	// Users are the accepted bearer tokens' users. Set it before use, or in Change.
 	Users map[string]authnv1.UserInfo
-	// Authorize, if set, may refuse requests for resources. Set it before use.
+	// Authorize, if set, may refuse requests for resources. Set it before use, or in Change.
 	Authorize func(Request) bool
 
 	mu       sync.Mutex
@@ -125,6 +125,13 @@ type Server struct {
 func New() *Server {
 	return &Server{Users: map[string]authnv1.UserInfo{}, absent: map[string]bool{}, changed: make(chan struct{}),
 		objs: map[schema.GroupVersionResource]map[string]*unstructured.Unstructured{}}
+}
+
+// Change runs f, which may set the fields of the running server.
+func (s *Server) Change(f func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	f()
 }
 
 // Serve makes the server serve an API group or not, as when its CRDs come and go.
@@ -232,12 +239,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.TLS != nil && len(r.TLS.VerifiedChains) > 0 {
 		req.User = r.TLS.PeerCertificates[0].Subject.CommonName
 	}
+	s.mu.Lock()
 	if tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); ok {
 		req.Token, req.User = tok, s.Users[tok].Username
 	}
-	s.mu.Lock()
 	s.requests = append(s.requests, req)
-	absent := s.absent[req.Group]
+	absent, authorize := s.absent[req.Group], s.Authorize
 	s.mu.Unlock()
 	switch {
 	case req.User == "":
@@ -246,7 +253,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.discovery(w, r)
 	case absent:
 		fail(w, apierrors.NewNotFound(res.GroupResource(), req.Name))
-	case s.Authorize != nil && !s.Authorize(req):
+	case authorize != nil && !authorize(req):
 		fail(w, apierrors.NewForbidden(res.GroupResource(), req.Name, errors.New(req.String())))
 	case req.Verb == "watch":
 		s.watch(w, r, res, req)

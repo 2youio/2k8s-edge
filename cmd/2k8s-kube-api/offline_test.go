@@ -57,13 +57,15 @@ func (e *edge) tokens(next http.Handler) http.Handler {
 func TestStartsWithoutTheCore(t *testing.T) {
 	e := newEdge(t)
 	kubeletCert := e.join()
-	e.api.Authorize = nil // the node's pods let it read their objects
 	e.api.Put(&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "kube-system", Name: "a"}})
 	e.api.Put(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "kube-system", Name: "p"}, Spec: corev1.PodSpec{NodeName: "edge-1"}})
 	var p corev1.Pod
 	e.api.Get(corev1.SchemeGroupVersion.WithResource("pods"), "kube-system", "p", &p)
 	e.podToken = e.issuer.Token(saUser, time.Now().Add(365*24*time.Hour))
-	e.api.Users[e.podToken] = authnv1.UserInfo{Username: saUser}
+	e.api.Change(func() {
+		e.api.Users[e.podToken] = authnv1.UserInfo{Username: saUser}
+		e.api.Authorize = nil // the node's pods let it read their objects
+	})
 	stop := e.start()
 	ctx := t.Context()
 

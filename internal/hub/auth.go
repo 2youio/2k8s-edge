@@ -8,18 +8,17 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	authnv1 "k8s.io/api/authentication/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
+
+	edgev1 "github.com/2youio/2k8s-edge/api/edge/v1alpha1"
 )
 
-const (
-	nodeUserPrefix      = "system:node:"
-	nodesGroup          = "system:nodes"
-	bootstrapUserPrefix = "system:bootstrap:"
-	bootstrappersGroup  = "system:bootstrappers"
-)
+// certBackdate is by how much kube-controller-manager sets NotBefore back.
+const certBackdate = 5 * time.Minute
 
 // Identity is who opened a tunnel.
 type Identity struct {
@@ -27,6 +26,8 @@ type Identity struct {
 	Name string
 	// Bootstrap tunnels may only reach the apiserver and are not routed to by name.
 	Bootstrap bool
+	// issued is when the node's certificate was.
+	issued time.Time
 }
 
 // kind labels the tunnel in metrics.
@@ -59,14 +60,14 @@ func (a *Authenticator) Authenticate(ctx context.Context, r *http.Request) (Iden
 }
 
 func nodeFromCert(c *x509.Certificate) (Identity, error) {
-	name, ok := strings.CutPrefix(c.Subject.CommonName, nodeUserPrefix)
-	if !ok || name == "" {
+	name, ok := edgev1.NodeOfUser(c.Subject.CommonName)
+	if !ok {
 		return Identity{}, fmt.Errorf("%w: certificate subject %q is not a node", ErrUnauthenticated, c.Subject.CommonName)
 	}
-	if !slices.Contains(c.Subject.Organization, nodesGroup) {
-		return Identity{}, fmt.Errorf("%w: certificate of %q not in group %s", ErrUnauthenticated, name, nodesGroup)
+	if !slices.Contains(c.Subject.Organization, edgev1.NodesGroup) {
+		return Identity{}, fmt.Errorf("%w: certificate of %q not in group %s", ErrUnauthenticated, name, edgev1.NodesGroup)
 	}
-	return Identity{Name: name}, nil
+	return Identity{Name: name, issued: c.NotBefore.Add(certBackdate)}, nil
 }
 
 func (a *Authenticator) reviewBootstrapToken(ctx context.Context, tok string) (Identity, error) {
@@ -79,8 +80,8 @@ func (a *Authenticator) reviewBootstrapToken(ctx context.Context, tok string) (I
 	if !tr.Status.Authenticated {
 		return Identity{}, fmt.Errorf("%w: token rejected: %s", ErrUnauthenticated, tr.Status.Error)
 	}
-	if !strings.HasPrefix(u.Username, bootstrapUserPrefix) || !slices.Contains(u.Groups, bootstrappersGroup) {
-		return Identity{}, fmt.Errorf("%w: %q is not a bootstrap token", ErrUnauthenticated, u.Username)
+	if !strings.HasPrefix(u.Username, edgev1.BootstrapUserPrefix) || !slices.Contains(u.Groups, edgev1.BootstrapGroup) {
+		return Identity{}, fmt.Errorf("%w: %q is not a bootstrap token for edge nodes", ErrUnauthenticated, u.Username)
 	}
 	return Identity{Name: u.Username, Bootstrap: true}, nil
 }

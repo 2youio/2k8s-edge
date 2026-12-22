@@ -22,6 +22,7 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 
+	edgev1 "github.com/2youio/2k8s-edge/api/edge/v1alpha1"
 	"github.com/2youio/2k8s-edge/internal/tunnel"
 	"github.com/2youio/2k8s-edge/internal/tunnel/tunneltest"
 )
@@ -42,9 +43,7 @@ func (p *pki) nodeCert(t *testing.T, node string) tls.Certificate {
 // serverTLS is the TLS config of the hub named name.
 func (p *pki) serverTLS(t *testing.T, name string) *tls.Config {
 	t.Helper()
-	dir := t.TempDir()
-	cert, key := p.hubCA.Issue(t, tunneltest.Localhost(name)).Write(t, dir, "tls")
-	cfg, err := tunnel.ServerTLS(cert, key, tunneltest.Write(t, dir, "ca.crt", p.clusterCA.PEM))
+	cfg, err := tunnel.ServerTLS(p.hubCA.Issue(t, tunneltest.Localhost(name)).Get, tunneltest.Write(t, t.TempDir(), "ca.crt", p.clusterCA.PEM))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,6 +60,7 @@ type testHub struct {
 type hubOpts struct {
 	apiserver string
 	client    *fake.Clientset
+	nodes     *NodeWatch
 	cond      *ConditionWriter
 }
 
@@ -72,7 +72,7 @@ func bootstrapReviews(c *fake.Clientset) {
 		switch tr.Spec.Token {
 		case "good":
 			tr.Status = authnv1.TokenReviewStatus{Authenticated: true, User: authnv1.UserInfo{
-				Username: "system:bootstrap:abcdef", Groups: []string{bootstrappersGroup, "system:authenticated"}}}
+				Username: "system:bootstrap:abcdef", Groups: []string{edgev1.BootstrapGroup, "system:authenticated"}}}
 		case "sa":
 			tr.Status = authnv1.TokenReviewStatus{Authenticated: true, User: authnv1.UserInfo{
 				Username: "system:serviceaccount:default:x", Groups: []string{"system:serviceaccounts"}}}
@@ -99,6 +99,7 @@ func startHub(t *testing.T, p *pki, name string, o hubOpts) *testHub {
 		Auth:          &Authenticator{Client: o.client},
 		DialAPIServer: func(ctx context.Context) (net.Conn, error) { return d.DialContext(ctx, "tcp", o.apiserver) },
 		DialPeer:      func(ctx context.Context, addr string) (net.Conn, error) { return d.DialContext(ctx, "tcp", addr) },
+		Nodes:         o.nodes,
 		Conditions:    o.cond,
 		Registerer:    th.metrics,
 		Logger:        quiet,

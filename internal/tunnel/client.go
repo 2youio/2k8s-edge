@@ -57,7 +57,7 @@ type Client struct {
 func NewClient(cfg ClientConfig) *Client {
 	cfg.MinBackoff = cmp.Or(cfg.MinBackoff, time.Second)
 	cfg.MaxBackoff = cmp.Or(cfg.MaxBackoff, 30*time.Second)
-	cfg.tokenCheck = cmp.Or(cfg.tokenCheck, 10*time.Second)
+	cfg.tokenCheck = cmp.Or(cfg.tokenCheck, 2*time.Second)
 	cfg.Logger = cmp.Or(cfg.Logger, slog.Default())
 	return &Client{cfg: cfg, changed: make(chan struct{}), since: time.Now()}
 }
@@ -68,17 +68,22 @@ func (c *Client) Run(ctx context.Context) {
 		func(err error, d time.Duration) { c.cfg.Logger.Warn("tunnel down", "err", err, "retry_in", d) })
 }
 
-func (c *Client) connectAndServe(ctx context.Context, up func()) error {
+// Connect dials the hub once. withToken tells whether it did so with the token.
+func (c ClientConfig) Connect(ctx context.Context) (conn net.Conn, withToken bool, err error) {
 	var token string
-	if c.cfg.Token != nil {
-		var err error
-		if token, err = c.cfg.Token(); err != nil {
-			return err
+	if c.Token != nil {
+		if token, err = c.Token(); err != nil {
+			return nil, false, err
 		}
 	}
-	dctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	conn, err := DialWebSocket(dctx, c.cfg.Dial, token)
-	cancel()
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	conn, err = DialWebSocket(ctx, c.Dial, token)
+	return conn, token != "", err
+}
+
+func (c *Client) connectAndServe(ctx context.Context, up func()) error {
+	conn, withToken, err := c.cfg.Connect(ctx)
 	if err != nil {
 		return err
 	}
@@ -89,7 +94,7 @@ func (c *Client) connectAndServe(ctx context.Context, up func()) error {
 	c.setSession(sess)
 	defer c.setSession(nil)
 	c.cfg.Logger.Info("tunnel up", "hub", c.cfg.Dial.URL)
-	if token != "" {
+	if withToken {
 		go c.closeOnceTokenless(sess)
 	}
 	return Serve(sess, func(h Header, st net.Conn) {

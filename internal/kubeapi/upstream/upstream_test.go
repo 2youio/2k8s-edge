@@ -12,6 +12,8 @@ import (
 	"testing/synctest"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
 
 	"github.com/2youio/2k8s-edge/internal/hub/hubtest"
@@ -67,7 +69,7 @@ func TestTransport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	hubURL, _ := hubtest.Start(t, w.hubCA, w.clusterCA, fake.NewClientset(), apiserver.Listener.Addr().String())
+	hubURL, _ := hubtest.Start(t, w.hubCA, w.clusterCA, fake.NewClientset(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "edge-0001"}}), apiserver.Listener.Addr().String())
 	tun := tunnel.NewClient(tunnel.ClientConfig{Dial: tunnel.DialOptions{URL: hubURL, TLSConfig: tunnelTLS}, Logger: slog.New(slog.DiscardHandler)})
 	tunneltest.Run(t, func(ctx context.Context) error { tun.Run(ctx); return nil })
 

@@ -3,6 +3,7 @@ package tunnel
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -16,6 +17,9 @@ const (
 	Path        = "/tunnel"
 	Subprotocol = "2k8s-tunnel.v1"
 )
+
+// ErrUnauthorized is a hub's refusal of the credentials.
+var ErrUnauthorized = errors.New("the hub refuses the credentials (401)")
 
 // Upgrade turns an HTTP request into the tunnel's byte stream.
 func Upgrade(w http.ResponseWriter, r *http.Request) (net.Conn, error) {
@@ -54,6 +58,9 @@ func DialWebSocket(ctx context.Context, o DialOptions, token string) (net.Conn, 
 	})
 	if err != nil {
 		if resp != nil {
+			if resp.StatusCode == http.StatusUnauthorized {
+				return nil, fmt.Errorf("dial %s: %w", o.URL, ErrUnauthorized)
+			}
 			return nil, fmt.Errorf("dial %s: %s: %w", o.URL, resp.Status, err)
 		}
 		return nil, fmt.Errorf("dial %s: %w", o.URL, err)

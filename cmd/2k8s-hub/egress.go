@@ -1,15 +1,12 @@
 package main
 
 import (
-	"context"
 	"crypto/tls"
 	"errors"
 	"flag"
 	"io/fs"
 	"net"
 	"os"
-
-	"k8s.io/client-go/kubernetes"
 
 	"github.com/2youio/2k8s-edge/internal/hub"
 )
@@ -34,12 +31,8 @@ func (f *egressFlags) validate() error {
 	return nil
 }
 
-// serve starts the listeners asked for; they stop with h. The Nodes are watched until ctx ends.
-func (f *egressFlags) serve(ctx context.Context, h *hub.Hub, client kubernetes.Interface, serving *tls.Config, errc chan<- error) error {
-	if *f.socket == "" && *f.proxyListen == "" {
-		return nil
-	}
-	nodes := hub.WatchNodes(ctx, client)
+// serve starts the listeners asked for; they stop with h.
+func (f *egressFlags) serve(h *hub.Hub, nodes *hub.NodeWatch, serving *tls.Config, errc chan<- error) error {
 	if *f.socket != "" {
 		ln, err := listenUnix(*f.socket)
 		if err != nil {

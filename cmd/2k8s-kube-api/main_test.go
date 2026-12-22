@@ -63,7 +63,7 @@ func newEdge(t *testing.T) *edge {
 	t.Helper()
 	e := &edge{t: t, api: apitest.New(), clusterCA: tunneltest.NewCA(t, "cluster-ca"), edgeCA: tunneltest.NewCA(t, "edge-ca"), dir: t.TempDir()}
 	e.api.Users[saToken] = authnv1.UserInfo{Username: saUser}
-	e.api.Users[bootstrapToken] = authnv1.UserInfo{Username: "system:bootstrap:abcdef", Groups: []string{"system:bootstrappers"}}
+	e.api.Users[bootstrapToken] = authnv1.UserInfo{Username: "system:bootstrap:abcdef", Groups: []string{edgev1.BootstrapGroup}}
 	e.grants = apitest.LoadGrants(t, "../../deploy/node/rbac.yaml",
 		rbacv1.Subject{APIGroup: rbacv1.GroupName, Kind: rbacv1.GroupKind, Name: "system:nodes"})
 	e.api.Authorize = func(r apitest.Request) bool {
