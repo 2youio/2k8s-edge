@@ -116,7 +116,7 @@ spec:
   terminationGracePeriodSeconds: 1
   containers:
     - name: client
-      image: docker.io/curlimages/curl:8.24.0
+      image: quay.io/curl/curl:8.24.0
       command: [sleep, "86400"]
 ---
 apiVersion: v1
@@ -130,5 +130,5 @@ spec:
   terminationGracePeriodSeconds: 1
   containers:
     - name: ticker
-      image: docker.io/curlimages/curl:8.24.0
+      image: quay.io/curl/curl:8.24.0
       command: [sh, -c, "while :; do echo tick $(date +%s); sleep 1; done"]

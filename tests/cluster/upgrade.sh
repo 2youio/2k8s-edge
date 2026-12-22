@@ -115,7 +115,7 @@ template:
     nodeSelector: {capability.2you.io/edge-agent: 2k8s-edge}
     containers:
       - name: step
-        image: docker.io/curlimages/curl:8.24.0 # it is there already
+        image: quay.io/curl/curl:8.24.0 # it is there already
         command:
           - sh
           - -c

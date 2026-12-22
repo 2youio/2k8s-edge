@@ -72,7 +72,7 @@ spec:
       initContainers:
         # A link named dummy is no CNI's choice for the node's address.
         - name: address
-          image: docker.io/curlimages/curl:8.24.0
+          image: quay.io/curl/curl:8.24.0
           command:
             - sh
             - -ec

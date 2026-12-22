@@ -32,7 +32,7 @@ edge_net=$name-edge
 edge=$name-edge
 gateway=$name-gateway # the only way from the edge to the core
 kubelet_port=$(sed -n 's/^port: //p' deploy/node/kubelet-config.yaml)
-curl_image=docker.io/curlimages/curl:8.24.0
+curl_image=quay.io/curl/curl:8.24.0
 nginx_image=docker.io/library/nginx:1.29-alpine
 
 clean() {

@@ -83,7 +83,7 @@ spec:
       serviceAccountName: cni-edge
       initContainers:
         - name: write
-          image: docker.io/curlimages/curl:8.24.0
+          image: quay.io/curl/curl:8.24.0
           command: [sh, /script/write.sh]
           env:
             - name: NODE_NAME
