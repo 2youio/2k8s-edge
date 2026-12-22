@@ -1,0 +1,30 @@
+# 2k8s-hub may patch pods, for their tolerations: not to give a Job's pod another image.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: 2k8s-hub-pod-images
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [UPDATE]
+        resources: [pods]
+  matchConditions:
+    - name: from-2k8s-hub
+      expression: request.userInfo.username == 'system:serviceaccount:2k8s-edge:2k8s-hub'
+  validations:
+    - message: 2k8s-hub may not change the image of a pod
+      expression: >-
+        object.spec.containers.map(c, c.image) == oldObject.spec.containers.map(c, c.image)
+        && (has(object.spec.initContainers) ? object.spec.initContainers.map(c, c.image) : [])
+        == (has(oldObject.spec.initContainers) ? oldObject.spec.initContainers.map(c, c.image) : [])
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: 2k8s-hub-pod-images
+spec:
+  policyName: 2k8s-hub-pod-images
+  validationActions: [Deny]

@@ -5,4 +5,5 @@ resources:
   - ../node
   - namespace.yaml
   - rbac.yaml
+  - policy.yaml
   - daemonset.yaml

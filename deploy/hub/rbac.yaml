@@ -37,7 +37,7 @@ rules:
   - apiGroups: [""]
     resources: [nodes/status]
     verbs: [patch]
-  # Drains; tolerations of pods on edge nodes.
+  # Drains; tolerations of pods on edge nodes. policy.yaml keeps their images as they are.
   - apiGroups: [""]
     resources: [pods]
     verbs: [get, list, watch, patch]
