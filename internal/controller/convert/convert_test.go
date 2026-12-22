@@ -88,7 +88,7 @@ func TestStart(t *testing.T) {
 		}
 	}
 	var job batchv1.Job
-	key := client.ObjectKey{Namespace: edgev1.Namespace, Name: jobName(u, n)}
+	key := key(u, n)
 	if err := c.Get(t.Context(), key, &job); err != nil {
 		t.Fatal(err)
 	}
@@ -141,13 +141,13 @@ func TestStart(t *testing.T) {
 func TestResult(t *testing.T) {
 	u := &edgev1.EdgeNodeUpgrade{ObjectMeta: metav1.ObjectMeta{Name: "u", UID: "u1"}, Spec: edgev1.EdgeNodeUpgradeSpec{Mode: edgev1.ModeRevert}}
 	n := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "a"}}
-	job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: jobName(u, n), Namespace: edgev1.Namespace, UID: "j1"}}
+	job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: key(u, n).Name, Namespace: edgev1.Namespace, UID: "j1"}}
 	pod := func(s corev1.ContainerState) *corev1.Pod {
 		return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "p", Namespace: edgev1.Namespace, Labels: map[string]string{labelNode: "a"}, OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(job, batchv1.SchemeGroupVersion.WithKind("Job"))}},
 			Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{State: s}}}}
 	}
 	ended := func(msg string) corev1.ContainerState {
-		return corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Message: msg}}
+		return corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 1, Message: msg}}
 	}
 	for _, c := range []struct {
 		state corev1.ContainerState

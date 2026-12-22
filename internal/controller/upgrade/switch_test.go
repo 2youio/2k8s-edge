@@ -102,15 +102,16 @@ func (e *env) jobEnds(node, message string) {
 		if j.Spec.Template.Spec.NodeName != node || len(j.Status.Conditions) > 0 {
 			continue
 		}
-		c := batchv1.JobCondition{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}
+		c, code := batchv1.JobCondition{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}, int32(0)
 		if message != "" {
+			code = 1
 			c.Type, c.Message = batchv1.JobFailed, "Job has reached the specified backoff limit"
 		}
 		p := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: j.Name + "-x", Namespace: j.Namespace, Labels: j.Spec.Template.Labels,
 			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(j, batchv1.SchemeGroupVersion.WithKind("Job"))}},
 			Spec: j.Spec.Template.Spec,
 			Status: corev1.PodStatus{Phase: corev1.PodFailed, ContainerStatuses: []corev1.ContainerStatus{{
-				State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Message: message}}}}}}
+				State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: code, Message: message}}}}}}
 		j.Status.Conditions = append(j.Status.Conditions, c)
 		if err := e.c.Status().Update(context.Background(), j); err != nil {
 			e.t.Fatal(err)
