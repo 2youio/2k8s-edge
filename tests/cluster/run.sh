@@ -641,8 +641,11 @@ fails_at_once() {
     began=$(date +%s)
     ! kubectl get --raw $pod_proxy --request-timeout=20s && [ $(($(date +%s) - began)) -le 3 ]
 }
-wait_for 60 fails_at_once
-kubectl -n 2k8s-edge logs ds/2k8s-hub -c 2k8s-hub --tail=200 | grep -q 'edge-1 has no tunnel' || fail "the hub does not name the node"
+# A call that was waiting when the tunnel went down fails at once too, for another reason: call again.
+hub_names_node() {
+    fails_at_once && kubectl -n 2k8s-edge logs ds/2k8s-hub -c 2k8s-hub --tail=200 | grep -q 'edge-1 has no tunnel'
+}
+wait_for 60 hub_names_node
 keeps_containers 2k8s-kube-api.service kubelet.service # which now start from the disk
 wait_for 120 read_config
 wait_for 60 read_node
