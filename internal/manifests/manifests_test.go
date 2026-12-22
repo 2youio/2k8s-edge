@@ -17,6 +17,7 @@ import (
 	flowcontrolv1 "k8s.io/api/flowcontrol/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/validation"
 
 	edgev1 "github.com/2youio/2k8s-edge/api/edge/v1alpha1"
 	"github.com/2youio/2k8s-edge/internal/apitest"
@@ -46,6 +47,11 @@ func TestWrite(t *testing.T) {
 		}
 	}
 	checkEdge(t, filepath.Join(dir, "2k8s-edge-daemonsets.yaml"))
+	for _, name := range names {
+		if strings.HasSuffix(name, ".yaml") {
+			checkApplies(t, filepath.Join(dir, name))
+		}
+	}
 
 	// The same bytes twice, and what a host needs.
 	a, err := archive(os.DirFS(deploy), "x")
@@ -67,6 +73,26 @@ func TestWrite(t *testing.T) {
 	}
 	if modes["x/node/join.sh"] != 0o755 || modes["x/keep-off-edge.yaml"] != 0o644 || modes["x/node/node_test.go"] != 0 {
 		t.Errorf("archive %v", modes)
+	}
+}
+
+// checkApplies: kubectl creates the objects in the order of the file, on every version.
+func checkApplies(t *testing.T, path string) {
+	t.Helper()
+	exist := []string{"", "default", "kube-system"}
+	for _, o := range apitest.Decode(t, path) {
+		kind, m := o.GetObjectKind().GroupVersionKind().Kind, o.(metav1.Object)
+		if !slices.Contains(exist, m.GetNamespace()) {
+			t.Errorf("%s: %s %s comes before its Namespace", path, kind, m.GetName())
+		}
+		switch o.(type) {
+		case *corev1.Namespace:
+			exist = append(exist, m.GetName())
+		case *corev1.Service: // before Kubernetes 1.36 its name may not start with a digit
+			if errs := validation.IsDNS1035Label(m.GetName()); len(errs) > 0 {
+				t.Errorf("%s: Service %s: %v", path, m.GetName(), errs)
+			}
+		}
 	}
 }
 

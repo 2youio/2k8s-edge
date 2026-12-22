@@ -30,9 +30,12 @@ func Presets(deploy string) ([]string, error) {
 	return names, err
 }
 
-// Render builds a kustomization in deploy/.
+// Render builds a kustomization in deploy/, in the order in which it can be applied: Namespaces
+// and CRDs first, as kubectl does it.
 func Render(deploy, dir string) ([]byte, error) {
-	res, err := krusty.MakeKustomizer(krusty.MakeDefaultOptions()).Run(filesys.MakeFsOnDisk(), filepath.Join(deploy, dir))
+	opts := krusty.MakeDefaultOptions()
+	opts.Reorder = krusty.ReorderOptionLegacy
+	res, err := krusty.MakeKustomizer(opts).Run(filesys.MakeFsOnDisk(), filepath.Join(deploy, dir))
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", dir, err)
 	}
