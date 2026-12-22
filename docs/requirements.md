@@ -1,8 +1,8 @@
 # What 2k8s-edge needs of a cluster
 
 Any Kubernetes that passes the conformance tests, of the minor versions 1.34 to 1.37 for now. The
-hubs must run where edge nodes can reach one TCP port of theirs, 10443. CI tests kubeadm (kind) and
-k3s; MicroK8s too, but that test may still fail.
+hubs must run where edge nodes can reach one TCP port of theirs, 10443. CI tests kubeadm (kind)
+and k3s with all of them, and MicroK8s with 1.34.
 
 ## Control plane
 
