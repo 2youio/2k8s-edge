@@ -35,7 +35,7 @@ func run(ctx context.Context, args []string) error {
 		hubCA     = fs.String("hub-ca", "/etc/2k8s-kube-api/hub-ca.crt", "CA of the hub's serving certificate")
 		cert      = fs.String("cert", kubeletCert, "node client certificate")
 		key       = fs.String("key", kubeletCert, "node client key")
-		tokenFile = fs.String("bootstrap-token-file", "", "bootstrap token, used while --cert does not exist")
+		tokenFile = fs.String("bootstrap-token-file", "", "bootstrap token, used while there is no valid --cert")
 		listen    = fs.String("listen", passthrough.DefaultListen, "local listener")
 	)
 	if err := fs.Parse(args); err != nil {
@@ -47,7 +47,8 @@ func run(ctx context.Context, args []string) error {
 	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
 	slog.SetDefault(log)
 
-	tlsCfg, err := passthrough.TunnelTLS(*hubCA, *cert, *key)
+	nodeCert := passthrough.LoadNodeCert(*cert, *key)
+	tlsCfg, err := passthrough.TunnelTLS(*hubCA, nodeCert)
 	if err != nil {
 		return err
 	}
@@ -56,7 +57,7 @@ func run(ctx context.Context, args []string) error {
 		Logger: log,
 	}
 	if *tokenFile != "" {
-		cfg.Token = passthrough.BootstrapToken(*tokenFile, *cert)
+		cfg.Token = passthrough.BootstrapToken(*tokenFile, nodeCert)
 	}
 	tc := tunnel.NewClient(cfg)
 

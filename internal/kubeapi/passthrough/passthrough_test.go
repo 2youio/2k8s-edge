@@ -74,7 +74,7 @@ func (w *world) writeNodeCert(t *testing.T, node string) {
 // edge runs a tunnel client and the pass-through listener; it returns the listener's address.
 func (w *world) edge(t *testing.T) (string, *Upstream) {
 	t.Helper()
-	tlsCfg, err := TunnelTLS(w.hubCAFile, w.certFile, w.certFile)
+	tlsCfg, err := TunnelTLS(w.hubCAFile, w.nodeCert())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,25 +138,51 @@ func TestUpstreamTransport(t *testing.T) {
 	}
 }
 
+func (w *world) nodeCert() NodeCert { return LoadNodeCert(w.certFile, w.certFile) }
+
 func TestBootstrapTokenUntilCertExists(t *testing.T) {
 	w := newWorld(t)
 	tok := tunneltest.Write(t, w.dir, "token", []byte("abcdef.0123456789abcdef\n"))
-	f := BootstrapToken(tok, w.certFile)
+	f := BootstrapToken(tok, w.nodeCert())
 	if got, err := f(); err != nil || got != "abcdef.0123456789abcdef" {
 		t.Fatalf("token %q %v", got, err)
+	}
+	tunneltest.Write(t, w.dir, filepath.Base(w.certFile), []byte("junk"))
+	if _, err := f(); err == nil {
+		t.Fatal("unreadable cert not reported")
 	}
 	w.writeNodeCert(t, "edge-0001")
 	if got, err := f(); err != nil || got != "" {
 		t.Fatalf("token sent with a cert: %q %v", got, err)
 	}
-	if _, err := BootstrapToken(filepath.Join(w.dir, "none"), filepath.Join(w.dir, "nocert"))(); err == nil {
+	if _, err := BootstrapToken(filepath.Join(w.dir, "none"), LoadNodeCert(filepath.Join(w.dir, "nocert"), w.certFile))(); err == nil {
 		t.Fatal("missing token file not reported")
+	}
+}
+
+// A node offline past its certificate's life joins again with a token.
+func TestExpiredCertIsNone(t *testing.T) {
+	w := newWorld(t)
+	leaf := tunneltest.NodeLeaf("edge-0001")
+	leaf.NotAfter = time.Now().Add(-time.Minute)
+	old := w.clusterCA.Issue(t, leaf)
+	tunneltest.Write(t, w.dir, filepath.Base(w.certFile), append(old.CertPEM, old.KeyPEM...))
+	tok := tunneltest.Write(t, w.dir, "token", []byte("abcdef.0123456789abcdef"))
+	if got, err := BootstrapToken(tok, w.nodeCert())(); err != nil || got == "" {
+		t.Fatalf("token %q %v", got, err)
+	}
+	cfg, err := TunnelTLS(w.hubCAFile, w.nodeCert())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c, err := cfg.GetClientCertificate(nil); err != nil || len(c.Certificate) != 0 {
+		t.Fatalf("expired cert presented: %v", err)
 	}
 }
 
 func TestTunnelTLSWithoutCert(t *testing.T) {
 	w := newWorld(t)
-	cfg, err := TunnelTLS(w.hubCAFile, w.certFile, w.certFile)
+	cfg, err := TunnelTLS(w.hubCAFile, w.nodeCert())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -168,7 +194,7 @@ func TestTunnelTLSWithoutCert(t *testing.T) {
 	if _, err := cfg.GetClientCertificate(nil); err == nil {
 		t.Fatal("junk cert accepted")
 	}
-	if _, err := TunnelTLS(filepath.Join(w.dir, "none"), w.certFile, w.certFile); err == nil {
+	if _, err := TunnelTLS(filepath.Join(w.dir, "none"), w.nodeCert()); err == nil {
 		t.Fatal("missing CA accepted")
 	}
 }
