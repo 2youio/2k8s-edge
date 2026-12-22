@@ -61,7 +61,9 @@ data:
 - The default is `https://github.com/2youio/2k8s-edge/releases/download`. A firewall must allow
   `github.com` and `release-assets.githubusercontent.com`, where GitHub redirects to.
 - `-releases-url` names a mirror with the same paths. It must be HTTPS, with a certificate the host
-  trusts, and give a `Content-Length`; with range requests, broken downloads are resumed.
+  trusts, and give a `Content-Length`; with range requests, broken downloads are resumed. For an
+  installed node, put the flag into a drop-in of `2k8s-kube-api.service`: an empty `ExecStart=`, and
+  then the unit's own with the flag added.
 - `HTTPS_PROXY` and `NO_PROXY` are honoured; set them in the environment of `2k8s-kube-api.service`.
   The tunnel to the hub uses them too: put the hub's host in `NO_PROXY` to keep it direct.
 - The downloads of one try may take 15 minutes; the next try begins the unfinished file again. A
