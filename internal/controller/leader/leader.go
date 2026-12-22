@@ -11,7 +11,9 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/discovery"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/utils/clock"
 	"k8s.io/utils/ptr"
@@ -22,6 +24,7 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	edgev1 "github.com/2youio/2k8s-edge/api/edge/v1alpha1"
+	"github.com/2youio/2k8s-edge/internal/controller/autonomy"
 	"github.com/2youio/2k8s-edge/internal/controller/nodes"
 	"github.com/2youio/2k8s-edge/internal/controller/podcidr"
 	"github.com/2youio/2k8s-edge/internal/controller/site"
@@ -109,6 +112,12 @@ func (cfg Config) lead(ctx context.Context, up func()) error {
 }
 
 func (cfg Config) setup(mgr ctrl.Manager) error {
+	rc := rest.CopyConfig(cfg.REST) // a client of it has a rate limit of its own
+	rc.ContentType = runtime.ContentTypeProtobuf
+	pods, err := kubernetes.NewForConfig(rc)
+	if err != nil {
+		return err
+	}
 	reserved := podcidr.CalicoPools(mgr.GetAPIReader(), clock.RealClock{})
 	for _, r := range []interface{ SetupWithManager(ctrl.Manager) error }{
 		&upgrade.Reconciler{
@@ -121,6 +130,7 @@ func (cfg Config) setup(mgr ctrl.Manager) error {
 			Client: mgr.GetClient(), Recorder: mgr.GetEventRecorder("edge-podcidr"),
 			DefaultRange: cfg.DefaultRange, Reserved: reserved, Retry: podCIDRRetry,
 		},
+		&autonomy.Reconciler{Nodes: mgr.GetClient(), Pods: pods, MinBackoff: time.Second, MaxBackoff: time.Minute},
 	} {
 		if err := r.SetupWithManager(mgr); err != nil {
 			return err

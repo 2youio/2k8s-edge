@@ -1,5 +1,5 @@
 // Command 2k8s-hub terminates edge tunnels on a core node and, on one of them, runs the
-// controllers of Sites, podCIDRs and edge node upgrades.
+// controllers of Sites, podCIDRs, pod autonomy and edge node upgrades.
 package main
 
 import (

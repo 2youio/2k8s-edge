@@ -11,6 +11,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/hashicorp/yamux"
@@ -190,7 +191,13 @@ func TestRBAC(t *testing.T) {
 	c := newCore(t)
 	grants := apitest.LoadGrants(t, "../../deploy/hub/rbac.yaml",
 		rbacv1.Subject{Kind: rbacv1.ServiceAccountKind, Namespace: "2k8s-edge", Name: "2k8s-hub"})
+	app := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "app", OwnerReferences: []metav1.OwnerReference{
+		{APIVersion: "apps/v1", Kind: "ReplicaSet", Name: "app", UID: "u", Controller: ptr.To(true)}}}, Spec: corev1.PodSpec{NodeName: "edge-1"}}
+	var conflict sync.Once
 	c.api.Authorize = func(r apitest.Request) bool {
+		if r.Verb == "patch" && r.Resource == "pods" {
+			conflict.Do(func() { c.api.Put(app) }) // to make the hub read it again
+		}
 		ok := grants.Allow(r)
 		if !ok {
 			t.Errorf("not granted: %s", r)
@@ -205,8 +212,7 @@ func TestRBAC(t *testing.T) {
 	n.Status.Conditions = []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}
 	c.api.Put(n)
 	c.api.Put(&edgev1.Site{ObjectMeta: metav1.ObjectMeta{Name: "paris"}, Spec: edgev1.SiteSpec{PodCIDR: "10.65.0.0/24"}})
-	c.api.Put(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "app", OwnerReferences: []metav1.OwnerReference{
-		{APIVersion: "apps/v1", Kind: "ReplicaSet", Name: "app", UID: "u", Controller: ptr.To(true)}}}, Spec: corev1.PodSpec{NodeName: "edge-1"}})
+	c.api.Put(app)
 	stop := c.start()
 	c.tunnel("edge-1", "")
 	c.tunnel("", token)

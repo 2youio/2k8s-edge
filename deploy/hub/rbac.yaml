@@ -22,10 +22,10 @@ rules:
   - apiGroups: [""]
     resources: [nodes/status]
     verbs: [patch]
-  # Drains.
+  # Drains; tolerations of pods on edge nodes.
   - apiGroups: [""]
     resources: [pods]
-    verbs: [list]
+    verbs: [get, list, watch, patch]
   - apiGroups: [""]
     resources: [pods/eviction]
     verbs: [create]
