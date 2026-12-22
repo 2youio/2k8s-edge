@@ -27,9 +27,11 @@ jobs:
       - run: test -z "$(gofmt -l . | tee /dev/stderr)"
       - run: go vet ./...
       - run: go test -race -count=1 ./...
-      - run: shellcheck hack/*.sh deploy/node/*.sh tests/cluster/*.sh
+      - run: shellcheck hack/*.sh deploy/node/*.sh deploy/kubeedge/*.sh tests/cluster/*.sh
       - run: hack/publish_test.sh
-      - name: Build the release's files and the image
+      - name: Build the release's files and the images
         run: |
           hack/build.sh 0.0.0-test
           docker build --platform linux/amd64 -t 2k8s-hub .
+          docker build --platform linux/amd64 -t 2k8s-edge-convert -f Dockerfile.convert .
+          docker run --rm --entrypoint sh 2k8s-edge-convert -c 'nsenter --help 2>&1 | grep -q -- -m && /opt/convert/2k8s-kube-api version'

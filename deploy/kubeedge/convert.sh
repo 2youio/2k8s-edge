@@ -1,0 +1,379 @@
+#!/bin/sh
+# Switches this host from KubeEdge's edgecore to a 2k8s-edge node, or back. See README.md.
+#
+#   convert.sh convert|revert     in the pod of the Job that 2k8s-hub makes
+#   convert.sh switch|settle ...  on the host, in a unit of its own that outlives the pod
+#
+# The file "converted" says which of the two the host runs. It changes in one step, at the end:
+# before it, everything that ends the switch, a reboot too, leaves the host with what it had.
+set -eu
+set +x
+umask 022
+
+ROOT=${CONVERT_TEST_ROOT:-}
+dir=/var/lib/2k8s-edge-convert # on the host
+host=$ROOT/host                # the same directory in the pod
+inputs=$ROOT/inputs
+run=/run/2k8s-edge-convert     # empty after a reboot
+unit=2k8s-edge-convert.service
+new_units='kubelet.service 2k8s-kube-api.service'
+units_dir=$ROOT/etc/systemd/system
+kubelet_dir=$ROOT/var/lib/kubelet
+guard=90-2k8s-edge-convert.conf
+files=$ROOT$dir/files
+saved=$ROOT$dir/saved
+converted=$ROOT$dir/converted
+cni=$ROOT/etc/cni/net.d/10-2k8s-edge.conflist
+own=$ROOT$dir/own
+unsettled=$ROOT$dir/unsettled # guards are there, and settle has not ended
+settle_time=300
+prepared=
+
+log() { echo "convert: $*" >&2; }
+die() { # on the host
+    log "$*"
+    printf '%s\n' "$*" >"$ROOT$dir/reason"
+    exit 1
+}
+
+# --- in the pod ---
+
+fail() {
+    log "$*"
+    [ -z "$prepared" ] || rm -rf "${host:?}/files" # the token is there
+    printf 'failed: %s\n' "$*" | head -c 4000 >"$ROOT/dev/termination-log"
+    exit 1
+}
+
+on_host() { nsenter -t 1 -m -- "$@"; }
+
+# input copies an input to the host if the cluster has it.
+input() {
+    [ -s "$inputs/$1" ] || return 0
+    (umask 077 && cat "$inputs/$1" >"$host/files/$1")
+}
+
+# time_left sets left to the seconds that the switch may take.
+time_left() {
+    left=$((DEADLINE - $(date +%s) - settle_time))
+    [ "$left" -ge 120 ] || fail "too little time is left for the switch: raise nodeTimeout"
+}
+
+prepare_convert() {
+    for f in token hub-ca.crt cluster-ca.crt client-ca.crt kubelet-config.yaml; do
+        input "$f"
+    done
+    [ -s "$host/files/hub-ca.crt" ] || fail "the ConfigMap 2k8s-hub-ca has no certificate"
+    [ -s "$host/files/cluster-ca.crt" ] || fail "the ConfigMap kube-root-ca.crt has no certificate"
+    [ -s "$inputs/sums" ] || fail "the ConfigMap edge-artifacts does not have the build"
+    # Not downloaded if it is the build's.
+    mkdir "$host/files/bin"
+    mv "$host/files/2k8s-kube-api" "$host/files/bin/2k8s-kube-api-$KUBE_API_VERSION"
+    "$src/2k8s-kube-api" fetch --sums="$inputs/sums" --kubelet="$KUBELET_VERSION" --kube-api="$KUBE_API_VERSION" \
+        --dir="$host/files" --timeout="${left}s" ${RELEASES_URL:+"--releases-url=$RELEASES_URL"} 2>"$host/files/err" ||
+        fail "download: $(tail -n 1 "$host/files/err")"
+    {
+        for key in NODE_NAME HUB_URL NODE_LABELS NODE_TAINTS RESOLV_CONF HTTPS_PROXY NO_PROXY; do
+            eval "printf '%s=%s\n' $key \"\${$key:-}\""
+        done
+        echo "HUB_CA=$ROOT$dir/files/hub-ca.crt"
+        echo "CLUSTER_CA=$ROOT$dir/files/cluster-ca.crt"
+        [ ! -e "$host/files/client-ca.crt" ] || echo "CLIENT_CA=$ROOT$dir/files/client-ca.crt"
+        echo "TOKEN_FILE=$ROOT$dir/files/token"
+        echo "KUBELET=$ROOT$dir/files/bin/kubelet-$KUBELET_VERSION"
+        echo "KUBE_API=$ROOT$dir/files/bin/2k8s-kube-api-$KUBE_API_VERSION"
+        echo "KUBELET_CONFIG=$ROOT$dir/files/kubelet-config.yaml"
+    } >"$host/files/values"
+}
+
+pod() {
+    mode=$1
+    for v in "${KUBELET_VERSION:-}" "${KUBE_API_VERSION:-}"; do
+        case $v in *[!A-Za-z0-9.+_-]*) fail "not a version: $v" ;; esac
+    done
+    time_left
+    on_host systemctl --version >/dev/null || fail "the host has no systemd"
+    # Not is-active: that says no while the unit settles.
+    case $(on_host systemctl show -p ActiveState "$unit") in
+    ActiveState=inactive | ActiveState=failed) ;;
+    *) fail "another switch is at work on this host" ;;
+    esac
+
+    chmod 700 "$host"
+    rm -rf "$host/files" "$host/result" "$host/log"
+    mkdir "$host/files"
+    prepared=yes
+    cp "$src"/* "$host/files/"
+    if [ "$mode" = convert ]; then
+        prepare_convert
+        time_left
+    fi
+    # Not with systemd-run: an older one does not know ExecStopPost.
+    on_host sh -c "mkdir -p $ROOT/run/systemd/system && cat >$ROOT/run/systemd/system/$unit" <<END
+[Unit]
+Description=Switch between KubeEdge and 2k8s-edge
+
+[Service]
+ExecStart=/bin/sh $ROOT$dir/files/convert.sh switch $mode $((DEADLINE - settle_time)) ${KUBELET_VERSION:-}
+ExecStopPost=/bin/sh $ROOT$dir/files/convert.sh settle
+RuntimeMaxSec=$left
+TimeoutStopSec=$settle_time
+END
+    on_host systemctl daemon-reload
+    prepared= # the unit's from here
+    log "switching; this pod may be killed meanwhile, which changes nothing"
+    on_host systemctl start --wait "$unit" || : # the result says more
+    [ ! -e "$host/log" ] || cat "$host/log" >&2
+    result=$(cat "$host/result" 2>/dev/null) || {
+        log "no result: the switch may still be at work" # so not with fail
+        exit 1
+    }
+    [ "$result" = ok ] || fail "$result"
+    log "done"
+}
+
+# --- on the host ---
+
+# put_guards lets only one side start: the one that "converted" names, or during a switch the
+# one in $run. Of the conditions with a "|", one is enough. The first start after a reboot
+# half way does what settle could not: forget, and drop the token.
+put_guards() {
+    : >"$unsettled"
+    put_guard edgecore.service to-2k8s-edge "!$dir/converted" to-kubeedge
+    for u in $new_units; do
+        put_guard "$u" to-kubeedge "$dir/converted" to-2k8s-edge
+    done
+    sync
+    systemctl daemon-reload
+}
+
+put_guard() { # <unit> <not while> <if> <or while>
+    mkdir -p "$units_dir/$1.d"
+    cat >"$units_dir/$1.d/$guard" <<END
+[Unit]
+ConditionPathExists=!$run/$2
+ConditionPathExists=|$3
+ConditionPathExists=|$run/$4
+
+[Service]
+ExecStartPre=-/bin/sh -c '[ -e $ROOT$run ] || [ ! -e $unsettled ] || rm -f $kubelet_dir/cpu_manager_state $kubelet_dir/memory_manager_state $files/token $ROOT/etc/2k8s-kube-api/bootstrap-token $unsettled'
+END
+}
+
+drop_guards() {
+    rm -f "$unsettled"
+    for u in "$@"; do
+        rm -f "${units_dir:?}/${u:?}.d/${guard:?}"
+        rmdir "${units_dir:?}/${u:?}.d" 2>/dev/null || :
+    done
+    systemctl daemon-reload
+}
+
+is_active() { systemctl is-active --quiet "$1"; }
+
+stop_edgecore() { systemctl stop edgecore.service 2>/dev/null || ! is_active edgecore.service || die "cannot stop edgecore"; }
+
+stop_new() { sh "$files/join.sh" stop || die "cannot stop the kubelet and 2k8s-kube-api"; }
+
+# start_steady starts units and looks again after a while.
+start_steady() {
+    systemctl reset-failed "$@" 2>/dev/null || :
+    systemctl start "$@" || return 1
+    sleep "${CONVERT_TEST_STEADY:-10}"
+    for u in "$@"; do
+        is_active "$u" || return 1
+    done
+}
+
+# forget drops what one kubelet keeps of its config, and another may refuse to start with.
+forget() { rm -f "${kubelet_dir:?}/cpu_manager_state" "${kubelet_dir:?}/memory_manager_state"; }
+
+clean_new() { sh "$files/join.sh" reset --keep-pods; }
+
+show() { systemctl show -p "$1" edgecore.service | sed "s/^$1=//"; }
+
+# save copies what edgecore needs to start: KubeEdge's files may be cleaned up later.
+save() {
+    fragment=$(show FragmentPath)
+    [ -n "$fragment" ] || die "edgecore.service has no unit file"
+    binary=$(show ExecStart | sed -n 's/^{ path=\([^ ;]*\) .*/\1/p')
+    [ -n "$binary" ] || die "edgecore.service does not tell its binary"
+    config=$(show ExecStart | sed -n 's/.*--config[= ]\([^ ;]*\).*/\1/p')
+    config=${config:-/etc/kubeedge/config/edgecore.yaml}
+    [ -r "$ROOT$config" ] || die "edgecore has no config $config"
+    db=$(sed -n 's/^ *dataSource: *"\{0,1\}\([^" ]*\).*/\1/p' "$ROOT$config" | head -n 1)
+    db=${db:-/var/lib/kubeedge/edgecore.db}
+    [ -f "$ROOT$db" ] || die "edgecore has no database $db"
+    new=$ROOT$dir/saved.new
+    rm -rf "${new:?}"
+    mkdir "$new"
+    for f in "$fragment" "$binary" "$config" /etc/kubeedge/ca /etc/kubeedge/certs; do
+        [ -e "$ROOT$f" ] || continue
+        mkdir -p "$new/files$(dirname "$f")"
+        cp -RpL "$ROOT$f" "$new/files$f"
+        echo "$f" >>"$new/paths"
+    done
+    echo "$fragment" >"$new/unit"
+    echo "$db" >"$new/db"
+    rm -rf "${saved:?}"
+    mv "$new" "$saved"
+}
+
+restore() {
+    while IFS= read -r f; do
+        [ -e "$ROOT$f" ] || {
+            mkdir -p "$ROOT$(dirname "$f")"
+            cp -Rp "$saved/files$f" "$ROOT$f"
+        }
+    done <"$saved/paths"
+    # Disabling a unit whose file is elsewhere has removed the link to it.
+    systemctl daemon-reload
+    [ -n "$(show FragmentPath)" ] || cp "$saved/files$(cat "$saved/unit")" "$units_dir/edgecore.service"
+    # Its copy of the cluster is as old as the conversion: it would start the pods of then.
+    db=$ROOT$(cat "$saved/db")
+    rm -f "${db:?}" "${db:?}-journal" "${db:?}-wal" "${db:?}-shm"
+}
+
+value() { sed -n "s/^$1=//p" "$2"; }
+
+seconds_left() {
+    s=$(($1 - $(date +%s)))
+    [ "$s" -gt 0 ] || die "no time is left"
+    echo "$s"
+}
+
+# try runs a command with the proxy of a file with values, and dies with its last line.
+try() { # <what fails> <file> <command> ...
+    what=$1 values=$2
+    shift 2
+    HTTPS_PROXY=$(value HTTPS_PROXY "$values") NO_PROXY=$(value NO_PROXY "$values") "$@" 2>"$files/err" || {
+        cat "$files/err" >&2
+        die "$what: $(tail -n 1 "$files/err")"
+    }
+    cat "$files/err" >&2
+}
+
+convert() { # <until> <kubelet version>
+    is_active edgecore.service || die "edgecore does not run on this host"
+    kube_api=$(value KUBE_API "$files/values")
+    hub_url=$(value HUB_URL "$files/values")
+    # With edgecore still at work.
+    try "this host cannot join" "$files/values" "$kube_api" check --hub-url="$hub_url" --hub-ca="$files/hub-ca.crt" \
+        --cert=/nonexistent --key=/nonexistent --bootstrap-token-file="$files/token"
+    save
+    clean_new # what a switch that a reboot ended has left
+    rm -f "$converted"
+    # What was not there before the first try is taken away if edgecore comes back.
+    [ -e "$cni" ] || : >"$own-cni"
+    ip link show dummy-edge-dns >/dev/null 2>&1 || : >"$own-dns"
+    : >"$ROOT$run/to-2k8s-edge"
+    put_guards
+    stop_edgecore
+    forget
+    JOIN_TIMEOUT=$(seconds_left "$1")
+    export JOIN_TIMEOUT
+    try "join" "$files/values" sh "$files/join.sh" -f "$files/values"
+    left=$(seconds_left "$1")
+    try "the node does not become Ready" "$files/values" "$kube_api" check --wait-for-node --ready-as="$2" --hub-url="$hub_url" --timeout="${left}s"
+    : >"$converted.new"
+    sync
+    mv -f "$converted.new" "$converted"
+    sync
+}
+
+revert() { # <until>
+    [ -e "$converted" ] && [ -s "$saved/paths" ] || die "this host was not converted from KubeEdge"
+    env=$ROOT/opt/2k8s-edge/etc/node.env
+    : >"$ROOT$run/to-kubeedge"
+    restore
+    put_guards
+    systemctl enable --quiet edgecore.service || die "cannot enable edgecore"
+    stop_new
+    forget
+    systemctl start edgecore.service || die "edgecore does not start"
+    left=$(seconds_left "$1")
+    # Not through edgecore's own API: that needs a token.
+    try "the node does not become Ready" "$env" "$files/2k8s-kube-api" check --wait-for-node --direct --ready-as='*-kubeedge-*' \
+        --hub-url="$(value HUB_URL "$env")" --timeout="${left}s"
+    rm -f "$converted"
+    sync
+}
+
+switch() { # convert|revert <until> [<kubelet version>]
+    rm -rf "${ROOT}${run:?}"
+    rm -f "$ROOT$dir/reason"
+    mkdir -p "$ROOT$run"
+    "$@"
+}
+
+# settle runs after switch, however that ended, and sees to the side that "converted" names.
+settle() {
+    asked=to-kubeedge
+    [ ! -e "$converted" ] || asked=to-2k8s-edge
+    result=ok
+    [ -e "$ROOT$run/$asked" ] || result=$(cat "$ROOT$dir/reason" 2>/dev/null) || result="the switch was ended: ${SERVICE_RESULT:-unknown}"
+    if [ -e "$ROOT$run/to-2k8s-edge" ] || [ -e "$ROOT$run/to-kubeedge" ]; then
+        if [ -e "$converted" ]; then
+            settle_new
+        else
+            settle_edgecore
+        fi
+    fi # else nothing was changed
+    printf '%s\n' "$result" >"$ROOT$dir/result"
+    rm -rf "${ROOT}${run:?}" "${files:?}"
+    rm -f "$ROOT$dir/reason"
+    sync
+}
+
+# unsteady adds to the result that a unit does not run on.
+unsteady() {
+    [ "$result" != ok ] || result="the host was switched"
+    result="$result; $* does not keep running"
+}
+
+settle_new() {
+    if [ -e "$ROOT$run/to-kubeedge" ]; then
+        log "going back to 2k8s-edge"
+        (stop_edgecore) || :
+        rm -f "$ROOT$run/to-kubeedge"
+        forget
+    fi
+    # shellcheck disable=SC2086
+    start_steady $new_units || unsteady "kubelet or 2k8s-kube-api"
+    systemctl disable --quiet edgecore.service || :
+    # The node is like any other now; only edgecore keeps its guard.
+    # shellcheck disable=SC2086
+    drop_guards $new_units
+}
+
+settle_edgecore() {
+    if [ -e "$ROOT$run/to-2k8s-edge" ]; then
+        log "going back to edgecore"
+        (stop_new) || :
+        rm -f "$ROOT$run/to-2k8s-edge"
+        forget
+    fi
+    # Of the DaemonSets that had started; containerd would go on with this network.
+    [ ! -e "$own-cni" ] || rm -f "$cni" "$own-cni"
+    [ ! -e "$own-dns" ] || {
+        ip link delete dummy-edge-dns 2>/dev/null || :
+        rm -f "$own-dns"
+    }
+    start_steady edgecore.service || unsteady edgecore
+    (clean_new) || :
+    # shellcheck disable=SC2086
+    drop_guards edgecore.service $new_units
+}
+
+src=$(cd -- "$(dirname -- "$0")" && pwd)
+case ${1:-} in
+convert | revert) pod "$1" ;;
+switch | settle)
+    exec 2>>"$ROOT$dir/log" >&2
+    "$@"
+    ;;
+*)
+    log "usage: convert.sh convert|revert"
+    exit 2
+    ;;
+esac

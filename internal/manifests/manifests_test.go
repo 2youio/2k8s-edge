@@ -37,7 +37,7 @@ func TestWrite(t *testing.T) {
 	for _, f := range files {
 		names = append(names, f.Name())
 	}
-	if want := []string{"2k8s-edge-daemonsets.yaml", "2k8s-edge-deploy-1.2.3.tar.gz", "2k8s-edge-k3s.yaml", "2k8s-edge-kubeadm.yaml", "2k8s-edge-microk8s.yaml"}; !slices.Equal(names, want) {
+	if want := []string{"2k8s-edge-daemonsets.yaml", "2k8s-edge-deploy-1.2.3.tar.gz", "2k8s-edge-k3s.yaml", "2k8s-edge-kubeadm.yaml", "2k8s-edge-kubeedge.yaml", "2k8s-edge-microk8s.yaml"}; !slices.Equal(names, want) {
 		t.Fatalf("%v, want %v", names, want)
 	}
 	for name, n := range map[string]int{"k3s": 1, "kubeadm": 2, "microk8s": 1} {
@@ -49,7 +49,11 @@ func TestWrite(t *testing.T) {
 	checkEdge(t, filepath.Join(dir, "2k8s-edge-daemonsets.yaml"))
 	for _, name := range names {
 		if strings.HasSuffix(name, ".yaml") {
-			checkApplies(t, filepath.Join(dir, name))
+			var exist []string
+			if name == "2k8s-edge-kubeedge.yaml" { // on top of a preset; to delete it must not delete the Namespace
+				exist = append(exist, "2k8s-edge")
+			}
+			checkApplies(t, filepath.Join(dir, name), exist...)
 		}
 	}
 
@@ -77,9 +81,9 @@ func TestWrite(t *testing.T) {
 }
 
 // checkApplies: kubectl creates the objects in the order of the file, on every version.
-func checkApplies(t *testing.T, path string) {
+func checkApplies(t *testing.T, path string, exist ...string) {
 	t.Helper()
-	exist := []string{"", "default", "kube-system"}
+	exist = append(exist, "", "default", "kube-system")
 	for _, o := range apitest.Decode(t, path) {
 		kind, m := o.GetObjectKind().GroupVersionKind().Kind, o.(metav1.Object)
 		if !slices.Contains(exist, m.GetNamespace()) {
@@ -133,7 +137,7 @@ func checkEdge(t *testing.T, path string) {
 // Distributions are named in the presets and docs, not in what every cluster gets.
 func TestNoDistribution(t *testing.T) {
 	distro := regexp.MustCompile(`(?i)microk8s|/var/snap|16443|rancher|k3s`)
-	for _, dir := range []string{"../../cmd", "../../internal", deploy + "/hub", deploy + "/egress-socket", deploy + "/node", deploy + "/edge"} {
+	for _, dir := range []string{"../../cmd", "../../internal", deploy + "/hub", deploy + "/egress-socket", deploy + "/node", deploy + "/edge", deploy + "/kubeedge"} {
 		if err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
 			if err != nil || d.IsDir() || strings.HasSuffix(p, "_test.go") || strings.HasSuffix(p, ".md") {
 				return err
