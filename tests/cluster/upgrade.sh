@@ -23,7 +23,7 @@ END
 on_edge systemctl daemon-reload
 on_edge systemctl restart 2k8s-kube-api.service
 # A drain does not take pods that nobody would make again.
-kubectl delete -f "$here/workload.yaml"
+kubectl delete -f "$here/workload.yaml" -f "$here/from-core.yaml"
 
 kubelet_version=$(node .status.nodeInfo.kubeletVersion)
 # upgrade <build> <2k8s-kube-api version>
