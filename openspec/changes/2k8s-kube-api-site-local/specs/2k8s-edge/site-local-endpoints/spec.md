@@ -1,11 +1,14 @@
+## Purpose
+
+Which endpoints of a Service the clients of an edge node see.
+
 ## ADDED Requirements
 
 ### Requirement: Clients see only their site's endpoints
 On a node in a site, `2k8s-kube-api` SHALL remove from every EndpointSlice and Endpoints object it answers, in get, list
 and watch, in JSON and protobuf, each endpoint whose `zone` is not this node's site and whose
-`nodeName` is not this node. On a node in no site it SHALL remove nothing, as in plain Kubernetes.
-`edge.2you.io/site-local`, or `siteLocal` of the `Site`, SHALL turn this on or off for a node whatever
-its site; a node in no site then keeps only its own endpoints.
+`nodeName` is not this node, and SHALL remove zone hints from those that stay. On a node in no site it SHALL
+remove nothing, as in plain Kubernetes.
 
 #### Scenario: Two sites
 - **WHEN** a Service has endpoints on nodes in sites `a` and `b`, and kube-proxy on a node of site `a` lists its EndpointSlices
@@ -15,9 +18,9 @@ its site; a node in no site then keeps only its own endpoints.
 - **WHEN** a node with no site lists the same EndpointSlices
 - **THEN** it gets all endpoints
 
-#### Scenario: Turned on without a site
-- **WHEN** a node with no site is labelled `edge.2you.io/site-local=true`
-- **THEN** it gets only endpoints on itself
+#### Scenario: Endpoints objects
+- **WHEN** a client on a node in a site reads an Endpoints object, whose addresses have a node but no zone
+- **THEN** it gets only the addresses on this node
 
 #### Scenario: Paginated list
 - **WHEN** a client lists EndpointSlices with `limit=1`
@@ -27,13 +30,31 @@ its site; a node in no site then keeps only its own endpoints.
 - **WHEN** kube-proxy watches EndpointSlices in protobuf
 - **THEN** the events it gets are filtered the same as in JSON
 
-### Requirement: The site is the node's zone
-On edge nodes in a site `topology.kubernetes.io/zone` SHALL equal `topology.2you.io/site`. The filter SHALL read this node's site from its own Node object
-and SHALL NOT watch other Nodes.
+### Requirement: The filter is a setting of a node or a site
+The node's label `edge.2you.io/site-local`, or else `siteLocal` of its `Site`, SHALL turn the filter on or off whatever the
+node's site.
 
-#### Scenario: Labels after install
-- **WHEN** an edge node is installed into site `a`
-- **THEN** both labels are `a`
+#### Scenario: Turned on without a site
+- **WHEN** a node with no site is labelled `edge.2you.io/site-local=true`
+- **THEN** it gets only endpoints on itself
+
+#### Scenario: Turned off in a site
+- **WHEN** a `Site` has `siteLocal: false`, and a node of it has no label that says otherwise
+- **THEN** the node's clients get all endpoints
+
+### Requirement: The site is the node's zone
+The filter SHALL compare the `zone` of an endpoint, which Kubernetes takes from the label `topology.kubernetes.io/zone` of its node, with
+this node's label `topology.2you.io/site`. So a node of a site has both labels with one value, set when it joins; the filter
+SHALL NOT set them. It SHALL read this node's site from its own Node object, after a restart as last stored, and SHALL NOT watch
+other Nodes.
+
+#### Scenario: Labels at the join
+- **WHEN** an edge node joins with both labels `a`, and a pod of a Service starts on it
+- **THEN** nodes of site `a` see its endpoint, and nodes of other sites do not
+
+#### Scenario: Start offline
+- **WHEN** `2k8s-kube-api` starts without a way to the core
+- **THEN** it filters by the site that the node had
 
 #### Scenario: No Node watch
 - **WHEN** `2k8s-kube-api` runs on a node
@@ -42,7 +63,7 @@ and SHALL NOT watch other Nodes.
 ### Requirement: Watches stay consistent under filtering
 A watch event whose filtered object did not change SHALL NOT be sent. A slice with no endpoint
 left after filtering SHALL be sent with an empty endpoint list, not as DELETED. When this node's
-site changes, every cached slice SHALL be sent again as MODIFIED, filtered for the new site.
+site changes, every cached slice that looks different for the new site SHALL be sent as MODIFIED.
 
 #### Scenario: Remote endpoint changes
 - **WHEN** an endpoint in another site becomes not ready

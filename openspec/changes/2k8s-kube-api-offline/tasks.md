@@ -2,29 +2,29 @@
 
 ## 1. Checks first
 
-- [ ] 1.1 On dev: partition a KubeEdge node for 10 minutes; record whether its Deployment pods are evicted (D7's [?])
-- [ ] 1.2 `/openid/v1/jwks` is readable by edge ServiceAccounts on MicroK8s
-- [ ] 1.3 On a test node: Calico CNI with `host-local` on `podCIDR` and `USE_POD_CIDR` routes over VXLAN between nodes of a site; whether CNI ADD fails when its pod annotation patch fails
-- [ ] 1.4 On MicroK8s: a default pod token's `exp` is about a year away while its TokenRequest status says 1 hour
+- [ ] 1.1 On a cluster: a token that the node sees for the first time offline is accepted (its keys are read as the node, by `deploy/node/rbac.yaml`)
+- [x] 1.2 On CI's clusters: pods of the pod network get addresses from `host-local` offline, after a restart of the host
+- [x] 1.3 On CI's clusters: a default token's `exp` is far away while its TokenRequest status says 1 hour (after an offline restart of the host its pods get their tokens again, which are given out only with more than 1 hour left)
 
 ## 2. 2k8s-kube-api
 
-- [ ] 2.1 JWKS cache, refreshed online; offline token validation; map to the ServiceAccount's cache
-- [ ] 2.2 TokenRequest replay for the kubelet, decided by the token's `exp`, not the status
-- [ ] 2.2a Unit tests of replay: default token with a passed status expiry and a far `exp` is replayed; `exp` under 1 hour gets `503`; another pod UID, ServiceAccount or audience gets no token
-- [ ] 2.3 Cold start from disk without the tunnel
-- [ ] 2.4 `503` with `Retry-After` for writes offline; the Calico annotation exception if 1.3 needs it
-- [ ] 2.5 `calico-node-2k8s-edge` DaemonSet and its `host-local` CNI config
-- [ ] 2.6 No expiry by age while offline (cache, discovery, tokens); a metric of the kubelet certificate's expiry; whether an expired kubelet certificate can still be accepted locally
+- [x] 2.1 JWKS cache, refreshed online; offline token validation; map to the ServiceAccount's cache
+- [x] 2.2 TokenRequest replay for the kubelet, decided by the token's `exp`, not the status
+- [x] 2.3 Unit tests of replay: default token with a passed status expiry and a far `exp` is replayed; `exp` under 1 hour gets `503`; another pod UID, ServiceAccount or audience gets no token
+- [x] 2.4 Cold start from disk without the tunnel
+- [x] 2.5 `503` with `Retry-After` for writes offline
+- [x] 2.6 No expiry by age while offline (cache, discovery, tokens); a metric of the kubelet certificate's expiry
 - [x] 2.7 Pod statuses that the kubelet could not deliver, shown to the node's clients (O4); unit tests for each scenario
-- [x] 2.8 On the CI clusters: a Service answers after the edge's host has restarted offline
+- [x] 2.8 A CNI config with addresses from the node's podCIDR and no call to the API (`deploy/edge/cni.yaml`)
 
 ## 3. 2k8s-hub
 
-- [ ] 3.1 Autonomy controller: tolerations for pods bound to edge nodes, per-node length, opt-out
-- [ ] 3.2 RBAC limited to what 3.1 needs
+- [x] 3.1 Autonomy controller: tolerations for pods bound to edge nodes, per-node length, opt-out
+- [x] 3.2 RBAC for 3.1; RBAC cannot limit a patch of pods to tolerations, so an admission policy keeps their images (`deploy/hub/policy.yaml`)
 
-## 4. Acceptance suite
+## 4. Tests of outages
 
-- [ ] 4.1 Long partition scenario (a day), all invariants checked at 1 h, 12 h, 24 h and after reconnect
-- [ ] 4.2 The same with a reboot at 20 h: every pod back, pod-network pods and a tenant pod with the default token included; that pod's cached reads answered
+- [x] 4.1 With a simulated clock: 1 hour to 60 days with restarts, the reconnect, and 366 days, when tokens have expired (`TestLongOffline`)
+- [x] 4.2 On CI's clusters, in an outage of a few minutes: a container that dies, restarts of the node's services and of its host; reads, DNS, the Service and in-cluster config work; after it the same pods, `exec` and `logs`
+- [ ] 4.3 On a cluster: an outage long enough for an eviction, more than 5 minutes after the node is `NotReady`, after which no pod was replaced
+- [ ] 4.4 On a cluster: a node whose kubelet certificate has expired comes back with a new token, and its pods were not restarted

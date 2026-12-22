@@ -1,8 +1,12 @@
+## Purpose
+
+What an edge node does, and does not do, without the core, and what ends its time offline.
+
 ## ADDED Requirements
 
 ### Requirement: Running workloads survive the loss of the core
 While an edge node's tunnel is down, its running pods SHALL keep running and serving, and its
-containers that exit SHALL be restarted in the same sandbox. 2k8s-edge SHALL set no limit to this
+containers that exit SHALL be restarted in the same sandbox, unless their image must be pulled. 2k8s-edge SHALL set no limit to this
 time: the core SHALL NOT evict the pods unless a limit is set for the node.
 
 #### Scenario: Long partition
@@ -10,13 +14,13 @@ time: the core SHALL NOT evict the pods unless a limit is set for the node.
 - **THEN** every pod that ran before still runs, with no restart caused by the outage, and after reconnect no pod of the node is deleted by the core
 
 #### Scenario: Limit set and passed
-- **WHEN** the node's `Site` has `autonomySeconds: 3600` and the tunnel stays down for longer
+- **WHEN** the node's `Site` had `autonomySeconds: 3600` before its pods were bound, and the tunnel stays down for longer
 - **THEN** the core evicts the pods that do not tolerate it, as for any unreachable node
 
 ### Requirement: Pods bound to edge nodes tolerate the outage
 2k8s-hub SHALL add `NoExecute` tolerations of `node.kubernetes.io/unreachable` and
 `node.kubernetes.io/not-ready` to every pod bound to an edge node, unless the pod carries
-`edge.2you.io/autonomy: "false"`. They SHALL have no `tolerationSeconds`, or the node's autonomy when
+`edge.2you.io/autonomy: "false"` as a label or an annotation. They SHALL have no `tolerationSeconds`, or the node's autonomy when
 its label `edge.2you.io/autonomy-seconds` or its `Site` gives one. A pod that tolerates the outage for
 longer already SHALL NOT be changed.
 
@@ -64,13 +68,12 @@ first seen offline. A token whose `exp` has passed SHALL get `401`.
 - **THEN** it gets `401`
 
 ### Requirement: A node restarts without the core
-On 2k8s-edge nodes, Calico CNI SHALL take pod addresses from `host-local` IPAM on the node's
-`spec.podCIDR`. `2k8s-kube-api` SHALL start and serve from its disk cache with no tunnel. The
-kubelet SHALL then start the node's hostNetwork pods from the cache, and every other pod whose
-image containerd holds, pod network included.
+`2k8s-kube-api` SHALL start and serve from its disk cache with no tunnel. The kubelet SHALL then start every pod of the node
+whose image containerd holds and need not be pulled, and with a CNI that needs no call to the API also those of the pod network. The CNI config of
+`2k8s-edge-daemonsets.yaml` SHALL be such a one, with addresses from the node's `spec.podCIDR`.
 
 #### Scenario: Reboot during an outage
-- **WHEN** an edge node reboots 20 hours into an outage
+- **WHEN** an edge node reboots during an outage
 - **THEN** within 5 minutes `2k8s-kube-api`, the kubelet and every pod that ran before are running again with their tokens mounted, pod-network pods with addresses in the node's podCIDR
 
 #### Scenario: Pod-network pod restarted offline
@@ -79,7 +82,7 @@ image containerd holds, pod network included.
 
 #### Scenario: Image not on the node
 - **WHEN** a pod restarted offline has `imagePullPolicy: Always`, or an image containerd does not hold
-- **THEN** it waits in `ImagePullBackOff` until the tunnel is back
+- **THEN** it waits in `ImagePullBackOff` until the registry can be reached
 
 ### Requirement: Services follow pods that restart offline
 When a patch of a pod's status by the node's kubelet does not reach the apiserver, `2k8s-kube-api` SHALL
@@ -128,10 +131,11 @@ it.
 Offline, `2k8s-kube-api` SHALL answer a kubelet TokenRequest with the last token issued for the
 same pod UID, ServiceAccount and audience while the token's own `exp` claim is more than 1 hour
 away. It SHALL NOT decide by `status.expirationTimestamp`, which for a default token says 1 hour
-although the token is valid for longer.
+although the token is valid for longer. The expiry that it reports to the kubelet SHALL be no later than what the kubelet
+asked for, so that the kubelet asks again soon after a reconnect.
 
 #### Scenario: Default token after a reboot
-- **WHEN** a node reboots 20 hours into an outage and runs a pod with the default token volume (`expirationSeconds: 3607`), whose token's `exp` is still more than 1 hour away
+- **WHEN** a node reboots during an outage and runs a pod with the default token volume (`expirationSeconds: 3607`), whose token's `exp` is still more than 1 hour away
 - **THEN** the pod starts with that token mounted, and its cached reads are answered
 
 #### Scenario: Token about to expire
@@ -139,11 +143,9 @@ although the token is valid for longer.
 - **THEN** the TokenRequest gets `503`, and the pod waits for the tunnel
 
 ### Requirement: Writes are refused, not queued
-While the tunnel is down, `2k8s-kube-api` SHALL answer every write with `503` and `Retry-After`,
-and SHALL NOT replay it later. The refusal of the kubelet's patch of a pod's status SHALL have no
-`Retry-After`. The one exception, made only if Calico CNI needs it, is
-the patch of a pod's `cni.projectcalico.org/podIP` annotation on this node. That patch is answered
-from the cache and sent upstream on reconnect.
+While the tunnel is down, `2k8s-kube-api` SHALL answer a write with `503` and `Retry-After`,
+and SHALL NOT replay it later. Only the kubelet's TokenRequest can get an answer, as above. The refusal of the kubelet's patch of a pod's status SHALL have no
+`Retry-After`.
 
 #### Scenario: Status after reconnect
 - **WHEN** the tunnel comes back after an outage

@@ -1,6 +1,6 @@
 # Design
 
-Cross-stage decisions are D1–D16 in `openspec/reference/2k8s-edge/README.md`; this stage follows D7.
+Cross-stage decisions are in `openspec/reference/2k8s-edge/README.md`; this stage follows D7.
 Marks: [v] checked, [i] inferred, [?] open.
 
 ## O1 — What ends a node's time offline
@@ -23,7 +23,7 @@ of the connection:
 - **Default tokens** are renewed about every hour while online, and the apiserver makes each valid for
   a year [v: `pkg/serviceaccount/claims.go`].
 - **Clusters differ.** `--cluster-signing-duration` changes the first row. An external token signer or
-  a provider's settings can shorten the second (S11, M7).
+  a provider's settings can shorten the third (S11, M7).
 - **The node's clock** decides all of them. One that drifts offline moves every date.
 
 After the first row's date the node's pods run on, but they are not restarted or changed. Accepting the

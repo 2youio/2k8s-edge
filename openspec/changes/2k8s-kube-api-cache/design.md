@@ -1,10 +1,10 @@
 # Design
 
-Cross-stage decisions are D1–D7 in `openspec/reference/2k8s-edge/README.md`.
+Cross-stage decisions are in `openspec/reference/2k8s-edge/README.md`.
 
 ## C1 — Identity, not token, is the cache key
 
-Pod tokens rotate every 24 hours at most; a key per token would empty the cache at each rotation
+Pod tokens rotate, by default about every hour; a key per token would empty the cache at each rotation
 and leave nothing for a token first seen offline. The identity is the token's `sub`
 (`system:serviceaccount:<ns>:<name>`) once the apiserver has accepted that token once; offline
 validation of a never-seen token is S7's (JWKS). The kubelet's identity is its certificate's
@@ -20,14 +20,13 @@ objects, so they need this anyway.
 
 ## C3 — Resume from a resourceVersion, else replace by a list
 
-The `meta_v2` ghosts came from applying a stream of deletes to a persistent store and losing one
-(`ke/meta-v2-ghost-check/README.md`). Here no event is lost silently: a watch resumed from the
-last resourceVersion either gets every event since, or `410 Gone`, after which the selection is
+A cache fed by a stream of deletes keeps an object for ever if it loses one. Here no event is lost silently: a
+watch resumed from the last resourceVersion either gets every event since, or `410 Gone`, after which the selection is
 listed, the store for it is replaced in one bbolt transaction, and local watchers get the
 differences as events. Always re-listing would be simpler, but at 10 000 edges a hub restart
 would mean thousands of lists of all Services and EndpointSlices at once (D8); resuming makes a
-short outage cost only the missed events. How long the apiserver's watch window is on
-k8s-dqlite decides how short "short" is [?: measured in task 6.2].
+short outage cost only the missed events. How long the apiserver's watch window is decides how short
+"short" is [?: S10 measures it].
 
 ## C4 — What is not cached
 

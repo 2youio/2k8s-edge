@@ -1,6 +1,6 @@
 # Design
 
-Cross-stage decisions are D1–D15 in `openspec/reference/2k8s-edge/README.md`. Marks: [v] checked,
+Cross-stage decisions are in `openspec/reference/2k8s-edge/README.md`. Marks: [v] checked,
 [i] inferred, [?] to check.
 
 ## W1 — Authorization and data are separated
@@ -9,14 +9,14 @@ S4 authorizes a client by the answer the apiserver gives it. A shared watch brea
 check has to be made explicitly. `2k8s-kube-api` sends a `SelfSubjectAccessReview` with the client's
 own token, or the kubelet's certificate, for `list` and `watch` in the scope the client asked for:
 one namespace or all. The apiserver decides with its real rules. Creating these reviews is allowed to
-every authenticated client by `system:basic-user` [i: Kubernetes default roles; ?: MicroK8s].
+every authenticated client by `system:basic-user` [i: Kubernetes default roles; ?: task 1.2].
 
 An allowed answer is kept for 5 minutes, about as long as S4 runs an upstream watch before renewing
 it (5 to 10 minutes), so a revoked right lasts no longer than today.
 
 Rejected:
 
-- **A local RBAC evaluation**, as MetaServer does: the rules on the node can be out of date, and other
+- **A local RBAC evaluation**: the rules on the node can be out of date, and other
   authorizers (Node, webhook) are not covered.
 - **A list with `limit=1`** as the check, as S4 does for a second watcher: it proves `list`, not
   `watch`.
@@ -41,7 +41,7 @@ the whole resource, there is no sharing, and each client gets its own watch as i
 ## W3 — The whole resource, filtered locally
 
 Clients of the same resource rarely send the same selector, so sharing equal selections only would
-save little [i: ?: list the real selectors, task 1.1]. The shared set is therefore the whole
+save little [i; ?: list the real selectors, task 1.1]. The shared set is therefore the whole
 resource, and each client's namespace, label and field selectors are applied on the node. S4 already
 does this for offline lists. For watches it adds one rule: an object that stops matching a selector
 is sent as `DELETED`, one that starts matching as `ADDED`, as the apiserver does.

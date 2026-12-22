@@ -5,7 +5,7 @@ Not scheduled: see the proposal for what would start it.
 ## 1. Before starting
 
 - [ ] 1.1 On a real edge node, list the upstream watches by resource, identity and selector; compute what sharing would save in watches and in bytes over the tunnel. Stop here if it is little
-- [ ] 1.2 Check that a pod's token and a kubelet's certificate may create a `SelfSubjectAccessReview` on MicroK8s
+- [ ] 1.2 Check that a pod's token and a kubelet's certificate may create a `SelfSubjectAccessReview` on kubeadm, k3s and MicroK8s
 - [ ] 1.3 Write the delta for `2k8s-edge/kube-api-cache`: the exception for listed resources in its requirements on identity
 
 ## 2. Configuration

@@ -1,13 +1,13 @@
 # Proposal
 
-**Not scheduled.** Optional stage S12 of `openspec/reference/2k8s-edge/README.md` (R10; decisions D5
+**Not scheduled, nothing of it is built.** Optional stage S12 of `openspec/reference/2k8s-edge/README.md` (R10; decisions D5
 and D8). Written ahead so that S10 has a worked-out answer if the number of watches is a problem.
 Needs S4. Start it only when S10, or a cluster in use, shows that need.
 
 ## Why
 
 `2k8s-kube-api` opens one upstream watch per identity and selection (D5). Several clients on a node
-read the same objects: kube-proxy, coredns-edge and calico-node-edge all watch Services and
+read the same objects: kube-proxy, CoreDNS and a CNI's agent all watch Services and
 EndpointSlices, each as its own ServiceAccount and with its own selector. So the node holds several
 watches of the same data, receives each change several times over the tunnel, and stores it several
 times. At 10 000 edges D8 estimates some 200 000 watches.

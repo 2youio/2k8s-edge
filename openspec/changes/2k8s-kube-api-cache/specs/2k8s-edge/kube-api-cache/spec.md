@@ -1,3 +1,8 @@
+## Purpose
+
+What `2k8s-kube-api` caches on an edge node, for whom, in which encodings, and how it stays consistent with
+the cluster.
+
 ## ADDED Requirements
 
 ### Requirement: Every request is authorized by the apiserver as its client
@@ -75,8 +80,8 @@ both. Request bodies in either type SHALL be passed upstream as sent.
 - **THEN** it gets a `PartialObjectMetadataList` with the same items as the full list
 
 #### Scenario: Protobuf write
-- **WHEN** calico-node-edge patches its Node in protobuf
-- **THEN** the patch reaches the apiserver unchanged and succeeds
+- **WHEN** a client creates or updates an object in protobuf
+- **THEN** the body reaches the apiserver unchanged and succeeds
 
 ### Requirement: What the cache does not handle passes through
 Requests the cache does not answer (Tables, proxies, unsupported selectors) SHALL pass upstream
