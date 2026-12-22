@@ -3,7 +3,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 CONTROLLER_TOOLS=${CONTROLLER_TOOLS:-v0.23.0}
-CODE_GENERATOR=${CODE_GENERATOR:-v0.38.0}
+CODE_GENERATOR=${CODE_GENERATOR:-v0.37.4}
 MOD=github.com/2youio/2k8s-edge
 
 go run "sigs.k8s.io/controller-tools/cmd/controller-gen@$CONTROLLER_TOOLS" \

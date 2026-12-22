@@ -16,6 +16,8 @@ const (
 	AnnotationTargetVersion = "edge.2you.io/target-version"
 	// AnnotationVersion is the JSON Versions the agent runs.
 	AnnotationVersion = "edge.2you.io/version"
+	// AnnotationFailedTarget is the JSON Target the agent failed to install; it does not retry it.
+	AnnotationFailedTarget = "edge.2you.io/failed-target"
 	// AnnotationUpgrade is 2k8s-hub's JSON record of the upgrade working on the node.
 	AnnotationUpgrade = "edge.2you.io/upgrade"
 
