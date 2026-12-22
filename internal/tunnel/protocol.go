@@ -22,7 +22,8 @@ const (
 	TargetControl   = "control"   // hub→hub: registry messages
 )
 
-// HandshakeTimeout bounds reading or writing a header or reply frame.
+// HandshakeTimeout bounds opening a stream, each frame of its handshake, and
+// connecting to a peer hub.
 const HandshakeTimeout = 10 * time.Second
 
 // relayTimeout bounds a hop's dial to the next one; it is shorter than

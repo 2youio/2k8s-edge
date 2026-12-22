@@ -2,6 +2,7 @@ package tunnel
 
 import (
 	"crypto/tls"
+	"log/slog"
 	"os"
 	"sync"
 	"time"
@@ -14,6 +15,7 @@ func KeyPairLoader(certFile, keyFile string) func() (*tls.Certificate, error) {
 		mu     sync.Mutex
 		cached *tls.Certificate
 		stamp  [2]time.Time
+		failed [2]time.Time // stamp of the last failure logged
 	)
 	return func() (*tls.Certificate, error) {
 		ci, err := os.Stat(certFile)
@@ -32,7 +34,11 @@ func KeyPairLoader(certFile, keyFile string) func() (*tls.Certificate, error) {
 		}
 		c, err := tls.LoadX509KeyPair(certFile, keyFile)
 		if err != nil {
-			if cached != nil { // caught halfway through a rotation
+			if cached != nil { // perhaps caught halfway through a rotation
+				if now != failed {
+					failed = now
+					slog.Warn("certificate not reloaded, serving the last good one", "cert", certFile, "err", err)
+				}
 				return cached, nil
 			}
 			return nil, err

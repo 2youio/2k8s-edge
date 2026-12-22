@@ -89,7 +89,7 @@ func (pc *peerClient) wakeUp() {
 	}
 }
 
-func (pc *peerClient) connect(ctx context.Context) error {
+func (pc *peerClient) connect(ctx context.Context, up func()) error {
 	h := pc.h
 	dctx, cancel := context.WithTimeout(ctx, tunnel.HandshakeTimeout)
 	conn, err := h.cfg.DialPeer(dctx, pc.addr)
@@ -116,6 +116,7 @@ func (pc *peerClient) connect(ctx context.Context) error {
 		pc.dirty[node] = struct{}{}
 	}
 	h.mu.Unlock()
+	up()
 	pc.wakeUp()
 	defer func() {
 		h.mu.Lock()

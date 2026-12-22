@@ -8,6 +8,7 @@ import (
 	"net"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/hashicorp/yamux"
@@ -73,10 +74,7 @@ func TestOpenAdmitAndRefuse(t *testing.T) {
 	if _, err := conn.Write([]byte("ping")); err != nil {
 		t.Fatal(err)
 	}
-	buf := make([]byte, 4)
-	if _, err := io.ReadFull(conn, buf); err != nil || string(buf) != "ping" {
-		t.Fatalf("echo %q %v", buf, err)
-	}
+	expect(t, conn, "ping")
 	conn.Close()
 
 	_, err = Open(ctx, c, Header{Target: "other"})
@@ -85,23 +83,31 @@ func TestOpenAdmitAndRefuse(t *testing.T) {
 	}
 }
 
+// expect fails t unless want is what comes next on c.
+func expect(t *testing.T, c net.Conn, want string) {
+	t.Helper()
+	buf := make([]byte, len(want))
+	if _, err := io.ReadFull(c, buf); err != nil || string(buf) != want {
+		t.Fatalf("got %.40q, want %.40q: %v", buf, want, err)
+	}
+}
+
 func TestOpenContextEnds(t *testing.T) {
 	c, s := sessions(t)
-	go func() { // accept but never reply
-		for {
-			if _, err := s.AcceptStream(); err != nil {
-				return
-			}
+	go func() { _ = Serve(s, func(Header, net.Conn) {}) }() // never replies
+	for want, timeout := range map[error]time.Duration{context.DeadlineExceeded: 20 * time.Millisecond, context.Canceled: time.Hour} {
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
+		if want == context.Canceled {
+			time.AfterFunc(20*time.Millisecond, cancel)
 		}
-	}()
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-	defer cancel()
-	start := time.Now()
-	if _, err := Open(ctx, c, Header{Target: "echo"}); err == nil {
-		t.Fatal("open without reply succeeded")
-	}
-	if time.Since(start) > 2*time.Second {
-		t.Fatal("open did not honour ctx")
+		start := time.Now()
+		if _, err := Open(ctx, c, Header{Target: "x"}); !errors.Is(err, want) {
+			t.Fatalf("got %v, want %v", err, want)
+		}
+		if time.Since(start) > 2*time.Second {
+			t.Fatalf("%v not honoured", want)
+		}
 	}
 }
 
@@ -153,22 +159,16 @@ func TestSplice(t *testing.T) {
 	go func() { Splice(a2, b1, &ab, &ba); close(done) }()
 
 	go func() { _, _ = a1.Write([]byte("hello")) }()
-	buf := make([]byte, 5)
-	if _, err := io.ReadFull(b2, buf); err != nil || string(buf) != "hello" {
-		t.Fatalf("a→b %q %v", buf, err)
-	}
+	expect(t, b2, "hello")
 	go func() { _, _ = b2.Write([]byte("hi")) }()
-	buf = make([]byte, 2)
-	if _, err := io.ReadFull(a1, buf); err != nil || string(buf) != "hi" {
-		t.Fatalf("b→a %q %v", buf, err)
-	}
+	expect(t, a1, "hi")
 	a1.Close()
 	select {
 	case <-done:
 	case <-time.After(2 * time.Second):
 		t.Fatal("splice did not end")
 	}
-	if _, err := b2.Read(buf); err == nil {
+	if _, err := b2.Read(make([]byte, 1)); err == nil {
 		t.Fatal("far side not closed")
 	}
 	if ab.n != 5 || ba.n != 2 {
@@ -181,10 +181,7 @@ func TestSpliceNilCounters(t *testing.T) {
 	b1, b2 := net.Pipe()
 	go Splice(a2, b1, nil, nil)
 	go func() { _, _ = a1.Write([]byte("x")); a1.Close() }()
-	buf := make([]byte, 1)
-	if _, err := io.ReadFull(b2, buf); err != nil {
-		t.Fatal(err)
-	}
+	expect(t, b2, "x")
 }
 
 func TestSpliceEndsBlockedStream(t *testing.T) {
@@ -204,20 +201,6 @@ func TestSpliceEndsBlockedStream(t *testing.T) {
 	case <-done:
 	case <-time.After(2 * time.Second):
 		t.Fatal("splice waits for a stream its other side ended")
-	}
-}
-
-func TestOpenCancelled(t *testing.T) {
-	c, s := sessions(t)
-	go func() { _ = Serve(s, func(Header, net.Conn) {}) }() // never replies
-	ctx, cancel := context.WithCancel(context.Background())
-	time.AfterFunc(20*time.Millisecond, cancel)
-	start := time.Now()
-	if _, err := Open(ctx, c, Header{Target: "x"}); !errors.Is(err, context.Canceled) {
-		t.Fatalf("got %v", err)
-	}
-	if time.Since(start) > 2*time.Second {
-		t.Fatal("cancel not honoured")
 	}
 }
 
@@ -259,7 +242,7 @@ func TestRetry(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	tries, downs := 0, 0
-	Retry(ctx, Backoff{Min: time.Millisecond, Max: 2 * time.Millisecond}, func(context.Context) error {
+	Retry(ctx, Backoff{Min: time.Millisecond, Max: 2 * time.Millisecond}, func(context.Context, func()) error {
 		if tries++; tries == 4 {
 			cancel()
 		}
@@ -288,4 +271,28 @@ func TestOpenBoundedOnStalledLink(t *testing.T) {
 	if d := time.Since(start); d > 2*time.Second {
 		t.Fatalf("returned after %v", d)
 	}
+}
+
+// Only the time connected counts as stable, not a slow dial.
+func TestRetryResetsAfterStableConnection(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		var delays []time.Duration
+		try := 0
+		connect := func(_ context.Context, up func()) error {
+			if try++; try == 4 {
+				up()
+			}
+			time.Sleep(stableAfter)
+			return errors.New("lost")
+		}
+		Retry(ctx, Backoff{Min: time.Second, Max: time.Minute}, connect, func(_ error, d time.Duration) {
+			if delays = append(delays, d); len(delays) == 4 {
+				cancel()
+			}
+		})
+		if delays[2] < 2*time.Second || delays[3] > time.Second {
+			t.Fatalf("delays %v", delays)
+		}
+	})
 }

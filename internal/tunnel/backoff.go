@@ -25,16 +25,16 @@ func (b *Backoff) Next() time.Duration {
 // Reset starts again from Min.
 func (b *Backoff) Reset() { b.next = 0 }
 
-// Retry runs connect, which returns when its connection ends, again and again
-// until ctx ends. down is told each error and the delay before the next try.
-func Retry(ctx context.Context, bo Backoff, connect func(context.Context) error, down func(error, time.Duration)) {
+// Retry runs connect, which calls up once connected and returns when that ends,
+// again and again until ctx ends. down is told each error and the next delay.
+func Retry(ctx context.Context, bo Backoff, connect func(ctx context.Context, up func()) error, down func(error, time.Duration)) {
 	for {
-		start := time.Now()
-		err := connect(ctx)
+		var since time.Time
+		err := connect(ctx, func() { since = time.Now() })
 		if ctx.Err() != nil {
 			return
 		}
-		if time.Since(start) >= stableAfter {
+		if !since.IsZero() && time.Since(since) >= stableAfter {
 			bo.Reset()
 		}
 		d := bo.Next()

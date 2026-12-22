@@ -15,13 +15,17 @@ type Counter interface{ Add(float64) }
 
 // copyBuffers are small: a hub holds thousands of mostly idle streams, and
 // yamux keeps a per-session buffer as large as the largest write.
-var copyBuffers = &sync.Pool{New: func() any { return new([8 << 10]byte) }}
+var copyBuffers = &sync.Pool{New: func() any { return new(copyBuffer) }}
+
+type copyBuffer [8 << 10]byte
 
 // Splice copies bytes both ways between a and b until either side ends,
 // then closes both. ab and ba count bytes from a to b and back; either may be nil.
 func Splice(a, b net.Conn, ab, ba Counter) {
 	cp := func(dst, src net.Conn, c Counter) {
-		copyConn(dst, src, c)
+		wait := waiter(src)
+		for wait() == nil && copyOnce(dst, src, c) {
+		}
 		abort(a)
 		abort(b)
 	}
@@ -35,12 +39,6 @@ func Splice(a, b net.Conn, ab, ba Counter) {
 func abort(c net.Conn) {
 	_ = c.SetDeadline(time.Unix(1, 0))
 	_ = c.Close()
-}
-
-func copyConn(dst, src net.Conn, c Counter) {
-	wait := waiter(src)
-	for wait() == nil && copyOnce(dst, src, c) {
-	}
 }
 
 // waiter returns a func that blocks until src has something to read, so that an
@@ -69,7 +67,7 @@ func waiter(src net.Conn) func() error {
 }
 
 func copyOnce(dst io.Writer, src io.Reader, c Counter) bool {
-	buf := copyBuffers.Get().(*[8 << 10]byte)
+	buf := copyBuffers.Get().(*copyBuffer)
 	defer copyBuffers.Put(buf)
 	n, rerr := src.Read(buf[:])
 	if n > 0 {

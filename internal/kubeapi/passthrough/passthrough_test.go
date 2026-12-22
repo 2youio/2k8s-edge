@@ -22,6 +22,8 @@ import (
 
 var quiet = slog.New(slog.DiscardHandler)
 
+const nodeCertFile = "kubelet-client-current.pem"
+
 type world struct {
 	apiserver *httptest.Server // TLS, as the kube-apiserver
 	hubURL    string
@@ -62,16 +64,17 @@ func newWorld(t *testing.T) *world {
 	t.Cleanup(func() { h.Close(); srv.Close() })
 	w.hubURL = "wss://" + srv.Listener.Addr().String() + tunnel.Path
 	w.hubCAFile = tunneltest.Write(t, w.dir, "hub-ca.crt", hubCA.PEM)
-	w.certFile = filepath.Join(w.dir, "kubelet-client-current.pem")
+	w.certFile = filepath.Join(w.dir, nodeCertFile)
 	return w
 }
 
-func (w *world) writeNodeCert(t *testing.T, node string) {
-	c := w.clusterCA.Issue(t, tunneltest.NodeLeaf(node))
-	tunneltest.Write(t, w.dir, "kubelet-client-current.pem", append(c.CertPEM, c.KeyPEM...))
+func (w *world) writeNodeCert(t *testing.T, l tunneltest.Leaf) {
+	c := w.clusterCA.Issue(t, l)
+	tunneltest.Write(t, w.dir, nodeCertFile, append(c.CertPEM, c.KeyPEM...))
 }
 
-// edge runs a tunnel client and the pass-through listener; it returns the listener's address.
+// edge runs a tunnel client and the pass-through listener; it returns the
+// listener's address and the Upstream behind it.
 func (w *world) edge(t *testing.T) (string, *Upstream) {
 	t.Helper()
 	tlsCfg, err := TunnelTLS(w.hubCAFile, w.nodeCert())
@@ -118,7 +121,7 @@ func get(t *testing.T, c *http.Client, url string) string {
 
 func TestKubectlThroughLocalListener(t *testing.T) {
 	w := newWorld(t)
-	w.writeNodeCert(t, "edge-0001")
+	w.writeNodeCert(t, tunneltest.NodeLeaf("edge-0001"))
 	addr, _ := w.edge(t)
 	// A local client speaks TLS to the apiserver through 127.0.0.1:port.
 	c := &http.Client{Transport: &http.Transport{TLSClientConfig: w.apiserverTLS()}, Timeout: 10 * time.Second}
@@ -129,7 +132,7 @@ func TestKubectlThroughLocalListener(t *testing.T) {
 
 func TestUpstreamTransport(t *testing.T) {
 	w := newWorld(t)
-	w.writeNodeCert(t, "edge-0001")
+	w.writeNodeCert(t, tunneltest.NodeLeaf("edge-0001"))
 	_, up := w.edge(t)
 	c := &http.Client{Transport: up.Transport(w.apiserverTLS()), Timeout: 10 * time.Second}
 	// The URL's host is only the TLS name: every connection goes through the tunnel.
@@ -147,11 +150,11 @@ func TestBootstrapTokenUntilCertExists(t *testing.T) {
 	if got, err := f(); err != nil || got != "abcdef.0123456789abcdef" {
 		t.Fatalf("token %q %v", got, err)
 	}
-	tunneltest.Write(t, w.dir, filepath.Base(w.certFile), []byte("junk"))
+	tunneltest.Write(t, w.dir, nodeCertFile, []byte("junk"))
 	if _, err := f(); err == nil {
 		t.Fatal("unreadable cert not reported")
 	}
-	w.writeNodeCert(t, "edge-0001")
+	w.writeNodeCert(t, tunneltest.NodeLeaf("edge-0001"))
 	if got, err := f(); err != nil || got != "" {
 		t.Fatalf("token sent with a cert: %q %v", got, err)
 	}
@@ -165,8 +168,7 @@ func TestExpiredCertIsNone(t *testing.T) {
 	w := newWorld(t)
 	leaf := tunneltest.NodeLeaf("edge-0001")
 	leaf.NotAfter = time.Now().Add(-time.Minute)
-	old := w.clusterCA.Issue(t, leaf)
-	tunneltest.Write(t, w.dir, filepath.Base(w.certFile), append(old.CertPEM, old.KeyPEM...))
+	w.writeNodeCert(t, leaf)
 	tok := tunneltest.Write(t, w.dir, "token", []byte("abcdef.0123456789abcdef"))
 	if got, err := BootstrapToken(tok, w.nodeCert())(); err != nil || got == "" {
 		t.Fatalf("token %q %v", got, err)
@@ -190,7 +192,7 @@ func TestTunnelTLSWithoutCert(t *testing.T) {
 	if err != nil || len(c.Certificate) != 0 {
 		t.Fatalf("missing cert: %v %v", c, err)
 	}
-	tunneltest.Write(t, w.dir, "kubelet-client-current.pem", []byte("junk"))
+	tunneltest.Write(t, w.dir, nodeCertFile, []byte("junk"))
 	if _, err := cfg.GetClientCertificate(nil); err == nil {
 		t.Fatal("junk cert accepted")
 	}

@@ -54,7 +54,7 @@ func (c *Client) Run(ctx context.Context) {
 		func(err error, d time.Duration) { c.cfg.Logger.Warn("tunnel down", "err", err, "retry_in", d) })
 }
 
-func (c *Client) connectAndServe(ctx context.Context) error {
+func (c *Client) connectAndServe(ctx context.Context, up func()) error {
 	var token string
 	if c.cfg.Token != nil {
 		var err error
@@ -71,6 +71,7 @@ func (c *Client) connectAndServe(ctx context.Context) error {
 	sess := ClientSession(conn)
 	defer sess.Close()
 	defer context.AfterFunc(ctx, func() { _ = sess.Close() })()
+	up()
 	c.setSession(sess)
 	defer c.setSession(nil)
 	c.cfg.Logger.Info("tunnel up", "hub", c.cfg.Dial.URL)

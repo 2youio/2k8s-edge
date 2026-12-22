@@ -82,10 +82,7 @@ func TestDialWebSocket(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, _ = st.Write([]byte("abc"))
-	buf := make([]byte, 3)
-	if _, err := io.ReadFull(st, buf); err != nil || string(buf) != "abc" {
-		t.Fatalf("%q %v", buf, err)
-	}
+	expect(t, st, "abc")
 }
 
 func TestDialWebSocketUntrustedHub(t *testing.T) {
@@ -244,10 +241,7 @@ func TestClientServesHubStreams(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, _ = st.Write([]byte("k"))
-	buf := make([]byte, 1)
-	if _, err := io.ReadFull(st, buf); err != nil {
-		t.Fatal(err)
-	}
+	expect(t, st, "k")
 	if _, err := Open(ctx, s, Header{Target: "shell"}); !errors.Is(err, ErrRefused) {
 		t.Fatalf("unknown target: %v", err)
 	}
@@ -295,8 +289,7 @@ func TestKeyPairLoaderReloads(t *testing.T) {
 	ca := tunneltest.NewCA(t, "ca")
 	dir := t.TempDir()
 	a := ca.Issue(t, tunneltest.Leaf{CN: "a"})
-	cert := tunneltest.Write(t, dir, "c.pem", a.CertPEM)
-	key := tunneltest.Write(t, dir, "k.pem", a.KeyPEM)
+	cert, key := a.Write(t, dir, "c")
 	load := KeyPairLoader(cert, key)
 	c1, err := load()
 	if err != nil {
@@ -306,8 +299,7 @@ func TestKeyPairLoaderReloads(t *testing.T) {
 		t.Fatal("reloaded without change")
 	}
 	b := ca.Issue(t, tunneltest.Leaf{CN: "b"})
-	tunneltest.Write(t, dir, "c.pem", b.CertPEM)
-	tunneltest.Write(t, dir, "k.pem", b.KeyPEM)
+	b.Write(t, dir, "c")
 	later := time.Now().Add(time.Minute)
 	_ = os.Chtimes(cert, later, later)
 	c3, err := load()
@@ -317,7 +309,7 @@ func TestKeyPairLoaderReloads(t *testing.T) {
 	if string(c3.Certificate[0]) == string(c1.Certificate[0]) {
 		t.Fatal("rotated certificate not picked up")
 	}
-	tunneltest.Write(t, dir, "k.pem", a.KeyPEM) // half of the next rotation
+	tunneltest.Write(t, dir, "c.key", a.KeyPEM) // half of the next rotation
 	_ = os.Chtimes(key, later.Add(time.Minute), later.Add(time.Minute))
 	if c4, err := load(); err != nil || c4 != c3 {
 		t.Fatalf("last good pair not served during a rotation: %v", err)
@@ -378,11 +370,11 @@ func TestAcceptAllRetries(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done, got := make(chan error, 1), make(chan struct{})
 	go func() { done <- AcceptAll(ctx, fl, func(c net.Conn) { c.Close(); close(got) }) }()
-	if c, err := net.Dial("tcp", ln.Addr().String()); err != nil {
+	c, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
 		t.Fatal(err)
-	} else {
-		defer c.Close()
 	}
+	defer c.Close()
 	select {
 	case <-got:
 	case <-time.After(5 * time.Second):
@@ -419,18 +411,11 @@ func TestSpliceTCPBothWays(t *testing.T) {
 	_, _ = left.Write([]byte("early"))
 	done := make(chan struct{})
 	go func() { Splice(a, b, nil, nil); close(done) }()
-	expect := func(c net.Conn, want string) {
-		t.Helper()
-		buf := make([]byte, len(want))
-		if _, err := io.ReadFull(c, buf); err != nil || string(buf) != want {
-			t.Fatalf("want %d bytes, got others or %v", len(want), err)
-		}
-	}
-	expect(right, "early")
+	expect(t, right, "early")
 	for range 3 {
 		time.Sleep(10 * time.Millisecond) // both directions idle
 		go func() { _, _ = right.Write([]byte(big)) }()
-		expect(left, big)
+		expect(t, left, big)
 	}
 	left.Close()
 	if _, err := right.Read(make([]byte, 1)); err == nil {

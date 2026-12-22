@@ -1,4 +1,4 @@
-// Package tunneltest provides test certificates for tunnel tests.
+// Package tunneltest holds helpers for tests with tunnels: certificates, files, polling.
 package tunneltest
 
 import (
