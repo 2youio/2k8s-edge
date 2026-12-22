@@ -65,7 +65,7 @@ From a survey of `main`; file:line refs are where each was read [v: read].
   (`ke/metrics-server/README.md:7-37`). metrics-server rides the same path with
   `--kubelet-insecure-tls`. port-forward is not used or tested today.
 - Known defects that shape this plan: ghost rows in `meta_v2` (KEDEV-535, KEDEV-770), empty-UID
-  rows after failed forwarded writes, no API discovery in MetaServer before KubeEdge 1.23,
+  rows after failed forwarded writes, no API discovery in MetaServer before fork build 64 (upstream 1.23),
   protobuf bodies only from fork build 45, MetaServer not starting offline (KEDEV-1080), Calico
   IPAM writes needing the cloud (KEDEV-875), cloudcore's broad rights acting for MetaServer
   writes (`kube-admin-rights/findings.md`), one cloudcore replica.
