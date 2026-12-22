@@ -25,7 +25,7 @@
 
 ## 5. Acceptance suite and specs
 
-- [ ] 5.1 Port invariants and disruptions to 2k8s-hub; the 24-hour scenario (S7); the mixed-site scenario around a conversion and a revert
+- [ ] 5.1 Port invariants and disruptions to 2k8s-hub; the long partition scenario (S7); the mixed-site scenario around a conversion and a revert
 - [ ] 5.2 Deltas for `edge-node/*`, `site-local/*`, `kubeedge-acceptance/*` as listed in the proposal
 
 ## 6. Rollout

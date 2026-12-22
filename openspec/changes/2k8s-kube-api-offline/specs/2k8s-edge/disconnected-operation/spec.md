@@ -1,33 +1,56 @@
 ## ADDED Requirements
 
-### Requirement: Running workloads survive 24 hours without the core
-While an edge node's tunnel is down for up to 24 hours, its running pods SHALL keep running and
-serving, its containers that exit SHALL be restarted in the same sandbox, and the core SHALL NOT
-evict them.
+### Requirement: Running workloads survive the loss of the core
+While an edge node's tunnel is down, its running pods SHALL keep running and serving, and its
+containers that exit SHALL be restarted in the same sandbox. 2k8s-edge SHALL set no limit to this
+time: the core SHALL NOT evict the pods unless a limit is set for the node.
 
-#### Scenario: 24-hour partition
-- **WHEN** an edge node's tunnel is down for 24 hours
+#### Scenario: Long partition
+- **WHEN** an edge node's tunnel is down for 30 days
 - **THEN** every pod that ran before still runs, with no restart caused by the outage, and after reconnect no pod of the node is deleted by the core
 
-#### Scenario: Longer than the autonomy
-- **WHEN** the tunnel stays down past the node's autonomy period
+#### Scenario: Limit set and passed
+- **WHEN** the node's `Site` has `autonomySeconds: 3600` and the tunnel stays down for longer
 - **THEN** the core evicts the pods that do not tolerate it, as for any unreachable node
 
 ### Requirement: Pods bound to edge nodes tolerate the outage
 2k8s-hub SHALL add `NoExecute` tolerations of `node.kubernetes.io/unreachable` and
-`node.kubernetes.io/not-ready` with `tolerationSeconds` equal to the node's autonomy (label
-`edge.2you.io/autonomy-seconds`, default 86400) to every pod bound to an edge node that tolerates
-them for less, unless the pod carries `edge.2you.io/autonomy: "false"`.
+`node.kubernetes.io/not-ready` to every pod bound to an edge node, unless the pod carries
+`edge.2you.io/autonomy: "false"`. They SHALL have no `tolerationSeconds`, or the node's autonomy when
+its label `edge.2you.io/autonomy-seconds` or its `Site` gives one. A pod that tolerates the outage for
+longer already SHALL NOT be changed.
 
 #### Scenario: Deployment pod on an edge node
-- **WHEN** a Deployment pod is bound to an edge node
-- **THEN** within 10 s it tolerates `unreachable` and `not-ready` for 86400 s
+- **WHEN** a Deployment pod is bound to an edge node with no limit set
+- **THEN** within 10 s it tolerates `unreachable` and `not-ready` without `tolerationSeconds`
+
+#### Scenario: Node with a limit
+- **WHEN** a pod is bound to a node labelled `edge.2you.io/autonomy-seconds=3600`
+- **THEN** it tolerates both for 3600 s
 
 #### Scenario: Pod opts out
 - **WHEN** the pod carries `edge.2you.io/autonomy: "false"`
 - **THEN** its tolerations are not changed
 
-### Requirement: Platform pods keep API reads for 24 hours
+### Requirement: Nothing of 2k8s-edge expires offline
+`2k8s-kube-api` SHALL NOT drop cached objects, discovery documents or stored tokens by their age while
+the tunnel is down. Its own serving certificate SHALL be renewed early enough to be valid for at least
+11 months after any loss of the connection.
+
+#### Scenario: Object not read for long
+- **WHEN** the tunnel has been down for 60 days and a client asks for a ConfigMap it last read before that
+- **THEN** it gets the cached ConfigMap
+
+### Requirement: The end of a node's time offline is visible
+`2k8s-kube-api` SHALL export when the kubelet's client certificate expires, as a metric and in the
+verbose health answer. A node whose certificate has expired SHALL be able to come back with a new
+bootstrap token, keeping its name and its running pods.
+
+#### Scenario: Certificate expired
+- **WHEN** a node comes back after its kubelet's certificate has expired, and gets a new bootstrap token
+- **THEN** it reconnects under the same Node, and its pods were not restarted for it
+
+### Requirement: Pods keep API reads
 While the tunnel is down, every client on the node SHALL get cached reads with a token that is
 valid by its signature against the cached JWKS, its issuer, audience and expiry, also a token
 first seen offline. A token whose `exp` has passed SHALL get `401`.

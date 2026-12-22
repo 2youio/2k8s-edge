@@ -23,7 +23,7 @@ at 59b4ca82e (2026-12-20).
 | R4 | A caching kube API proxy on the edge | `2k8s-kube-api` (S4) |
 | R5 | The edge proxy serves API discovery | S5 |
 | R6 | The edge proxy serves JSON and protobuf | S4 |
-| R7 | The edge proxy keeps the edge working for up to 24 hours disconnected, pods restarting included | S7 |
+| R7 | The edge proxy keeps the edge working while disconnected, pods restarting included, for as long as what the node holds is valid (D7) | S7 |
 | R8 | The edge proxy supports site-local: a node sees only the endpoints of its own site's nodes | S6 |
 | R9 | containerd as the runtime | S2 (D3) |
 | R10 | Up to 1000 edge nodes per cluster, possibly 10 000 | S1, S4, S10 (D8) |
@@ -202,7 +202,28 @@ pool selector [v: `openspec/specs/site-local/cluster-install`]); the EndpointSli
 copies a node's zone into its endpoints [i], so no edge watches other Nodes (D8). The cache holds
 unfiltered objects, so a relabelled node takes effect without a re-list.
 
-### D7 — 24 hours offline needs three things beyond the cache
+### D7 — Working offline needs three things beyond the cache, and has no limit of its own
+
+2k8s-edge sets no maximum time offline (decided 2026-12-22; it was 24 hours). What drives the limit is
+what expires on the node, counted from the loss of the connection:
+
+| What | Lifetime and renewal while online | At least, offline |
+|---|---|---|
+| Kubelet client certificate | a year (`--cluster-signing-duration` [v: v1.34.2, `signer/config/v1alpha1/defaults.go`]), renewed after 70 to 90% of it [v: client-go `certificate_manager.go`] | 36 days |
+| Default ServiceAccount token | a year by `exp` [v: `claims.go`], renewed about hourly | a year |
+| Token with its own lifetime or audience | its own | its own |
+| Serving certificate of `2k8s-kube-api` | ours: a year, renewed monthly | 11 months |
+| Secrets and certificates of applications | theirs, such as 90 days | theirs |
+
+- The kubelet's certificate is the shortest one we do not control. After it expires the node's pods run
+  on, but it can only come back with a new bootstrap token. Whether `2k8s-kube-api` can still accept it
+  locally, so that offline work goes on past that date, is S7's to find out [?].
+- Nothing of ours may be shorter: cached objects, discovery and stored tokens are not dropped by age
+  while the tunnel is down.
+- Not time, but also a limit: the kubelet removes unused images when the disk fills, a node that was
+  away for more than three minor versions needs an upgrade before it may join again, and a clock that
+  drifts moves all of these dates.
+
 
 - **Tokens:** pods use the default token (decided 2026-12-22): the apiserver makes its `exp` a year
   while it reports one hour. Offline, `2k8s-kube-api` answers the kubelet's TokenRequest with the last
@@ -215,8 +236,11 @@ unfiltered objects, so a relabelled node takes effect without a re-list.
   not tolerate it after 300 s; no 2k8s component adds tolerations today [v: grep of
   `ke/2k8s-pod-webhook/src` and `ke/install` for `tolerationSeconds`/`unreachable`]. Whether
   edge pods are evicted today during a long outage [?]. 2k8s-hub adds `unreachable` and
-  `not-ready` tolerations of 86400 s to pods bound to edge nodes (adding a toleration to a running
-  pod is allowed [i]) — OpenYurt's node autonomy, per node by a label.
+  `not-ready` tolerations without a time limit to pods bound to edge nodes (adding a toleration to a
+  running pod is allowed [i]) — OpenYurt's node autonomy. The price: the core cannot tell a dead node
+  from a disconnected one, so the pods of a dead one are not started elsewhere until someone deletes
+  the node. Where that matters, `autonomySeconds` on the `Site` or the node sets a limit, and a pod can
+  opt out.
 - **Restart offline, every pod** (Q6, answered 2026-12-20): `2k8s-kube-api` starts from its disk
   cache without the tunnel, so the kubelet restarts the node's pods after a reboot (the gap
   KEDEV-1080 leaves today). A pod on the pod network needs an address for its new sandbox, and
@@ -346,7 +370,7 @@ The kubelet reports a node's own status through the tunnel, as on any node. 2k8s
 the kubelet cannot know:
 
 - **The Node condition `EdgeConnected`**: `True` while the node's tunnel is up. When it is down,
-  the reason is `Autonomous` with the time left of the node's autonomy, or `AutonomyExpired`
+  the reason is `Autonomous`, with the time left if the node's autonomy has a limit, or `AutonomyExpired`
   after that. It is written only when the state changes and has held for 30 s, so a hub restart
   does not rewrite 10 000 Nodes (D8).
 - **The `Site` status**: counts of nodes, Ready nodes and connected tunnels (S8).
@@ -450,7 +474,7 @@ pass-through edge client before any node joins.
 | S4 | Caching proxy: get/list/watch from a disk cache per identity, JSON and protobuf | R4, R6, R10 | S2 | [`2k8s-kube-api-cache`](../../changes/2k8s-kube-api-cache/) |
 | S5 | Discovery and OpenAPI from the cache | R5 | S4 | [`2k8s-kube-api-discovery`](../../changes/2k8s-kube-api-discovery/) |
 | S6 | Site-local endpoint filter | R8 | S4 | [`2k8s-kube-api-site-local`](../../changes/2k8s-kube-api-site-local/) |
-| S7 | 24 hours disconnected: offline tokens, no eviction, offline restart | R7 | S4 | [`2k8s-kube-api-offline`](../../changes/2k8s-kube-api-offline/) |
+| S7 | Disconnected operation: offline tokens, no eviction, offline restart | R7 | S4 | [`2k8s-kube-api-offline`](../../changes/2k8s-kube-api-offline/) |
 | S8 | Node lifecycle through the API: `EdgeNodeUpgrade` and `Site` CRDs, the node agent, kubelet config from a ConfigMap; the rolling 2k8s upgrade drives `EdgeNodeUpgrade` | R13, R15 | S2 | [`2k8s-edge-lifecycle`](../../changes/2k8s-edge-lifecycle/) |
 | S9 | Upgrade from KubeEdge: 2k8s-edge beside KubeEdge, nodes converted one by one through the API, KubeEdge removed after the last | R12 | S3, S5, S6, S7, S8 | [`2k8s-edge-upgrade`](../../changes/2k8s-edge-upgrade/) |
 | S10 | Capacity: simulated edges, 1000 then 10 000 | R10 | S4 (S6, S7 for the full load) | [`2k8s-edge-scale`](../../changes/2k8s-edge-scale/) |
@@ -483,7 +507,7 @@ Why this order:
   If so, `2k8s-kube-api` needs the `masterservice` rewrite and a serving certificate the pods'
   `ca.crt` trusts — a certificate valid as the apiserver on every edge node. Today only platform
   pods use MetaServer, by explicit address; S4 keeps that.
-- **Q5** Autonomy longer than 24 hours per site (D7 sets 86400 s)?
+- **Q5** Answered 2026-12-22: no limit by default, one per site or node if wanted (D7).
 - **Q6** Answered 2026-12-20: pods restart offline, pod network included (D7: `host-local` on
   `podCIDR` from the `Site`'s range).
 - **Q7** Answered 2026-12-22: GHCR for images, GitHub releases for the edge binaries (D15).

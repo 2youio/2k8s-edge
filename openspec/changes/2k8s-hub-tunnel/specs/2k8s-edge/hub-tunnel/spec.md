@@ -107,8 +107,9 @@ node's holder for more than a minute.
 
 ### Requirement: Edge nodes carry their connection state
 2k8s-hub SHALL set the Node condition `EdgeConnected` of each edge node. It SHALL be `True` while
-the node's tunnel is up. While the tunnel is down it SHALL be `False`, with reason `Autonomous`
-and the autonomy time left until that runs out, then `AutonomyExpired`. A change SHALL be written
+the node's tunnel is up. While the tunnel is down it SHALL be `False`, with reason `Autonomous`.
+If the node's autonomy has a limit, it SHALL name the time left, and the reason SHALL become
+`AutonomyExpired` when that runs out. A change SHALL be written
 only after it has held for 30 s. 2k8s-hub SHALL NOT renew an edge node's Lease or set its Ready
 condition.
 

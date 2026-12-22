@@ -8,10 +8,11 @@ what is described here are still being built, and flags, formats and APIs still 
 
 ## Goals
 
-1. **Disconnected operation.** For 24 hours without the core, an edge node keeps its pods running,
-   restarts them, survives a reboot, and answers API reads from its own cache. A client gets what the
-   apiserver last told it, or an error that says the apiserver cannot be reached. It never gets an
-   empty list or a "not found" made up on the way.
+1. **Disconnected operation.** Without the core, an edge node keeps its pods running, restarts them,
+   survives a reboot, and answers API reads from its own cache. A client gets what the apiserver last
+   told it, or an error that says the apiserver cannot be reached. It never gets an empty list or a
+   "not found" made up on the way. 2k8s-edge sets no time limit;
+   [what expires](#how-long-a-node-can-stay-disconnected) in the cluster does.
 2. **Full Kubernetes conformance.** An edge node runs the stock kubelet and containerd, and its pods
    use the ordinary Kubernetes API with their own credentials, in JSON or protobuf, with discovery and
    real watches. The measure is the upstream `[Conformance]` tests, run on edge nodes. Every
@@ -51,6 +52,21 @@ Not goals: device management and IoT protocols, a network between sites, a Kuber
 Nodes are managed with the CRDs in `deploy/crds`, a ConfigMap for the kubelet's config, and node
 labels.
 
+## How long a node can stay disconnected
+
+As long as what it holds is valid. Counted from the moment the connection is lost:
+
+| What expires | Lasts, with Kubernetes' defaults | Then |
+|---|---|---|
+| The kubelet's client certificate | 5 weeks at the least, up to a year: it is valid for a year and renewed after 70 to 90% of that | the node cannot reconnect by itself: it needs a new bootstrap token |
+| Default ServiceAccount tokens | about a year: the apiserver makes them valid for that long, and they are renewed every hour while online | the pod's API reads get `401` |
+| Tokens with a lifetime or audience of their own | their own lifetime | as above, and the pod may not restart |
+| Certificates and passwords your applications get from the cluster | their own lifetime | up to the application |
+
+Nothing else counts time: cached objects do not expire while the node is offline, and pods are not
+evicted unless a `Site` or a node label sets `autonomySeconds`. A cluster with a shorter
+`--cluster-signing-duration`, or a provider that caps tokens, has shorter times.
+
 ## Compared with KubeEdge and OpenYurt
 
 Both are mature CNCF projects in production use, and 2k8s-edge is not. The table compares designs, as
@@ -72,7 +88,7 @@ read in the code of KubeEdge v1.23.1 and OpenYurt v1.7.0 in December 2026.
 
 Choose **KubeEdge** for devices and very small nodes, **OpenYurt** for node pools and a network between
 regions on an existing cluster. 2k8s-edge is for edge nodes that must look like plain Kubernetes to
-everything that runs on them, and keep doing so for a day without the core.
+everything that runs on them, and keep doing so without the core.
 
 ## Layout
 

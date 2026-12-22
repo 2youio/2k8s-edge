@@ -8,7 +8,7 @@
 - [ ] 1.2a GKE: with control-plane node creation (the default from 1.37.2-gke.1606000), can a Node be created for an outside kubelet at all, e.g. by 2k8s-hub's own identity, and does the kubelet then keep it
 - [ ] 1.3 AKS: a flex node behind NAT; how it authenticates (managed identity, Arc, service principal); whether its overlay is dialled from the node and needs nothing inbound (R2); whether exec and logs work without our virtual address; 24 hours untouched; whether its identity works through our tunnel
 - [ ] 1.4 AKS docs: the flex node join and network requirements on Microsoft Learn (the preview posts give no detail), and flex node pricing from the Azure AKS pricing page (no per-node fee found on 2026-12-20)
-- [ ] 1.4a On EKS, AKS and GKE: the `exp` of a default pod token (`expirationSeconds: 3607`) against its TokenRequest status; at least 25 hours is needed for S7's replay (M7)
+- [ ] 1.4a On EKS, AKS and GKE: the `exp` of a default pod token (`expirationSeconds: 3607`) against its TokenRequest status; the lifetime of the kubelet's certificate there. Both go into the provider's support statement (D7, M7)
 - [ ] 1.5 Record results in design.md and the reference; drop providers that fail
 
 ## 2. Common
@@ -21,7 +21,7 @@
 
 - [ ] 3.1 Route management: one prefix per hub, moved on hub loss
 - [ ] 3.2 IAM Roles Anywhere credentials on the edge; CONNECT allow-list for IAM endpoints; access entries by the core install
-- [ ] 3.3 Live: exec, logs, port-forward, a 24-hour partition, NodeRestriction
+- [ ] 3.3 Live: exec, logs, port-forward, a long partition, NodeRestriction
 
 ## 4. GKE and AKS (only if their spikes pass)
 

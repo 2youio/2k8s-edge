@@ -84,7 +84,7 @@ kind: Site
 metadata:
   name: plant-a               # the topology.2you.io/site value
 spec:
-  autonomySeconds: 86400      # how long pods stay through a disconnect
+  autonomySeconds: 86400      # optional limit to how long pods stay through a disconnect; none by default
   siteLocal: true             # filter endpoints to this site's nodes
   podCIDR: 10.200.0.0/20      # each node gets a /26 from here by default
 status:

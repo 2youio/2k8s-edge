@@ -52,7 +52,7 @@ cluster upgrades.
   the default token volume in place of `kube-api-access-48h` (D7). Removing the fork's build job and
   keadm from the build is a rollout-cleanups task, gated on no KubeEdge node on any cluster.
 - **The acceptance suite is ported.** INV-1…INV-12 and the disruptions are renamed from cloudcore
-  to 2k8s-hub, and a 24-hour scenario comes from S7. A mixed-cluster scenario runs the invariants
+  to 2k8s-hub, and a long partition scenario comes from S7. A mixed-cluster scenario runs the invariants
   against a site with nodes of both kinds, before and after a conversion and a revert.
 - **Specs that describe KubeEdge** are rewritten or removed when KubeEdge goes:
   `edge-node/offline-tokens`, `edge-node/ghost-row-alerts`, `edge-node/failed-cloud-requests`, the

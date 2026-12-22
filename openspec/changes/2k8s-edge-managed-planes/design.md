@@ -114,7 +114,7 @@ They began as `Azure/aks-flex`, archived in June 2026 in favour of `Azure/AKSFle
 
 What 2k8s-edge takes from them is the node identity, as with EKS (M5). If the overlay is dialled from
 the node and needs nothing inbound (the write-up's routed-connectivity requirement suggests not), it may also carry kubelet traffic without our virtual address
-(R2); the spike (task 1.3) decides. They give no caching proxy, site-local filtering or 24-hour
+(R2); the spike (task 1.3) decides. They give no caching proxy, site-local filtering or long
 offline operation, so `2k8s-kube-api` stays.
 
 GKE has no counterpart: no way to add outside machines to a GKE cluster was found in its docs or
@@ -134,6 +134,6 @@ by less, or not at all:
   `token.go:270-284`].
 
 What EKS, AKS and GKE do is not known [?]: EKS is said to use 90 days [i]. Task 1.4a reads it from
-a real token. Replay needs an `exp` at least 25 hours after the last refresh (24 hours offline and
-the 1-hour margin). Where it is shorter, tenant pods with default tokens do not start after a
-reboot late in an outage, and the provider's support statement says so.
+a real token. On such a provider the token, not the
+kubelet's certificate, may be what ends a pod's time offline (D7). The provider's support statement
+names the shortest of the two.

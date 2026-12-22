@@ -15,6 +15,7 @@
 - [ ] 2.3 Cold start from disk without the tunnel
 - [ ] 2.4 `503` with `Retry-After` for writes offline; the Calico annotation exception if 1.3 needs it
 - [ ] 2.5 `calico-node-2k8s-edge` DaemonSet and its `host-local` CNI config
+- [ ] 2.6 No expiry by age while offline (cache, discovery, tokens); a metric of the kubelet certificate's expiry; whether an expired kubelet certificate can still be accepted locally
 
 ## 3. 2k8s-hub
 
@@ -23,5 +24,5 @@
 
 ## 4. Acceptance suite
 
-- [ ] 4.1 24-hour partition scenario, all invariants checked at 1 h, 12 h, 24 h and after reconnect
+- [ ] 4.1 Long partition scenario (a day), all invariants checked at 1 h, 12 h, 24 h and after reconnect
 - [ ] 4.2 The same with a reboot at 20 h: every pod back, pod-network pods and a tenant pod with the default token included; that pod's cached reads answered
