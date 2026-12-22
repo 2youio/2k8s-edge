@@ -177,14 +177,16 @@ func (cfg Config) setup(mgr ctrl.Manager, crds discovery.DiscoveryInterface, kub
 			return append(slices.Clip(ranges), cfg.VirtualRange), err
 		}
 	}
+	podCIDRs := &podcidr.Allocator{
+		Client: mgr.GetClient(), Recorder: mgr.GetEventRecorder("edge-podcidr"),
+		DefaultRange: cfg.DefaultRange, Reserved: reserved, Retry: addressRetry,
+	}
+	upgrades.PodCIDRs = podCIDRs
 	reconcilers := []interface{ SetupWithManager(ctrl.Manager) error }{
 		upgrades,
 		&site.StatusReconciler{Client: mgr.GetClient(), Tunnels: cfg.Tunnels, Reserved: reserved, Period: sitePeriod},
 		&site.SettingsReconciler{Client: mgr.GetClient()},
-		&podcidr.Allocator{
-			Client: mgr.GetClient(), Recorder: mgr.GetEventRecorder("edge-podcidr"),
-			DefaultRange: cfg.DefaultRange, Reserved: reserved, Retry: addressRetry,
-		},
+		podCIDRs,
 		&autonomy.Reconciler{Nodes: mgr.GetClient(), Pods: pods, MinBackoff: time.Second, MaxBackoff: time.Minute},
 		&virtualip.Allocator{Client: mgr.GetClient(), Recorder: mgr.GetEventRecorder("edge-virtual-ip"), Range: cfg.VirtualRange, Retry: addressRetry},
 		&csr.Reconciler{Client: mgr.GetClient(), CA: ca.Load, APIServer: cfg.APIServer, Virtual: cfg.VirtualRange},

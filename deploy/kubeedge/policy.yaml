@@ -132,3 +132,36 @@ metadata:
 spec:
   policyName: 2k8s-hub-convert-inputs
   validationActions: [Deny]
+---
+# To change its podCIDR, 2k8s-hub makes the Node of a KubeEdge node anew: no other.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: 2k8s-hub-nodes
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, DELETE]
+        resources: [nodes]
+  matchConditions:
+    - name: from-2k8s-hub
+      expression: request.userInfo.username == 'system:serviceaccount:2k8s-edge:2k8s-hub'
+  variables:
+    - name: node
+      expression: "request.operation == 'DELETE' ? oldObject : object"
+  validations:
+    - message: 2k8s-hub may only make the Nodes of KubeEdge nodes anew
+      expression: >-
+        has(variables.node.status) && has(variables.node.status.nodeInfo)
+        && variables.node.status.nodeInfo.kubeletVersion.contains('-kubeedge-')
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: 2k8s-hub-nodes
+spec:
+  policyName: 2k8s-hub-nodes
+  validationActions: [Deny]

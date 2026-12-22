@@ -33,6 +33,7 @@ const (
 	keyNoProxy     = "no-proxy"
 	keyReleasesURL = "releases-url"
 	keyClientCA    = "client-ca.crt"
+	keyRenewCIDRs  = "renew-pod-cidrs"
 )
 
 // envOf has the settings that the script gets as they are.
@@ -48,6 +49,8 @@ type Settings struct {
 	env    map[string]string
 	labels map[string]string
 	taints []corev1.Taint
+	// RenewPodCIDRs allows a new Node for a node whose podCIDR is not 2k8s-hub's.
+	RenewPodCIDRs bool
 }
 
 // invalid is a mistake in the settings, which only a person can correct.
@@ -97,6 +100,11 @@ func parseSettings(data map[string]string, mode edgev1.UpgradeMode) (*Settings, 
 			s.env[env] = data[k]
 		case k == keyClientCA:
 			continue
+		case k == keyRenewCIDRs:
+			if data[k] != "true" && data[k] != "false" {
+				return nil, fmt.Errorf("%s must be true or false", k)
+			}
+			s.RenewPodCIDRs = data[k] == "true"
 		case k != keyImage:
 			return nil, fmt.Errorf("unknown key %q", k)
 		}

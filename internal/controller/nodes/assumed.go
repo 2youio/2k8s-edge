@@ -27,6 +27,20 @@ func (a *Assumed[T]) Get(n *corev1.Node) (T, bool) {
 	return as.v, ok && as.uid == n.UID
 }
 
+// Drop forgets what n was given.
+func (a *Assumed[T]) Drop(n *corev1.Node) { delete(a.m, n.Name) }
+
+// AllOthers returns what nodes other than n were given, also those that are gone.
+func (a *Assumed[T]) AllOthers(n *corev1.Node) []T {
+	var out []T
+	for name, as := range a.m {
+		if name != n.Name {
+			out = append(out, as.v)
+		}
+	}
+	return out
+}
+
 // Others returns what nodes other than n were given. It forgets nodes that are gone from all,
 // and those that shown reports to have it.
 func (a *Assumed[T]) Others(n *corev1.Node, all []corev1.Node, shown func(*corev1.Node, T) bool) []T {

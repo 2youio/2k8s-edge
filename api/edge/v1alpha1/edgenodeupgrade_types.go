@@ -204,6 +204,10 @@ type EdgeNodeUpgradeStatus struct {
 	Failed []NodeFailure `json:"failed,omitempty"`
 	// +optional
 	Groups []GroupStatus `json:"groups,omitempty"`
+	// Renewing is, as JSON, the Node that takes the place of one with another podCIDR, until it is
+	// there: 2k8s-hub makes it from here if it was stopped after it had deleted the old one.
+	// +optional
+	Renewing string `json:"renewing,omitempty"`
 }
 
 // EdgeNodeUpgrade upgrades the kubelet and 2k8s-kube-api of 2k8s-edge nodes, group by group, or

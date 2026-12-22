@@ -28,6 +28,7 @@ import (
 	edgev1 "github.com/2youio/2k8s-edge/api/edge/v1alpha1"
 	"github.com/2youio/2k8s-edge/internal/controller/convert"
 	"github.com/2youio/2k8s-edge/internal/controller/nodes"
+	"github.com/2youio/2k8s-edge/internal/controller/podcidr"
 )
 
 const (
@@ -69,14 +70,16 @@ func readRecord(n *corev1.Node) nodeRecord {
 // Reconciler reconciles EdgeNodeUpgrades.
 type Reconciler struct {
 	Client client.Client
-	// Pods lists the pods of one node. It should read from the apiserver: a cache would
-	// hold every pod of the cluster for the few nodes that drain.
+	// Pods lists the pods of one node, and gets a Node that is made anew. It should read from the
+	// apiserver: a cache would hold every pod of the cluster for the few nodes that drain.
 	Pods     client.Reader
 	Clock    clock.PassiveClock
 	Tunnels  nodes.Tunnels
 	Recorder events.EventRecorder
 	// Convert switches nodes between KubeEdge and 2k8s-edge; nil on a cluster without KubeEdge.
 	Convert *convert.Jobs
+	// PodCIDRs gives converted nodes a podCIDR of 2k8s-hub's ranges.
+	PodCIDRs *podcidr.Allocator
 	// MaintenanceTaint is the key of the taint for maintenance; default edgev1.TaintMaintenance.
 	MaintenanceTaint string
 	// Poll is the requeue interval while nodes are in progress; PendingPoll while only pending ones are left.
@@ -97,6 +100,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 	if isTrue(&u, edgev1.UpgradeInvalid) {
 		return ctrl.Result{}, (&run{r: r, u: &u}).observe(ctx)
+	}
+	if u.Status.Renewing != "" { // before any look at the nodes: one may be missing
+		return (&run{r: r, u: &u}).renew(ctx)
 	}
 	// Both lists are only read: nodes are copied before a change, see change.
 	var all edgev1.EdgeNodeUpgradeList
@@ -144,6 +150,10 @@ type run struct {
 	waiting bool
 	changes []change
 	errs    []error
+	// renewing is status.renewing: one node at a time.
+	renewing string
+	// rangeErr is why the range of a podCIDR is not known; it is the same for other nodes.
+	rangeErr error
 }
 
 // change is a node with the changes this pass makes to it.
@@ -206,12 +216,16 @@ func (x *run) do(ctx context.Context, list []corev1.Node, all []edgev1.EdgeNodeU
 	meta.SetStatusCondition(&st.Conditions, completeCondition(u, &st, complete))
 
 	// The status goes first: a failure must not be lost once the node no longer shows it.
+	st.Renewing = x.renewing
 	if err := x.writeStatus(ctx, st); err != nil {
 		return ctrl.Result{}, err
 	}
 	x.writeNodes(ctx)
 	if err := errors.Join(x.errs...); err != nil {
 		return ctrl.Result{}, err
+	}
+	if x.renewing != "" {
+		return x.renew(ctx)
 	}
 	switch {
 	case (!complete || st.InProgress > 0) && len(x.changes) > 0:
@@ -310,7 +324,7 @@ func (x *run) walkGroup(ctx context.Context, g *group, stoppedBy string) (edgev1
 			x.pending.Insert(n.Name)
 		case x.u.Spec.Stop:
 			x.failed[n.Name] = fmt.Sprintf("not %s: the upgrade was stopped", wordsOf(x.u).past)
-		case int(inProgress) >= g.concurrency, x.others.Has(readRecord(n).UID), x.settingsErr != nil:
+		case int(inProgress) >= g.concurrency, x.others.Has(readRecord(n).UID), x.settingsErr != nil, x.rangeErr != nil:
 			x.waiting = true
 		default:
 			switch reason, err := x.start(ctx, g, n); {
@@ -332,6 +346,9 @@ func (x *run) walkGroup(ctx context.Context, g *group, stoppedBy string) (edgev1
 func (x *run) start(ctx context.Context, g *group, n *corev1.Node) (string, error) {
 	if reason := x.unfit(n); reason != "" {
 		return reason, nil
+	}
+	if _, reason, err := x.needsRenewal(ctx, n); err != nil || reason != "" {
+		return reason, err
 	}
 	ready := nodes.IsReady(n)
 	if ready && !killedCordon(n) {
@@ -685,6 +702,12 @@ func (x *run) selectNodes(list []corev1.Node) ([]*corev1.Node, int) {
 
 // change returns a copy of a node to change; writeNodes writes it. Call it once per node.
 func (x *run) change(n *corev1.Node) *corev1.Node {
+	m := changeable(n)
+	x.changes = append(x.changes, change{n, m})
+	return m
+}
+
+func changeable(n *corev1.Node) *corev1.Node {
 	m := n.DeepCopy()
 	if m.Labels == nil {
 		m.Labels = map[string]string{}
@@ -692,7 +715,6 @@ func (x *run) change(n *corev1.Node) *corev1.Node {
 	if m.Annotations == nil {
 		m.Annotations = map[string]string{}
 	}
-	x.changes = append(x.changes, change{n, m})
 	return m
 }
 

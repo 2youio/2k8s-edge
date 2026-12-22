@@ -1,5 +1,6 @@
 # What 2k8s-hub may do beside deploy/hub/rbac.yaml on a cluster with KubeEdge. policy.yaml limits
-# the two rights to create. cmd/2k8s-hub's TestRBACWithKubeEdge fails on a missing or an unused rule.
+# the rights to create and to delete. cmd/2k8s-hub's TestRBACWithKubeEdge fails on a missing or an
+# unused rule.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -9,6 +10,10 @@ rules:
   - apiGroups: [apps.kubeedge.io]
     resources: [nodegroups]
     verbs: [list, watch, create, patch]
+  # A Node is made anew to change its podCIDR. policy.yaml allows it for KubeEdge's nodes only.
+  - apiGroups: [""]
+    resources: [nodes]
+    verbs: [create, delete]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

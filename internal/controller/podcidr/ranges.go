@@ -135,3 +135,11 @@ func Conflict(s *edgev1.Site, sites []edgev1.Site, reserved []netip.Prefix) stri
 	}
 	return ""
 }
+
+// SetNodeCIDR gives a node a podCIDR, or none if cidr is the zero Prefix.
+func SetNodeCIDR(n *corev1.Node, cidr netip.Prefix) {
+	n.Spec.PodCIDR, n.Spec.PodCIDRs = "", nil
+	if cidr.IsValid() {
+		n.Spec.PodCIDR, n.Spec.PodCIDRs = cidr.String(), []string{cidr.String()}
+	}
+}

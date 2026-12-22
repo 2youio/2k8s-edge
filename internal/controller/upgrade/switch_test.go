@@ -2,6 +2,7 @@ package upgrade
 
 import (
 	"context"
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +18,7 @@ import (
 	edgev1 "github.com/2youio/2k8s-edge/api/edge/v1alpha1"
 	"github.com/2youio/2k8s-edge/internal/controller/convert"
 	"github.com/2youio/2k8s-edge/internal/controller/nodes"
+	"github.com/2youio/2k8s-edge/internal/controller/podcidr"
 )
 
 const kubeEdgeVersion = "v1.33.0-kubeedge-v1.20.0"
@@ -32,13 +34,14 @@ func kubeEdgeNode(name string, labels ...string) *corev1.Node {
 
 func settings() *corev1.ConfigMap {
 	return &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: convert.SettingsName, Namespace: edgev1.Namespace},
-		Data: map[string]string{"image": "convert:1", "hub-url": "wss://hub.example:443/tunnel", "node-labels": "example.com/a=b"}}
+		Data: map[string]string{"image": "convert:1", "hub-url": "wss://hub.example:443/tunnel", "node-labels": "example.com/a=b", "renew-pod-cidrs": "true"}}
 }
 
 // newSwitchEnv has a cluster with KubeEdge.
 func newSwitchEnv(t *testing.T, objs ...client.Object) *env {
 	e := newEnv(t, append(objs, settings())...)
 	e.r.Convert = &convert.Jobs{Client: e.c, Reader: e.c}
+	e.r.PodCIDRs = &podcidr.Allocator{Client: e.c, Reserved: func(context.Context) ([]netip.Prefix, error) { return nil, nil }}
 	return e
 }
 

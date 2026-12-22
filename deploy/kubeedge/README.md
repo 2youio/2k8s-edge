@@ -2,12 +2,13 @@
 
 `2k8s-hub` switches nodes from KubeEdge's `edgecore` to the upstream kubelet and `2k8s-kube-api`, and back, on
 clusters with KubeEdge's CRDs and the RBAC of this directory. Elsewhere none of this runs. A node keeps its name,
-labels, taints and site; its pods are made again.
+labels, taints and site; its pods are made again, and it may get another podCIDR.
 
 ## The cluster, once
 
 1. Install 2k8s-edge ([install.md](../../docs/install.md)) beside KubeEdge, and `2k8s-edge-kubeedge.yaml`: this
-   directory's RBAC and admission policies. They let `2k8s-hub` make privileged Jobs, but only those described here.
+   directory's RBAC and admission policies. They let `2k8s-hub` make privileged Jobs, but only those described here,
+   and delete and create Nodes, but only those of KubeEdge.
 2. Put the build into the ConfigMap `edge-artifacts` ([releases.md](../../docs/releases.md)).
 3. DaemonSets that a node needs for its network must tolerate the [taint for
    maintenance](../../docs/releases.md#upgrades-that-restart-containers), and run on nodes of both kinds: with
@@ -20,10 +21,25 @@ labels, taints and site; its pods are made again.
 | `hub-url` | required: `HUB_URL` |
 | `node-labels`, `node-taints` | `NODE_LABELS` and `NODE_TAINTS`. Labels that the node has already stay as they are |
 | `resolv-conf`, `https-proxy`, `no-proxy` | `RESOLV_CONF`, `HTTPS_PROXY`, `NO_PROXY`. The proxy is for the downloads too |
+| `renew-pod-cidrs` | `true` allows a new podCIDR, as below |
 | `client-ca.crt` | the certificates of `CLIENT_CA`, if the cluster has another CA for clients |
 | `releases-url` | a mirror of the releases, with a certificate that the hosts trust |
 
 The kubelet's config is that of the ConfigMap `kubelet-config`, as for every node.
+
+## podCIDRs
+
+If `2k8s-hub` gives podCIDRs, a converted node needs one of its `Site`'s range, or of `--default-pod-cidr`. That
+of a KubeEdge node is often from kube-controller-manager, and nobody can change the podCIDR of a Node. So
+`2k8s-hub` deletes the Node when its pods are gone, just before the Job, and creates it with a free podCIDR and all
+else it had. Without `renew-pod-cidrs: "true"` such a node is not converted.
+
+- Set it only when kube-controller-manager runs with `--allocate-node-cidrs=false`. With podCIDRs outside of its
+  `--cluster-cidr` it **does not start again** otherwise.
+- The Node has another UID. Kubernetes makes the Lease and the CSINode again; other objects that a Node owns are
+  deleted, and their controllers must make them again.
+- The node keeps the new podCIDR when the conversion fails and after a revert. KubeEdge does not use it, but a CNI
+  may. A second conversion leaves the Node as it is.
 
 ## Sites
 
@@ -84,7 +100,8 @@ the last 10 minutes nobody counts. From a count of 0 on, `2k8s-hub` leaves the `
   delete it if `/var/lib/2k8s-edge-convert/own-cni` exists.
 - If 2k8s-edge's own DaemonSets run on KubeEdge's nodes too, but did not yet when a node was converted, delete their
   pods on that node after a revert.
-- Do not delete an `EdgeNodeUpgrade` at work; set `spec.stop`. A node that it has left cordoned or tainted, and that
+- Do not delete an `EdgeNodeUpgrade` at work; set `spec.stop`. While a Node is made anew, only `status.renewing`
+  of the `EdgeNodeUpgrade` has it. A node that it has left cordoned or tainted, and that
   may still count for KubeEdge, is put right by the next one that covers it.
 - A Node that is deleted and joins again after its conversion is an ordinary 2k8s-edge node: it has no revert.
 - The image comes from a registry without credentials, or from those of the ServiceAccount `2k8s-edge-convert`.

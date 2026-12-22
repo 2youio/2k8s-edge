@@ -328,10 +328,12 @@ func TestRBACWithKubeEdge(t *testing.T) {
 		return ok
 	}
 	c.api.Put(&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "2k8s-edge", Name: convert.SettingsName},
-		Data: map[string]string{"image": "convert:1", "hub-url": "wss://hub.example:443/tunnel"}})
+		Data: map[string]string{"image": "convert:1", "hub-url": "wss://hub.example:443/tunnel", "renew-pod-cidrs": "true"}})
+	c.api.Put(&edgev1.Site{ObjectMeta: metav1.ObjectMeta{Name: "berlin"}, Spec: edgev1.SiteSpec{PodCIDR: "10.65.0.0/24"}})
 	kubeEdge := func(name string) {
 		c.api.Put(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{edgev1.LabelEdgeRole: "", edgev1.LabelSite: "berlin"}},
-			Status: corev1.NodeStatus{NodeInfo: corev1.NodeSystemInfo{KubeletVersion: "v1.33.0-kubeedge-v1.20.0"},
+			Spec: corev1.NodeSpec{PodCIDR: "10.244.1.0/24"},
+			Status: corev1.NodeStatus{NodeInfo: corev1.NodeSystemInfo{Architecture: "arm64", KubeletVersion: "v1.33.0-kubeedge-v1.20.0"},
 				Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}}})
 	}
 	kubeEdge("edge-1")
@@ -348,6 +350,9 @@ func TestRBACWithKubeEdge(t *testing.T) {
 	tunneltest.EventuallyWithin(t, time.Minute, did("get", "jobs")) // some polls later
 	n := c.node("edge-1")
 	n.Status.NodeInfo.KubeletVersion = "v1.34.0"
+	if n.Spec.PodCIDR != "10.65.0.0/26" || n.Status.NodeInfo.Architecture != "arm64" { // the cache does not have it
+		t.Errorf("podCIDR %s, status %+v", n.Spec.PodCIDR, n.Status)
+	}
 	c.api.Put(n)
 	tunneltest.Eventually(t, func() bool { return nodes.IsEdge(c.node("edge-1")) })
 	if unused := grants.Unused(); len(unused) > 0 {

@@ -26,7 +26,7 @@ import (
 const HubUser = "system:serviceaccount:2k8s-edge:2k8s-hub"
 
 // Load compiles the ValidatingAdmissionPolicy name of policy.yaml as the apiserver does. The function it returns says why the policy
-// refuses to let a user create an object, or update an old one, "" if it does not.
+// refuses to let a user create an object, update an old one, or with nil in its place delete that, "" if it does not.
 func Load(t *testing.T, name string) func(as string, obj, param runtime.Object, old ...runtime.Object) string {
 	t.Helper()
 	var p *admissionv1.ValidatingAdmissionPolicy
@@ -65,17 +65,20 @@ func Load(t *testing.T, name string) func(as string, obj, param runtime.Object, 
 	matches, validates := compile(conditions), compile(rules)
 	return func(as string, obj, param runtime.Object, old ...runtime.Object) string {
 		t.Helper()
-		kind, err := apiutil.GVKForObject(obj, scheme.Scheme)
+		some, op, before := obj, admission.Create, runtime.Object(nil)
+		var options runtime.Object = &metav1.CreateOptions{}
+		switch {
+		case obj == nil:
+			some, op, before, options = old[0], admission.Delete, old[0], &metav1.DeleteOptions{}
+		case len(old) > 0:
+			op, before, options = admission.Update, old[0], &metav1.UpdateOptions{}
+		}
+		kind, err := apiutil.GVKForObject(some, scheme.Scheme)
 		if err != nil {
 			t.Fatal(err)
 		}
 		resource, _ := meta.UnsafeGuessKindToResource(kind)
-		op, before := admission.Create, runtime.Object(nil)
-		var options runtime.Object = &metav1.CreateOptions{}
-		if len(old) > 0 {
-			op, before, options = admission.Update, old[0], &metav1.UpdateOptions{}
-		}
-		m := obj.(metav1.Object)
+		m := some.(metav1.Object)
 		attr := &admission.VersionedAttributes{VersionedKind: kind, VersionedObject: admission.NewLazyObject(obj), VersionedOldObject: admission.NewLazyObject(before), Attributes: admission.NewAttributesRecord(
 			obj, before, kind, m.GetNamespace(), m.GetName(), resource, "", op, options, false, &user.DefaultInfo{Name: as})}
 		req := cel.CreateAdmissionRequest(attr.Attributes, metav1.GroupVersionResource(resource), metav1.GroupVersionKind(kind))

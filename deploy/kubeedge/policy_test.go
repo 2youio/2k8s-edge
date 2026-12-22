@@ -175,3 +175,19 @@ func TestInputPolicy(t *testing.T) {
 		}
 	}
 }
+
+func TestNodePolicy(t *testing.T) {
+	refusal := policy.Load(t, "2k8s-hub-nodes")
+	for kubelet, refused := range map[string]bool{"v1.33.0-kubeedge-v1.20.0": false, "v1.33.0": true, "": true} {
+		n := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "a"}, Status: corev1.NodeStatus{NodeInfo: corev1.NodeSystemInfo{KubeletVersion: kubelet}}}
+		if got := refusal(policy.HubUser, n, nil); (got != "") != refused {
+			t.Errorf("creating %q: %q", kubelet, got)
+		}
+		if got := refusal(policy.HubUser, nil, nil, n); (got != "") != refused {
+			t.Errorf("deleting %q: %q", kubelet, got)
+		}
+	}
+	if got := refusal("admin", nil, nil, &corev1.Node{}); got != "" {
+		t.Errorf("another user is refused: %s", got)
+	}
+}

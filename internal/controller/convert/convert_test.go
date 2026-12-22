@@ -30,6 +30,7 @@ func TestSettings(t *testing.T) {
 		{keyNodeLabels, "a=b$(id)", "not allowed"},
 		{keyNodeTaints, "a:Never", "<effect>"},
 		{keyResolvConf, "/etc/a b", "not allowed"},
+		{keyRenewCIDRs, "yes", "true or false"},
 		{"hub", "x", "unknown key"},
 	} {
 		data := map[string]string{keyImage: valid[keyImage], keyHubURL: valid[keyHubURL], c.key: c.value}

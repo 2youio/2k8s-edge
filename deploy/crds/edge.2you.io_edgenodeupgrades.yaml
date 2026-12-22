@@ -338,6 +338,11 @@ spec:
                   type: string
                 type: array
                 x-kubernetes-list-type: atomic
+              renewing:
+                description: |-
+                  Renewing is, as JSON, the Node that takes the place of one with another podCIDR, until it is
+                  there: 2k8s-hub makes it from here if it was stopped after it had deleted the old one.
+                type: string
               upgraded:
                 description: |-
                   Upgraded counts the nodes that run the target versions under this upgrade's build, or with

@@ -115,6 +115,9 @@ func (x *run) clear(ctx context.Context, n *corev1.Node, rec nodeRecord) (bool, 
 		}
 		return false, ""
 	}
+	if x.renewing != "" { // the next pass is soon
+		return false, ""
+	}
 	pods, err := x.podsOn(ctx, n.Name)
 	if err != nil {
 		return x.tryAgain(err)
@@ -124,7 +127,7 @@ func (x *run) clear(ctx context.Context, n *corev1.Node, rec nodeRecord) (bool, 
 	case !tainted:
 		x.takeOff(n, rec, left)
 	case len(left) == 0 && x.settingsErr == nil:
-		x.work(x.change(n), rec)
+		return x.workOrRenew(ctx, n, rec)
 	case late && len(left) == 0:
 		return true, "maintenance: " + truncate(x.settingsErr.Error())
 	case late:

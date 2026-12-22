@@ -18,7 +18,8 @@ k3s; MicroK8s has a preset, whose test may still fail.
 
 Either kube-controller-manager gives podCIDRs (`--allocate-node-cidrs`), or `2k8s-hub` does, with
 `--default-pod-cidr` or the ranges of `Site`s. Do not use both: the first to write wins, and each
-could give out what the other has given.
+could give out what the other has given. kube-controller-manager with `--allocate-node-cidrs` also does not start
+again while a node has a podCIDR outside of its `--cluster-cidr`.
 
 The CA of the apiserver's certificate and the CA of client certificates may be two, as in k3s. The
 hub reads the second one from the ConfigMap `kube-system/extension-apiserver-authentication`, which

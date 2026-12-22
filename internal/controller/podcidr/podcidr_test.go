@@ -362,3 +362,79 @@ func TestCalicoPools(t *testing.T) {
 		}
 	}
 }
+
+func TestMisfit(t *testing.T) {
+	broken := newSite("broken", "10.65.8.0/24", 1) // over that of berlin
+	e := newEnv(t, newSite("berlin", "10.65.0.0/20", 0), newSite("inside", "10.64.9.0/24", 0), broken, newSite("bare", "", 0))
+	for _, c := range []struct {
+		site, cidr, want string
+		problem          bool
+	}{
+		{"berlin", "10.65.1.0/26", "", false},
+		{"berlin", "10.65.1.0/24", "", false}, // of another size, but its own
+		{"berlin", "", "", false},
+		{"berlin", "10.244.1.0/24", "its podCIDR 10.244.1.0/24 is not of the range of Site berlin (10.65.0.0/20)", false},
+		{"berlin", "10.0.0.0/8", "not of the range", false},
+		{"berlin", "fd00::/64", "not of the range", false},
+		{"", "10.64.1.0/26", "", false},
+		{"", "10.65.1.0/26", "not of the default edge range (10.64.0.0/16)", false},
+		{"", "10.64.9.0/26", "not of the default edge range", false}, // another Site's
+		{"bare", "10.64.1.0/26", "", false},
+		{"broken", "10.65.8.0/26", "older Site berlin", true},
+		{"none", "10.65.8.0/26", "does not exist", true},
+	} {
+		n := edgeNode("n", c.site)
+		n.Spec.PodCIDR = c.cidr
+		why, problem, err := e.a.Misfit(t.Context(), n)
+		if got := why + problem; err != nil || (got == "") != (c.want == "") || !strings.Contains(got, c.want) || (problem != "") != c.problem {
+			t.Errorf("%s in %q: %q %q %v", c.cidr, c.site, why, problem, err)
+		}
+	}
+	e.a.DefaultRange = netip.Prefix{}
+	n := edgeNode("n", "")
+	n.Spec.PodCIDR = "10.244.1.0/24"
+	if why, problem, err := e.a.Misfit(t.Context(), n); err != nil || why+problem != "" {
+		t.Errorf("without a range of ours: %q %q %v", why, problem, err)
+	}
+}
+
+// TestRenew: the block of a Node that is made anew stays its own while no Node is there.
+func TestRenew(t *testing.T) {
+	old := edgeNode("n1", "berlin")
+	old.Spec.PodCIDR = "10.244.1.0/24"
+	e := newEnv(t, newSite("berlin", "10.65.0.0/24", 0), old, edgeNode("n2", "berlin"), edgeNode("n3", "berlin"))
+	renew := func() string {
+		cidr, problem, err := e.a.Renew(t.Context(), old)
+		if err != nil || problem != "" {
+			t.Fatal(problem, err)
+		}
+		return cidr.String()
+	}
+	if got := renew(); got != "10.65.0.0/26" || renew() != got {
+		t.Fatalf("podCIDR %s", got)
+	}
+	if err := e.c.Delete(t.Context(), e.node("n1")); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := e.allocate("n2"); got != "10.65.0.64/26" {
+		t.Fatalf("n2 was given %s", got)
+	}
+	made := edgeNode("n1", "berlin")
+	made.UID, made.Spec.PodCIDR = "second", renew()
+	if err := e.c.Create(t.Context(), made); err != nil {
+		t.Fatal(err)
+	}
+	e.a.Release(old)
+	if got, _ := e.allocate("n3"); got != "10.65.0.128/26" || len(e.a.renewed.AllOthers(&corev1.Node{})) != 0 {
+		t.Fatalf("n3 was given %s", got)
+	}
+	old.Name, old.UID = "n4", "n4"
+	e.allocate("n3")
+	if got := renew(); got != "10.65.0.192/26" {
+		t.Fatalf("podCIDR %s", got)
+	}
+	old.Name, old.UID = "n5", "n5"
+	if _, problem, err := e.a.Renew(t.Context(), old); err != nil || !strings.Contains(problem, "no free /26") {
+		t.Fatalf("%q %v", problem, err)
+	}
+}

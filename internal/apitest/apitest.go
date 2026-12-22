@@ -385,6 +385,12 @@ func (s *Server) answer(r *http.Request, res resource, req Request) (any, error)
 		return map[string]any{"apiVersion": res.GroupVersion().String(), "kind": res.kind + "List",
 			"metadata": map[string]any{"resourceVersion": strconv.Itoa(len(s.log))}, "items": items}, nil
 	case "delete":
+		var o metav1.DeleteOptions
+		if len(body) > 0 && json.Unmarshal(body, &o) == nil && o.Preconditions != nil {
+			if p := o.Preconditions; p.UID != nil && *p.UID != old.GetUID() || p.ResourceVersion != nil && *p.ResourceVersion != old.GetResourceVersion() {
+				return nil, conflict(res, req)
+			}
+		}
 		s.remove(res.GroupVersionResource, key)
 		return old, nil
 	case "patch":
@@ -447,10 +453,14 @@ func (s *Server) remove(res schema.GroupVersionResource, key string) {
 	}
 }
 
+func conflict(res resource, req Request) error {
+	return apierrors.NewConflict(res.GroupResource(), req.Name, errors.New("the object has been modified"))
+}
+
 // replace saves u over old: the status alone, or all but the status.
 func (s *Server) replace(res resource, old, u *unstructured.Unstructured, req Request) (any, error) {
 	if rv := u.GetResourceVersion(); rv != "" && rv != old.GetResourceVersion() {
-		return nil, apierrors.NewConflict(res.GroupResource(), req.Name, errors.New("the object has been modified"))
+		return nil, conflict(res, req)
 	}
 	if err := s.checkSigner(old, req); err != nil {
 		return nil, err
