@@ -246,8 +246,8 @@ func TestNamesAreInTheSuites(t *testing.T) {
 		}
 		for _, e := range exceptions(t) {
 			for _, name := range e.Tests {
-				if full[untagged(name)] == "" {
-					t.Errorf("%s: no such test: %s", v, name)
+				if there := full[untagged(name)] != ""; there != e.expected(v) {
+					t.Errorf("%s: %t that it has the test %s", v, there, name)
 				}
 			}
 		}

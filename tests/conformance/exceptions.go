@@ -4,6 +4,7 @@ import (
 	_ "embed"
 	"slices"
 
+	"k8s.io/apimachinery/pkg/util/version"
 	"sigs.k8s.io/yaml"
 )
 
@@ -14,12 +15,14 @@ var exceptionsYAML []byte
 type condition string
 
 const (
+	whenAlways      condition = "always"
 	whenSiteLocal   condition = "site-local"
 	whenUnreachable condition = "core-cannot-reach-pods"
 )
 
 // conditions tell whether each holds for a run.
 var conditions = map[condition]func(*meta) bool{
+	whenAlways:      func(*meta) bool { return true },
 	whenSiteLocal:   func(m *meta) bool { return m.SiteLocal },
 	whenUnreachable: func(m *meta) bool { return m.CoreReachesPods == "no" },
 }
@@ -29,8 +32,15 @@ type exception struct {
 	When     condition `json:"when"`
 	Reason   string    `json:"reason"`
 	Decision string    `json:"decision"`
-	// Tests are names as in Kubernetes 1.34; only the SIG of their tags counts.
+	// Since is the first Kubernetes version whose suite has the tests, "" for all that are tested.
+	Since string `json:"since,omitempty"`
+	// Tests are names as in Kubernetes 1.34, or Since; only the SIG of their tags counts.
 	Tests []string `json:"tests"`
+}
+
+// expected reports whether the suite of a Kubernetes version should have the tests.
+func (e *exception) expected(kubernetes string) bool {
+	return e.Since == "" || version.MustParseGeneric(kubernetes).AtLeast(version.MustParseGeneric(e.Since))
 }
 
 func loadExceptions() ([]exception, error) {

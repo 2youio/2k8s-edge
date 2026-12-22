@@ -8,7 +8,7 @@ all of them with every test pod on 2k8s-edge nodes.
 | Tests | 424 | 462 |
 | **Passed** | **420** | **454** |
 | Failed, listed exception (site-local endpoints) | 2 | 2 |
-| Failed, not settled yet (`generation` of a pod) | 2 | 6 |
+| Failed, listed exception (`generation` of a pod) | 2 | 6 |
 | Not run | 0 | 0 |
 
 This is not the Certified Kubernetes mark, which is given to whole distributions that pass every test.
@@ -51,7 +51,8 @@ spec, and `2k8s-hub` makes one: once a pod is bound to an edge node, the hub let
 evicted while the node is offline. The ephemeral containers and the resize are not what fails.
 
 It matters to a client that expects a new pod to have generation 1 rather than comparing `generation` with
-`observedGeneration`. Whether this becomes a listed exception or is avoided is still open.
+`observedGeneration`. The edit stays, as pods need it to live through an outage: a pod can opt out with the label or annotation
+`edge.2you.io/autonomy: "false"`.
 
 ## Results by group
 
@@ -397,8 +398,8 @@ It matters to a client that expects a new pod to have generation 1 rather than c
 | Downward API should provide hostIPs as an env var | passed | passed |
 | Downward API should provide pod UID as env vars | passed | passed |
 | Downward API should provide pod name, namespace and IP address as env vars | passed | passed |
-| Ephemeral Containers should update the ephemeral containers in an existing pod | **failed** | **failed** |
-| Ephemeral Containers will start an ephemeral container in an existing pod | **failed** | **failed** |
+| Ephemeral Containers should update the ephemeral containers in an existing pod | failed, excepted | failed, excepted |
+| Ephemeral Containers will start an ephemeral container in an existing pod | failed, excepted | failed, excepted |
 | ImageVolume should succeed with pod and pull policy of Always | – | passed |
 | InitContainer should invoke init containers on a RestartAlways pod | passed | passed |
 | InitContainer should invoke init containers on a RestartNever pod | passed | passed |
@@ -416,13 +417,13 @@ It matters to a client that expects a new pod to have generation 1 rather than c
 | Node Lifecycle should run through the lifecycle of a node | passed | passed |
 | Pod InPlace Resize Container burstable pods - extended 6 containers - various operations performed (including adding limits and requests) | – | passed |
 | Pod InPlace Resize Container burstable pods - extended resize with equivalents | – | passed |
-| Pod InPlace Resize Container resize pod via the replace endpoint | – | **failed** |
+| Pod InPlace Resize Container resize pod via the replace endpoint | – | failed, excepted |
 | PodTemplates should delete a collection of pod templates | passed | passed |
 | PodTemplates should replace a pod template | passed | passed |
 | PodTemplates should run the lifecycle of PodTemplates | passed | passed |
-| Pods Extended (pod generation) Pod Generation custom-set generation on new pods and graceful delete | – | **failed** |
-| Pods Extended (pod generation) Pod Generation issue 500 podspec updates and verify generation and observedGeneration eventually converge | – | **failed** |
-| Pods Extended (pod generation) Pod Generation pod generation should start at 1 and increment per update | – | **failed** |
+| Pods Extended (pod generation) Pod Generation custom-set generation on new pods and graceful delete | – | failed, excepted |
+| Pods Extended (pod generation) Pod Generation issue 500 podspec updates and verify generation and observedGeneration eventually converge | – | failed, excepted |
+| Pods Extended (pod generation) Pod Generation pod generation should start at 1 and increment per update | – | failed, excepted |
 | Pods Extended Pods Set QOS Class should be set on Pods with matching resource requests and limits for memory and cpu | passed | passed |
 | Pods should allow activeDeadlineSeconds to be updated | passed | passed |
 | Pods should be submitted and removed | passed | passed |

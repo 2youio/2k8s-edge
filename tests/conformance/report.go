@@ -87,6 +87,9 @@ func judge(r *run, all []exception) *verdict {
 		}
 	}
 	for _, e := range all {
+		if !e.expected(r.Kubernetes) {
+			continue
+		}
 		for _, name := range e.Tests {
 			if !there[untagged(name)] && !slices.Contains(v.gone, name) {
 				v.gone = append(v.gone, name)

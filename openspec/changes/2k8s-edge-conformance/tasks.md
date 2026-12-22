@@ -21,5 +21,5 @@
 
 - [x] 4.1 `quick` in CI on kind 1.37, as a job that must pass: 9 passed, 0 failed
 - [x] 4.2 `conformance` and `serial` on two edge nodes of one site (workflow `conformance`, with routes between the nodes' pods in place of a CNI that connects them). Not on core nodes: only a test that fails on the edge for no clear reason is run on ordinary nodes too
-- [ ] 4.3 Settle each failure: fixed, or an exception with its reason. Open: `generation` is one higher than 2 tests of 1.34 and 6 of 1.37 expect, as the hub lengthens tolerations of bound pods (`docs/conformance.md`)
+- [x] 4.3 Settle each failure: fixed, or an exception with its reason. None was a fault; `generation` (D7) and site-local endpoints (D6) are exceptions
 - [ ] 4.4 The full run before a release
