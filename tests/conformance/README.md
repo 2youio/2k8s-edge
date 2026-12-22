@@ -87,11 +87,15 @@ go run ./tests/conformance compare conformance-results/<run> conformance-results
 
 ### Site-local endpoints
 
-An edge node uses only the endpoints of its own site, so tests that write
-EndpointSlices without a node fail by design. A Service can opt out with the label
-`service.2you.io/site-local: "false"`, but the suite does not set it and there is no
-such switch for a namespace. `-site-local off` turns the filter off on the nodes under
-test instead. Run once with `on` and once with `off`, and compare.
+An edge node uses only the endpoints of its own site, and those that are on no node and in no zone, as some tests write
+them. All nodes under test are in one site, so no test should notice; `-site-local off` turns the filter off on them, to
+see whether a failure comes from it.
+
+### How long pods stay on a lost node
+
+By default pods stay on an edge node for as long as it is offline. For that the hub changes each pod once, and six tests find
+its `generation` one too high: exceptions. With `edge.2you.io/autonomy-seconds=300` on the nodes, Kubernetes' own
+limit, the hub changes nothing and these tests must pass. The workflow runs the profile `conformance` both ways.
 
 ### The published results
 

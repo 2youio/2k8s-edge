@@ -9,13 +9,16 @@ on:
       profiles:
         description: Profiles, a JSON list
         default: '["conformance", "serial"]'
+      autonomy:
+        description: Seconds that pods stay on a lost node, a JSON list; "" is the default, without a limit
+        default: '["", "300"]'
 
 permissions:
   contents: read
 
 jobs:
   conformance:
-    name: ${{ matrix.profile }} ${{ matrix.kubernetes }}
+    name: ${{ matrix.profile }} ${{ matrix.kubernetes }}${{ matrix.autonomy && format(', autonomy {0} s', matrix.autonomy) || '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 260
     strategy:
@@ -23,6 +26,9 @@ jobs:
       matrix:
         kubernetes: ${{ fromJSON(inputs.kubernetes) }}
         profile: ${{ fromJSON(inputs.profiles) }}
+        autonomy: ${{ fromJSON(inputs.autonomy) }}
+        exclude: # no serial test depends on it
+          - {profile: serial, autonomy: '300'}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -40,6 +46,9 @@ jobs:
         timeout-minutes: 30
         env:
           LOGS: ${{ runner.temp }}/logs
+      - name: Limit how long pods stay
+        if: matrix.autonomy
+        run: kubectl --kubeconfig dist/kubeconfig label node edge-1 edge-2 edge.2you.io/autonomy-seconds=${{ matrix.autonomy }}
       - name: The profile ${{ matrix.profile }}
         timeout-minutes: 215
         run: |
@@ -60,6 +69,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ matrix.profile }}-${{ matrix.kubernetes }}
+          name: ${{ matrix.profile }}-${{ matrix.kubernetes }}${{ matrix.autonomy && format('-autonomy-{0}', matrix.autonomy) || '' }}
           path: ${{ runner.temp }}/logs
           retention-days: 30

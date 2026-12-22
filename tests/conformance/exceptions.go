@@ -15,15 +15,14 @@ var exceptionsYAML []byte
 type condition string
 
 const (
-	whenAlways      condition = "always"
-	whenSiteLocal   condition = "site-local"
+	whenAutonomy    condition = "autonomy"
 	whenUnreachable condition = "core-cannot-reach-pods"
 )
 
 // conditions tell whether each holds for a run.
 var conditions = map[condition]func(*meta) bool{
-	whenAlways:      func(*meta) bool { return true },
-	whenSiteLocal:   func(m *meta) bool { return m.SiteLocal },
+	// Kubernetes gives pods 300 seconds; the hub changes only a shorter limit than the node's.
+	whenAutonomy:    func(m *meta) bool { return m.AutonomySeconds == nil || *m.AutonomySeconds > 300 },
 	whenUnreachable: func(m *meta) bool { return m.CoreReachesPods == "no" },
 }
 

@@ -21,5 +21,5 @@
 
 - [x] 4.1 `quick` in CI on kind 1.37, as a job that must pass: 9 passed, 0 failed
 - [x] 4.2 `conformance` and `serial` on two edge nodes of one site (workflow `conformance`, with routes between the nodes' pods in place of a CNI that connects them). Not on core nodes: only a test that fails on the edge for no clear reason is run on ordinary nodes too
-- [x] 4.3 Settle each failure: fixed, or an exception with its reason. None was a fault; `generation` (D7) and site-local endpoints (D6) are exceptions
+- [x] 4.3 Settle each failure: fixed, or an exception with its reason. `generation` (D7) is an exception, unless pods stay for 300 s at most; endpoints with neither node nor zone are shown now (D6)
 - [ ] 4.4 The full run before a release

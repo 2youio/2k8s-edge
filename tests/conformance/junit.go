@@ -133,6 +133,9 @@ func (r *run) title() string {
 	if r.Target == kind2k8sEdge && !r.SiteLocal {
 		t += ", site-local off"
 	}
+	if r.AutonomySeconds != nil {
+		t += fmt.Sprintf(", autonomy %d s", *r.AutonomySeconds)
+	}
 	return t + ", " + r.Started.Format("2006-01-02 15:04")
 }
 

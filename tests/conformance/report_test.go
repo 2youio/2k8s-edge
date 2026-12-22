@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"k8s.io/utils/ptr"
 )
 
 // dryRun is what e2e.test v1.34.13 wrote for the profile conformance with --dry-run, less most of
@@ -24,11 +26,12 @@ func dryRun(t testing.TB) []byte {
 }
 
 const (
-	slices2 = "[sig-network] EndpointSlice should support a Service with multiple ports specified in multiple EndpointSlices [Conformance]"
-	proxy   = "[sig-network] Proxy version v1 should proxy through a service and a pod [Conformance]"
-	token   = "[sig-auth] ServiceAccounts should mount an API token into pods [Conformance]"
-	secret  = "[sig-storage] Secrets should be consumable from pods in volume [NodeConformance] [Conformance]"
-	basic   = "[sig-network] Services should serve a basic endpoint from pods [Conformance]"
+	slices2   = "[sig-network] EndpointSlice should support a Service with multiple ports specified in multiple EndpointSlices [Conformance]"
+	proxy     = "[sig-network] Proxy version v1 should proxy through a service and a pod [Conformance]"
+	token     = "[sig-auth] ServiceAccounts should mount an API token into pods [Conformance]"
+	secret    = "[sig-storage] Secrets should be consumable from pods in volume [NodeConformance] [Conformance]"
+	ephemeral = "[sig-node] Ephemeral Containers [NodeConformance] should update the ephemeral containers in an existing pod [Conformance]"
+	basic     = "[sig-network] Services should serve a basic endpoint from pods [Conformance]"
 )
 
 // record is a finished run of the profile conformance whose results are in a directory, with some
@@ -89,7 +92,7 @@ func exceptions(t *testing.T) []exception {
 }
 
 func TestReport(t *testing.T) {
-	r := record(t, edgeRun(true), map[string]status{secret: failed, slices2: failed, basic: notRun})
+	r := record(t, edgeRun(true), map[string]status{secret: failed, ephemeral: failed, basic: notRun})
 	text, ok := report(r, exceptions(t))
 	if ok {
 		t.Error("the run passed")
@@ -97,7 +100,7 @@ func TestReport(t *testing.T) {
 	for heading, test := range map[string]string{
 		"Failures (1)":                   secret + ": why",
 		"Not run (1)":                    basic + ": why",
-		"Failures that are excepted (1)": slices2,
+		"Failures that are excepted (1)": ephemeral,
 		"Exceptions no longer needed":    proxy + ": remove it",
 		"Tests that KubeEdge's own conformance run leaves out": token + ": passed here, skipped by KubeEdge",
 	} {
@@ -110,7 +113,7 @@ func TestReport(t *testing.T) {
 	}
 
 	// Only exceptions fail: good. With the conditions gone, the same results are not.
-	r = record(t, edgeRun(true), map[string]status{slices2: failed, proxy: failed})
+	r = record(t, edgeRun(true), map[string]status{ephemeral: failed, proxy: failed})
 	if text, ok = report(r, exceptions(t)); !ok {
 		t.Errorf("exceptions fail the run:\n%s", text)
 	}
@@ -118,18 +121,18 @@ func TestReport(t *testing.T) {
 	if text, ok = report(r, exceptions(t)); ok || !has(text, "Failures (1)", proxy) {
 		t.Errorf("an exception held without its condition:\n%s", text)
 	}
-	r.SiteLocal = false
-	if text, ok = report(r, exceptions(t)); ok || !has(text, "Failures (2)", slices2) {
+	r.AutonomySeconds = ptr.To[int64](300)
+	if text, ok = report(r, exceptions(t)); ok || !has(text, "Failures (2)", ephemeral) {
 		t.Errorf("an exception held without its condition:\n%s", text)
 	}
-	r.CoreReachesPods, r.SiteLocal, r.Target = "no", true, kindKubeEdge
-	if text, ok = report(r, exceptions(t)); ok || !has(text, "Failures (2)", slices2) {
+	r.CoreReachesPods, r.AutonomySeconds, r.Target = "no", nil, kindKubeEdge
+	if text, ok = report(r, exceptions(t)); ok || !has(text, "Failures (2)", ephemeral) {
 		t.Errorf("an exception held for KubeEdge nodes:\n%s", text)
 	}
 }
 
 func TestReportGoneException(t *testing.T) {
-	ex := []exception{{When: whenSiteLocal, Reason: "r", Decision: "d", Tests: []string{"[sig-x] was here [Conformance]"}}}
+	ex := []exception{{When: whenAutonomy, Reason: "r", Decision: "d", Tests: []string{"[sig-x] was here [Conformance]"}}}
 	r := record(t, edgeRun(false), nil)
 	if text, ok := report(r, ex); !ok || !has(text, "Exceptions for tests the suite does not have (1)", "was here") {
 		t.Errorf("%t:\n%s", ok, text)
@@ -410,7 +413,7 @@ func TestFlags(t *testing.T) {
 }
 
 func TestTable(t *testing.T) {
-	old := record(t, edgeRun(false), map[string]status{slices2: failed, secret: failed, basic: notRun})
+	old := record(t, edgeRun(false), map[string]status{ephemeral: failed, secret: failed, basic: notRun})
 	newer := record(t, edgeRun(false), nil)
 	newer.Kubernetes = "v1.37.0"
 	tagged := newer.results[secret]
@@ -421,7 +424,7 @@ func TestTable(t *testing.T) {
 	for _, want := range []string{
 		"| Passed | v1.34.13 | v1.37.0 |\n|---|---|---|\n",
 		"\n### sig-storage\n\n| Test | v1.34.13 | v1.37.0 |\n",
-		"| EndpointSlice should support a Service with multiple ports specified in multiple EndpointSlices | failed, excepted | passed |",
+		"| Ephemeral Containers should update the ephemeral containers in an existing pod | failed, excepted | passed |",
 		"| Secrets should be consumable from pods in volume | **failed** | passed |",
 		"| Services should serve a basic endpoint from pods | not run | passed |",
 		"| ServiceAccounts should mount an API token into pods | passed | – |",

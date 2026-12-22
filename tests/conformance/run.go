@@ -31,8 +31,9 @@ type meta struct {
 	Profile    string   `json:"profile"`
 	Focus      string   `json:"focus"`
 	Skip       string   `json:"skip,omitempty"`
-	// SiteLocal and CoreReachesPods are the conditions of exceptions.
-	SiteLocal       bool      `json:"siteLocal"`
+	SiteLocal  bool     `json:"siteLocal"`
+	// AutonomySeconds, nil without a limit, and CoreReachesPods are the conditions of exceptions.
+	AutonomySeconds *int64    `json:"autonomySeconds,omitempty"`
 	CoreReachesPods string    `json:"coreReachesPods,omitempty"`
 	Started         time.Time `json:"started"`
 	Ended           time.Time `json:"ended"`
@@ -146,7 +147,7 @@ func (c *cluster) prepare(ctx context.Context, o options) (*meta, *plan, error) 
 	}
 	m := &meta{ID: newID(), Cluster: string(system.UID), Kubernetes: version, Image: o.suiteImage, Target: o.target,
 		Site: p.site, Nodes: p.targetNames(), Profile: o.profile.name, Focus: o.profile.focus, Skip: o.profile.skip,
-		SiteLocal: p.siteLocal, CoreReachesPods: o.coreReachesPods, Started: time.Now().UTC(), Notes: append(p.notes, at...)}
+		SiteLocal: p.siteLocal, AutonomySeconds: p.autonomySeconds, CoreReachesPods: o.coreReachesPods, Started: time.Now().UTC(), Notes: append(p.notes, at...)}
 	if m.Image == "" {
 		m.Image = suiteRepository + ":" + version
 	}

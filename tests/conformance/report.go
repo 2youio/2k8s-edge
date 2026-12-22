@@ -109,7 +109,11 @@ func report(r *run, all []exception) (string, bool) {
 	t.line("- run %s, profile %s, %s, Kubernetes %s", r.ID, r.Profile, r.Ended.Sub(r.Started).Round(time.Second), r.Kubernetes)
 	t.line("- nodes: %s%s", strings.Join(r.Nodes, ", "), either(r.Site != "", ", site "+r.Site, ""))
 	if r.Target == kind2k8sEdge {
-		t.line("- site-local endpoints: %s; core nodes reach the pods: %s", either(r.SiteLocal, "on", "off"), r.CoreReachesPods)
+		autonomy := "no limit"
+		if r.AutonomySeconds != nil {
+			autonomy = fmt.Sprintf("%d seconds", *r.AutonomySeconds)
+		}
+		t.line("- site-local endpoints: %s; autonomy: %s; core nodes reach the pods: %s", either(r.SiteLocal, "on", "off"), autonomy, r.CoreReachesPods)
 	}
 	t.line("- %s", v.counts())
 	for _, node := range slices.Sorted(maps.Keys(r.PodsByNode)) {

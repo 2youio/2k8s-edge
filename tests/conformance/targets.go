@@ -44,6 +44,7 @@ type plan struct {
 	suite           []string // core nodes the suite's own pod may run on
 	site            string
 	siteLocal       bool
+	autonomySeconds *int64 // the longest of the targets', nil without a limit
 	notes           []string
 }
 
@@ -105,6 +106,7 @@ func choose(all []corev1.Node, o options) (*plan, error) {
 			return nil, err
 		}
 	}
+	p.autonomySeconds = longestAutonomy(p.targets)
 	// The suite's own pod runs on a core node, not under test if there is one.
 	if p.suite = coreReady(p.others); len(p.suite) == 0 {
 		p.suite = coreReady(p.targets)
@@ -128,6 +130,20 @@ func (p *plan) chooseSiteLocal(flag string) error {
 		return errors.New("the nodes are in no site, so each sees only its own endpoints: give them a site, or use -site-local=off")
 	}
 	return nil
+}
+
+func longestAutonomy(targets []corev1.Node) *int64 {
+	var longest *int64
+	for i := range targets {
+		s := nodes.AutonomySeconds(&targets[i])
+		if s == nil {
+			return nil
+		}
+		if longest == nil || *s > *longest {
+			longest = s
+		}
+	}
+	return longest
 }
 
 // siteLocal reports whether a node filters endpoints: it does unless told not to.

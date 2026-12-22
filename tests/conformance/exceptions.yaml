@@ -1,13 +1,12 @@
 # Conformance tests that may fail on 2k8s-edge nodes. They run all the same: one that passes is
 # reported, to be removed here. An exception holds only when its condition does:
-#   always                  on every 2k8s-edge node
-#   site-local              the site-local endpoint filter is on for the nodes
+#   autonomy                pods may stay on the nodes for more than 300 s of an outage, or without a limit
 #   core-cannot-reach-pods  the run was started with -core-reaches-pods=no
 # Names are those of Kubernetes 1.34, or of "since" for later tests; of their tags only the SIG counts. The decisions are in openspec/reference/2k8s-edge.
-# Those of always and site-local are seen in the full runs, see docs/conformance.md. The others are from reading the tests: CI runs with
+# Those of autonomy are seen in the full runs, see docs/conformance.md. The others are from reading the tests: CI runs with
 # -core-reaches-pods yes.
 
-- when: always
+- when: autonomy
   decision: D7
   reason: >-
     The test expects a certain metadata.generation and finds one more: 2k8s-hub lengthens the tolerations of a pod once it is bound to an edge node, so that an outage does not evict it, and the apiserver counts that change.
@@ -15,7 +14,7 @@
     - '[sig-node] Ephemeral Containers [NodeConformance] should update the ephemeral containers in an existing pod [Conformance]'
     - '[sig-node] Ephemeral Containers [NodeConformance] will start an ephemeral container in an existing pod [Conformance]'
 
-- when: always
+- when: autonomy
   since: "1.35"
   decision: D7
   reason: >-
@@ -25,14 +24,6 @@
     - '[sig-node] Pods Extended (pod generation) Pod Generation custom-set generation on new pods and graceful delete [Conformance]'
     - '[sig-node] Pods Extended (pod generation) Pod Generation issue 500 podspec updates and verify generation and observedGeneration eventually converge [MinimumKubeletVersion:1.34] [Conformance]'
     - '[sig-node] Pods Extended (pod generation) Pod Generation pod generation should start at 1 and increment per update [MinimumKubeletVersion:1.34] [Conformance]'
-
-- when: site-local
-  decision: D6
-  reason: >-
-    The test writes EndpointSlices with no node and no zone, so the site-local filter drops them and the Service has no endpoints on the edge.
-  tests:
-    - '[sig-network] EndpointSlice should support a Service with multiple endpoint IPs specified in multiple EndpointSlices [Conformance]'
-    - '[sig-network] EndpointSlice should support a Service with multiple ports specified in multiple EndpointSlices [Conformance]'
 
 - when: core-cannot-reach-pods
   decision: D17
