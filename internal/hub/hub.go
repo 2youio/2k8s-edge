@@ -259,7 +259,7 @@ func (h *Hub) lowest() bool { return slices.Min(h.reg.Hubs()) == h.cfg.Name }
 func (h *Hub) serveEdgeStream(hd tunnel.Header, st net.Conn) {
 	if hd.Target != tunnel.TargetAPIServer {
 		label := hd.Target
-		if label != tunnel.TargetKubelet && label != tunnel.TargetControl {
+		if label != tunnel.TargetKubelet && label != tunnel.TargetPod && label != tunnel.TargetControl {
 			label = "other" // the edge must not grow the metric
 		}
 		h.m.StreamsRefused.WithLabelValues(label).Inc()
@@ -275,16 +275,16 @@ func (h *Hub) serveEdgeStream(hd tunnel.Header, st net.Conn) {
 		return c, nil
 	})
 	if err == nil {
-		h.splice("edge_to_core", st, up)
+		h.splice("edge_to_core", tunnel.Splice, st, up)
 	}
 }
 
 // splice copies between an edge-side and a core-side conn, counting both ways.
-func (h *Hub) splice(direction string, edge, core net.Conn) {
+func (h *Hub) splice(direction string, splice tunnel.Splicer, edge, core net.Conn) {
 	g := h.m.StreamsOpen.WithLabelValues(direction)
 	g.Inc()
 	defer g.Dec()
-	tunnel.Splice(edge, core, h.m.Bytes.WithLabelValues("up"), h.m.Bytes.WithLabelValues("down"))
+	splice(edge, core, h.m.Bytes.WithLabelValues("up"), h.m.Bytes.WithLabelValues("down"))
 }
 
 // hold has Drain wait for a stream, counted in n, until release is called.
@@ -305,7 +305,7 @@ func (h *Hub) dialLocal(ctx context.Context, hd tunnel.Header) (net.Conn, error)
 	if t == nil {
 		return nil, ErrNotConnected
 	}
-	return tunnel.Open(ctx, t.sess, tunnel.Header{Target: hd.Target})
+	return tunnel.Open(ctx, t.sess, tunnel.Header{Target: hd.Target, Addr: hd.Addr})
 }
 
 // localTunnel returns the node's tunnel, nil if this hub does not hold it.
@@ -342,7 +342,7 @@ func (h *Hub) spliceToEdge(hd tunnel.Header, edge, core net.Conn) {
 	if t := h.localTunnel(hd.Node); t != nil && !hd.Expendable {
 		defer h.hold(&t.streams)()
 	}
-	h.splice("core_to_edge", edge, core)
+	h.splice("core_to_edge", hd.Splice(), edge, core)
 }
 
 // peerSession returns the connection to a peer hub, nil while there is none.
@@ -356,7 +356,7 @@ func (h *Hub) peerSession(peer string) *yamux.Session {
 }
 
 // Drain stops taking tunnels and closes the held ones spread evenly over d (T4), those
-// with streams last; then it waits for the rest of d while streams to kubelets are open.
+// with streams last; then it waits for the rest of d while streams to kubelets and pods are open.
 // If ctx ends first, what is left is closed at once.
 func (h *Hub) Drain(ctx context.Context, d time.Duration) {
 	list := h.stopTaking()

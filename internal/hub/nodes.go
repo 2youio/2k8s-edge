@@ -19,7 +19,7 @@ import (
 	"github.com/2youio/2k8s-edge/internal/controller/nodes"
 )
 
-// NodeWatch knows every Node's age, edge label, InternalIP and kubelet port. It is apart from the
+// NodeWatch knows every Node's age, edge label, InternalIP, kubelet port and podCIDRs. It is apart from the
 // controllers' cache, which only the leading hub has.
 type NodeWatch struct {
 	client   kubernetes.Interface
@@ -67,6 +67,7 @@ func slim(o any) (any, error) {
 		out.Status.Addresses = []corev1.NodeAddress{{Type: corev1.NodeInternalIP, Address: ip}}
 	}
 	out.Status.DaemonEndpoints = n.Status.DaemonEndpoints
+	out.Spec.PodCIDRs = n.Spec.PodCIDRs
 	return out, nil
 }
 

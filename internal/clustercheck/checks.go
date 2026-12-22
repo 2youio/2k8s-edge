@@ -19,12 +19,14 @@ import (
 	edgev1 "github.com/2youio/2k8s-edge/api/edge/v1alpha1"
 	"github.com/2youio/2k8s-edge/internal/controller/csr"
 	"github.com/2youio/2k8s-edge/internal/pki"
+	"github.com/2youio/2k8s-edge/internal/podway"
 	"github.com/2youio/2k8s-edge/internal/redirect"
 )
 
 // The conditions.
 const (
 	KubeletAccess    corev1.PodConditionType = "edge.2you.io/KubeletAccess"
+	PodAccess        corev1.PodConditionType = "edge.2you.io/PodAccess"
 	NodeCertificates corev1.PodConditionType = "edge.2you.io/NodeCertificates"
 	PodCertificates  corev1.PodConditionType = "edge.2you.io/PodCertificates"
 	Authorization    corev1.PodConditionType = "edge.2you.io/Authorization"
@@ -47,6 +49,20 @@ func Redirect(port uint16) Check {
 			return ok(message + ", by IPv4 alone: edge nodes with an IPv6 InternalIP cannot be reached. See the log of the container redirect")
 		}
 		return ok(message + unseen)
+	}}
+}
+
+// Pods checks that what this host dials at pods of edge nodes arrives at this hub, if it is to.
+func Pods(c podway.Config) Check {
+	return Check{Type: PodAccess, Run: func(ctx context.Context) Result {
+		if len(c.Ranges) == 0 {
+			return unknown("TurnedOff", "webhooks, aggregated APIs and proxies do not reach pods on edge nodes: --pod-ranges is not set")
+		}
+		if err := redirect.Probe(ctx, c.Probe().Addr().String(), c.Port); err != nil {
+			return missing("NoWay", "webhooks, aggregated APIs and proxies do not reach pods on edge nodes: a connection that this host opens as if to such a pod does not arrive at 2k8s-hub: %v. "+
+				"See the log of the container redirect", err)
+		}
+		return ok("what this host dials at pods of edge nodes arrives at 2k8s-hub")
 	}}
 }
 

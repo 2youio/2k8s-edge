@@ -275,7 +275,7 @@ func TestRBAC(t *testing.T) {
 	tunneltest.Eventually(t, func() bool {
 		return nodes.Condition(c.node("edge-1"), hub.ConditionEdgeConnected) != nil
 	})
-	want := map[corev1.PodConditionType]string{clustercheck.KubeletAccess: "NoRedirect", clustercheck.NodeCertificates: "NoneAsked", clustercheck.PodCertificates: "NoCA", clustercheck.Authorization: "OK"}
+	want := map[corev1.PodConditionType]string{clustercheck.KubeletAccess: "NoRedirect", clustercheck.PodAccess: "TurnedOff", clustercheck.NodeCertificates: "NoneAsked", clustercheck.PodCertificates: "NoCA", clustercheck.Authorization: "OK"}
 	tunneltest.Eventually(t, func() bool { return maps.Equal(conditions(), want) })
 	if _, body := c.get("/metrics"); !strings.Contains(body, `edge_hub_cluster_check{check="edge.2you.io/KubeletAccess"} 0`) {
 		t.Error("the check is not in the metrics")

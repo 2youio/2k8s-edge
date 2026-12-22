@@ -108,6 +108,8 @@ func serve(ctx context.Context, args []string) error {
 	tunnelConfig.Handlers = map[string]tunnel.StreamHandler{tunnel.TargetKubelet: tunnel.ToLocal(func() (string, error) {
 		return agent.KubeletAddress(*agentDir) // which an upgrade can change
 	})}
+	localPods := podaccess.NewPods()
+	tunnelConfig.Handlers[tunnel.TargetPod] = localPods.Serve
 	tun := tunnel.NewClient(tunnelConfig)
 	apiserver, transport, err := af.transport(tun)
 	if err != nil {
@@ -189,7 +191,7 @@ func serve(ctx context.Context, args []string) error {
 		})
 	})
 	wg.Go(func() { docs.Run(agentCtx, c) })
-	wg.Go(func() { watchSite(agentCtx, c, pods, ln.Addr().String(), kubelet, restored) })
+	wg.Go(func() { watchNode(agentCtx, c, pods, localPods, ln.Addr().String(), kubelet, restored) })
 	expiry := []expiring{kubeletExpiry(kubelet)}
 	if pods.On() {
 		expiry = append(expiry, podsExpiry(pods.Certificate))
@@ -198,7 +200,7 @@ func serve(ctx context.Context, args []string) error {
 	wg.Go(func() { pods.Run(agentCtx, c.Stored, nodeClient, api, serveHTTP) })
 	defer wg.Wait()
 	defer stopAgent()
-	srv := &http.Server{Handler: withMetrics(api, expiry), TLSConfig: tunnel.ServerTLS(certs.Get, clientCAs), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
+	srv := &http.Server{Handler: withMetrics(api, expiry, localPods.Refused), TLSConfig: tunnel.ServerTLS(certs.Get, clientCAs), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
 	srv.RegisterOnShutdown(c.EndWatches)
 	return serveHTTP(ctx, ln, srv)
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"flag"
 	"os"
 	"path/filepath"
 	"slices"
@@ -9,6 +10,7 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/yaml"
@@ -58,6 +60,32 @@ func TestManifest(t *testing.T) {
 		t.Errorf("the hub has rights on the host: %+v", hubC.SecurityContext)
 	}
 	checkRedirect(t, pod)
+	checkSockets(t, pod)
+}
+
+// checkSockets: the hub gets its connections to pods from the redirect, with the same ranges.
+func checkSockets(t *testing.T, pod corev1.PodSpec) {
+	t.Helper()
+	hubC, redirectC := pod.Containers[0], pod.InitContainers[0]
+	ranges := func(c corev1.Container) *corev1.EnvVarSource {
+		i := slices.IndexFunc(c.Env, func(e corev1.EnvVar) bool { return e.Name == "POD_RANGES" })
+		if i < 0 {
+			t.Fatalf("%s has no POD_RANGES", c.Name)
+		}
+		return c.Env[i].ValueFrom
+	}
+	if a, b := ranges(hubC), ranges(redirectC); !equality.Semantic.DeepEqual(a, b) || !*a.ConfigMapKeyRef.Optional {
+		t.Errorf("ranges %+v, %+v", a, b)
+	}
+	socket := filepath.Dir(podFlags(flag.NewFlagSet("", flag.ContinueOnError)).Socket)
+	for _, c := range []corev1.Container{hubC, redirectC} {
+		if len(c.VolumeMounts) != 1 || c.VolumeMounts[0].MountPath != socket || c.VolumeMounts[0].Name != pod.Volumes[0].Name {
+			t.Errorf("%s does not have %s: %+v", c.Name, socket, c.VolumeMounts)
+		}
+	}
+	if pod.Volumes[0].EmptyDir == nil || *pod.SecurityContext.FSGroup != *pod.SecurityContext.RunAsGroup {
+		t.Errorf("the hub cannot use the socket: %+v", pod.SecurityContext)
+	}
 }
 
 // checkPlace: the hub runs beside every apiserver, and not on edge nodes, those too that it has

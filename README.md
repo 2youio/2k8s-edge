@@ -24,7 +24,7 @@ what is described here are still being built, and flags, formats and APIs still 
      on the core acts for the edge with rights of its own.
    - TLS runs from end to end. The tunnel carries it and cannot read it.
    - Edge nodes only dial out, and the core reaches nothing on them but the kubelet, which checks
-     who is asking.
+     who is asking, and, if you turn it on, their pods.
    - A cached answer goes only to the identity it was given to, offline too.
    - Every component has the fewest rights it can work with, tested against the calls it makes, and
      binaries are installed only if they match the sums the cluster holds.

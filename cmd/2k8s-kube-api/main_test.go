@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hashicorp/yamux"
 	authnv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
@@ -622,4 +623,58 @@ func setArg(t *testing.T, args []string, flag, value string) {
 		t.Fatalf("no %s in %q", flag, args)
 	}
 	args[i+1] = value
+}
+
+// proxyHub puts a hub in the place of the edge's that serves its streams, and gives the sessions.
+func (e *edge) proxyHub(sessions chan<- *yamux.Session) (stop func()) {
+	e.t.Helper()
+	hubCA := tunneltest.NewCA(e.t, "hub-ca")
+	apiserver := e.apiserver.Listener.Addr().String()
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := tunnel.Upgrade(w, r)
+		if err != nil {
+			return
+		}
+		s := tunnel.ServerSession(conn)
+		defer s.Close()
+		select {
+		case sessions <- s:
+		default:
+		}
+		_ = tunnel.Serve(s, tunnel.ToLocal(func() (string, error) { return apiserver, nil }))
+	}))
+	srv.TLS = &tls.Config{Certificates: []tls.Certificate{hubCA.Issue(e.t, tunneltest.Localhost("hub")).TLS}}
+	srv.StartTLS()
+	setArg(e.t, e.args, "-hub-url", "wss://"+srv.Listener.Addr().String()+tunnel.Path)
+	setArg(e.t, e.args, "-hub-ca", tunneltest.Write(e.t, e.dir, "proxy-hub-ca.crt", hubCA.PEM))
+	return srv.Close
+}
+
+// The core reaches pods of this node, which it knows from the apiserver, and nothing else of it.
+func TestCoreReachesPods(t *testing.T) {
+	e := newEdge(t)
+	e.join()
+	e.api.Change(func() { e.api.Authorize = nil })
+	e.api.Put(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "a", Name: "odd"}, Spec: corev1.PodSpec{NodeName: "edge-1"},
+		Status: corev1.PodStatus{Phase: corev1.PodRunning, PodIPs: []corev1.PodIP{{IP: "127.0.0.1"}}}})
+	e.api.Put(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "a", Name: "elsewhere"}, Spec: corev1.PodSpec{NodeName: "edge-2"},
+		Status: corev1.PodStatus{Phase: corev1.PodRunning, PodIPs: []corev1.PodIP{{IP: "10.112.0.5"}}}})
+	sessions := make(chan *yamux.Session, 1)
+	e.t.Cleanup(e.proxyHub(sessions))
+	e.start()
+	s := <-sessions
+	ask := func(addr string) string {
+		_, err := tunnel.Open(t.Context(), s, tunnel.Header{Target: tunnel.TargetPod, Addr: addr})
+		if err == nil {
+			return "reached"
+		}
+		return err.Error()
+	}
+	// That the address is the host's is only looked at for one that a pod has.
+	tunneltest.EventuallyWithin(t, 30*time.Second, func() bool { return strings.Contains(ask("127.0.0.1:22"), "127.0.0.1 is an address of the host") })
+	for _, addr := range []string{"10.112.0.5:80", "192.0.2.1:22"} {
+		if got := ask(addr); !strings.Contains(got, "no pod of this node has the address") {
+			t.Errorf("%s: %s", addr, got)
+		}
+	}
 }

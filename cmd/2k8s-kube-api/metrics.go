@@ -28,8 +28,9 @@ func podsExpiry(load certLoader) expiring {
 }
 
 // withMetrics is next with the metrics at metricsPath, for anyone who can connect.
-func withMetrics(next http.Handler, certs []expiring) http.Handler {
+func withMetrics(next http.Handler, certs []expiring, more ...prometheus.Collector) http.Handler {
 	reg := prometheus.NewRegistry()
+	reg.MustRegister(more...)
 	reg.MustRegister(prometheus.CollectorFunc(func(ch chan<- prometheus.Metric) {
 		for _, c := range certs {
 			if cert, err := c.load(); err == nil {

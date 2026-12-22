@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"sync"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -19,7 +20,7 @@ import (
 )
 
 // restoreSite sets the view by the Node as last stored, so that a start offline has the site.
-// With none stored only the node's own endpoints are shown until watchSite has it.
+// With none stored only the node's own endpoints are shown until watchNode has it.
 func restoreSite(c *cache.Cache, pods *podaccess.Access, node string) {
 	obj, err := c.Stored(cache.Identity(edgev1.NodeUserPrefix+node), corev1.SchemeGroupVersion.WithResource("nodes"), "", node)
 	n, ok := obj.(*corev1.Node)
@@ -34,11 +35,11 @@ func restoreSite(c *cache.Cache, pods *podaccess.Access, node string) {
 	c.SetView(pods.View(sitelocal.Of(n)))
 }
 
-// watchSite keeps the view current until ctx ends. It watches the Node through the local
-// listener, so that it is stored for restoreSite and the kubelet's own watch is shared.
-// restored tells that restoreSite was called.
-func watchSite(ctx context.Context, c *cache.Cache, pods *podaccess.Access, listen string, cert certLoader, restored bool) {
-	node, err := awaitNode(ctx, "site-local", cert)
+// watchNode keeps the view and local, the pods of the node, current until ctx ends. It watches
+// through the local listener, so that the Node is stored for restoreSite and the kubelet's own
+// watches are shared. restored tells that restoreSite was called.
+func watchNode(ctx context.Context, c *cache.Cache, pods *podaccess.Access, local *podaccess.Pods, listen string, cert certLoader, restored bool) {
+	node, err := awaitNode(ctx, "the watch of the node", cert)
 	if err != nil {
 		return // ctx ended
 	}
@@ -48,12 +49,15 @@ func watchSite(ctx context.Context, c *cache.Cache, pods *podaccess.Access, list
 	transport := loopback(cert, true)
 	// Also one still being dialled: the server's Shutdown would wait for it.
 	defer (&http.Client{Transport: transport}).CloseIdleConnections()
-	rc := &rest.Config{Host: "https://" + listen, Transport: transport, UserAgent: "2k8s-kube-api-site"}
+	rc := &rest.Config{Host: "https://" + listen, Transport: transport, UserAgent: "2k8s-kube-api-node"}
 	rc.ContentType = runtime.ContentTypeProtobuf
 	client, err := typedcorev1.NewForConfig(rc)
 	if err != nil {
-		slog.Error("site-local: the node's site is not watched", "err", err)
+		slog.Error("the node's site and pods are not watched", "err", err)
 		return
 	}
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	wg.Go(func() { local.Watch(ctx, client.RESTClient(), node) })
 	sitelocal.Watch(ctx, client.RESTClient(), node, func(v sitelocal.View) { c.SetView(pods.View(v)) })
 }

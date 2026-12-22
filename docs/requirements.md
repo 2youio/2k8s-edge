@@ -37,6 +37,7 @@ kubectl -n 2k8s-edge describe pods -l app.kubernetes.io/name=2k8s-hub
 | Condition | False when |
 |---|---|
 | `edge.2you.io/KubeletAccess` | what this host dials at the kubelet port of the edge nodes does not arrive at the hub |
+| `edge.2you.io/PodAccess` | what this host dials at pods of edge nodes does not arrive at the hub; `Unknown` while it is turned off |
 | `edge.2you.io/NodeCertificates` | requests for kubelet certificates stay unapproved or unsigned; `Unknown` while no new edge node has asked lately |
 | `edge.2you.io/PodCertificates` | certificates for `kubernetes.default` on edge nodes are refused, stay unsigned, or are signed by a CA that pods do not trust; `Unknown` while no node has asked lately |
 | `edge.2you.io/Authorization` | the apiserver allows the hub what no role gives it |
@@ -94,9 +95,43 @@ What you can do:
   default kubeadm's does not check them, on edge nodes as on all others. With it, a node gets nothing at an address for which it has
   no certificate. The hub approves certificates for the addresses that a node reports, so this narrows the gap and does not close it.
 
+## From the core to pods on edge nodes
+
+The apiserver opens connections to pods for webhooks, aggregated APIs, and `kubectl proxy` or `kubectl get --raw` with a proxy path.
+Those of an edge node it cannot dial. With the key `pod-ranges` in the ConfigMap `2k8s-hub-settings`, or `--pod-ranges` in both
+containers of the DaemonSet, they go through the hub. Without it nothing on the hosts changes, and these connections fail.
+
+`pod-ranges` are the IPv4 ranges of the edge nodes' podCIDRs, comma-separated. A range may also hold podCIDRs of core nodes, as when
+kube-controller-manager gives all of them out of one range, but **no other addresses**: neither Services, nor pods of a CNI that does not go
+by podCIDRs, nor machines. The hub leads only the podCIDRs of edge nodes to itself, but a node writes its own when it is made: one that was
+taken over could claim a part of the range that no Node has yet. Where podCIDRs overlap, that of the oldest Node counts.
+
+- **How it works.** On the control plane's hosts the container `redirect` marks what the host's own processes send to these podCIDRs, after
+  kube-proxy has put the pod's address in place of the Service's. A routing rule for the mark leads the packets to a socket on the host,
+  which the hub has. The node opens the connection to the pod. Pods and other machines do not get in; other processes on
+  the host's network do, as they would to pods of the core.
+- **The hosts** need Linux with nftables and `nft_tproxy`, a default route, and the bit 0x1000 of packet marks and the
+  routing table 10447 for this alone. A rule and a route in that table stay behind if the container is killed; without its nftables table they do nothing.
+- **Leave it off where the core already reaches edge pods**, as with a CNI that connects both, or leave those nodes' ranges out.
+- **The node** opens connections only to addresses of its own pods. The host's own address in the podCIDR is refused, and so is one that no pod has.
+- **Pods on the host's network of an edge node cannot be reached** by webhooks, aggregated APIs and proxies: their address is the node's `InternalIP`, which
+  the node reports itself. If that were led to the hub, a node could claim any address that the control plane dials.
+- **A node without a tunnel**: the connection ends at once. The apiserver can only say that it was reset; the hub's log has the node's name
+  (`pod not reached`), and `edge_hub_pod_connects_total` counts it with `no_tunnel`. While the container `redirect` starts, until
+  the hub has told it the podCIDRs, they time out as if this were off.
+- **Endpoints on core and edge**: kube-proxy picks one at random, or the apiserver with `--enable-aggregator-routing` and for proxies to
+  Services; the hub does not see which others there are. If it is one on an edge node that is away, the call fails until Kubernetes finds the
+  node `NotReady` and its pods with it, `--node-monitor-grace-period` later. A webhook that must always answer belongs on the core.
+- Tried with kube-proxy in iptables and nftables mode; not with IPVS, and not with Cilium in its place.
+- IPv4 only. A pod that listens on the port of the kubelets, 10450, cannot be reached on it.
+- A connection that breaks at the pod, or in a tunnel that another hub holds, looks to its client as if the pod had ended it: only an answer without a length suffers. After one side
+  has said that it sends no more, the other has 5 minutes.
+- An HTTP connection to a pod is not encrypted between the hub and the pod, but for the tunnel: a hub that is taken over can read it. Webhooks and
+  aggregated APIs use TLS, which the apiserver checks.
+
 ## The network of the core
 
-2k8s-edge does not connect pods of the core with pods of the edge. The CNI of the core must live with
+2k8s-edge does not connect pods of the core with pods of the edge, also not with `pod-ranges`. The CNI of the core must live with
 nodes that it does not run on:
 
 - Its DaemonSet and those of kube-proxy, monitoring and the like that are not for the edge must stay off nodes with

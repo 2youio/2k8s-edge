@@ -8,9 +8,13 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/2youio/2k8s-edge/internal/tunnel"
 	"github.com/2youio/2k8s-edge/internal/tunnel/tunneltest"
@@ -77,4 +81,24 @@ func TestListenErrors(t *testing.T) {
 	if err := run(context.Background(), c.args); err == nil || !strings.Contains(err.Error(), c.redirectPort) {
 		t.Errorf("a taken port: %v", err)
 	}
+}
+
+// Without the redirect the hub goes on, and says that it does not get the connections to pods.
+func TestPodRanges(t *testing.T) {
+	if err := run(context.Background(), append(newCore(t).args, "-pod-ranges", "10.112.0.1/12")); err == nil || !strings.Contains(err.Error(), "--pod-ranges") {
+		t.Errorf("no range: %v", err)
+	}
+	if err := runRedirect(context.Background(), []string{"-pod-ranges", "x"}); err == nil || !strings.Contains(err.Error(), "--pod-ranges") {
+		t.Errorf("no range for the redirect: %v", err)
+	}
+	c := newCore(t)
+	t.Setenv("POD_RANGES", "10.112.0.0/12")
+	t.Setenv("POD_NAME", "hub")
+	c.api.Put(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "2k8s-edge", Name: "hub"}})
+	c.args = append(c.args, "-pod-socket", filepath.Join(t.TempDir(), "none"))
+	c.start()
+	tunneltest.Eventually(t, func() bool {
+		_, body := c.get("/metrics")
+		return strings.Contains(body, `edge_hub_cluster_check{check="edge.2you.io/PodAccess"} 0`)
+	})
 }

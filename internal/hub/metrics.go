@@ -18,6 +18,8 @@ type metrics struct {
 	PeerForwards    *prometheus.CounterVec // direction=out|in
 	KubeletConnects *prometheus.CounterVec // target=edge|direct|none, result
 	KubeletOpen     *prometheus.GaugeVec   // target=edge|direct
+	PodConnects     *prometheus.CounterVec // result
+	PodOpen         prometheus.Gauge
 }
 
 // newMetrics creates the metrics of h, on reg if not nil.
@@ -54,6 +56,10 @@ func newMetrics(reg prometheus.Registerer, h *Hub) *metrics {
 			[]string{"target", "result"}),
 		KubeletOpen: f.NewGaugeVec(prometheus.GaugeOpts{
 			Name: "edge_hub_kubelet_open", Help: "Open connections to kubelets."}, []string{"target"}),
+		PodConnects: f.NewCounterVec(prometheus.CounterOpts{
+			Name: "edge_hub_pod_connects_total", Help: "Connections of this host to pods of edge nodes, by result."}, []string{"result"}),
+		PodOpen: f.NewGauge(prometheus.GaugeOpts{
+			Name: "edge_hub_pod_open", Help: "Open connections of this host to pods of edge nodes."}),
 	}
 }
 

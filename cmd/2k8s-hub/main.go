@@ -72,6 +72,7 @@ func run(ctx context.Context, args []string) error {
 		defaultRange netip.Prefix
 	)
 	certs := certFlags(fs)
+	pods := podFlags(fs)
 	maintenance := maintenanceFlag(fs)
 	fs.Func("default-pod-cidr", "IPv4 range of the podCIDRs of edge nodes without a Site's range; they get none when empty", func(s string) (err error) {
 		if s != "" {
@@ -91,7 +92,7 @@ func run(ctx context.Context, args []string) error {
 	if err := kubelets.validate(); err != nil {
 		return err
 	}
-	if err := certs.check(); err != nil {
+	if err := errors.Join(certs.check(), pods.check()); err != nil {
 		return err
 	}
 	log := slog.With("hub", *name)
@@ -172,6 +173,10 @@ func run(ctx context.Context, args []string) error {
 		return err
 	}
 
+	if len(pods.Ranges) > 0 {
+		go h.AskForPods(watchCtx, nodes, pods.Config)
+	}
+
 	if pod := os.Getenv("POD_NAME"); pod != "" { // its checks of the cluster report on it
 		var roots *x509.CertPool // in a pod the CA in kube-root-ca.crt
 		if c, err := rest.TLSConfigFor(rc); err != nil {
@@ -180,7 +185,7 @@ func run(ctx context.Context, args []string) error {
 			roots = c.RootCAs
 		}
 		checks := &clustercheck.Reporter{Client: client, Namespace: *namespace, Pod: pod, Registerer: reg, Logger: log,
-			Checks: []clustercheck.Check{clustercheck.Redirect(kubelets.redirect.Port), clustercheck.Signer(client), clustercheck.PodSigner(client, *certs.podSigner, roots), clustercheck.Authorized(client)}}
+			Checks: []clustercheck.Check{clustercheck.Redirect(kubelets.redirect.Port), clustercheck.Pods(pods.Config), clustercheck.Signer(client), clustercheck.PodSigner(client, *certs.podSigner, roots), clustercheck.Authorized(client)}}
 		go checks.Run(watchCtx)
 	}
 

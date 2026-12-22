@@ -67,6 +67,17 @@ spec:
           image: 2k8s-hub
           restartPolicy: Always
           args: [redirect] # --kubelet-port, if changed, here, in the hub and in the kubelets' config
+          env:
+            # See docs/requirements.md: without it pods on edge nodes cannot be reached from the core.
+            - name: POD_RANGES
+              valueFrom:
+                configMapKeyRef:
+                  name: 2k8s-hub-settings
+                  key: pod-ranges
+                  optional: true
+          volumeMounts:
+            - name: sockets
+              mountPath: /run/2k8s-edge
           resources:
             requests: {cpu: 5m, memory: 16Mi}
             limits: {memory: 64Mi}
@@ -102,6 +113,15 @@ spec:
                   fieldPath: metadata.name
             - name: GOMEMLIMIT
               value: 900MiB
+            - name: POD_RANGES
+              valueFrom:
+                configMapKeyRef:
+                  name: 2k8s-hub-settings
+                  key: pod-ranges
+                  optional: true
+          volumeMounts:
+            - name: sockets
+              mountPath: /run/2k8s-edge
           ports:
             - name: tunnel
               containerPort: 10443
@@ -130,3 +150,7 @@ spec:
             readOnlyRootFilesystem: true
             capabilities:
               drop: [ALL]
+      volumes:
+        # Where the redirect hands the hub the connections to pods. fsGroup lets the hub in.
+        - name: sockets
+          emptyDir: {}

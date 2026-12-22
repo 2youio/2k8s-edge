@@ -155,10 +155,7 @@ func (h *Hub) carry(c net.Conn, to kubelet, connected func() error) error {
 
 // failed logs and counts a connection that did not come about.
 func (h *Hub) failed(target string, to kubelet, err error) *connectError {
-	var ce *connectError
-	if !errors.As(err, &ce) {
-		ce = &connectError{result: resultFailed, msg: err.Error()}
-	}
+	ce := asConnectError(err)
 	level := slog.LevelInfo
 	switch ce.result {
 	case resultNoTunnel:
@@ -168,6 +165,14 @@ func (h *Hub) failed(target string, to kubelet, err error) *connectError {
 	}
 	h.log.Log(h.ctx, level, "kubelet not reached", "target", target, "err", ce.msg)
 	h.m.KubeletConnects.WithLabelValues(to.class(), ce.result).Inc()
+	return ce
+}
+
+func asConnectError(err error) *connectError {
+	var ce *connectError
+	if !errors.As(err, &ce) {
+		ce = &connectError{result: resultFailed, msg: err.Error()}
+	}
 	return ce
 }
 

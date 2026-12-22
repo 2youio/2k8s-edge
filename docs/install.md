@@ -57,6 +57,10 @@ your control plane's hosts dial that port elsewhere, choose another before the f
 containers of the DaemonSet, and `port` in the ConfigMap `kubelet-config`.
 If kube-controller-manager gives no podCIDRs, add `--default-pod-cidr`.
 
+**Webhooks, aggregated APIs and `kubectl proxy`** do not reach pods on edge nodes unless you turn it on, see
+[requirements.md](requirements.md#from-the-core-to-pods-on-edge-nodes): add `--from-literal=pod-ranges=10.112.0.0/12`, with the
+podCIDRs of your edge nodes, to the ConfigMap above, and restart the DaemonSet.
+
 **Settings of your own** belong in a kustomization over the release's file. A change made only in the
 cluster is lost when the next release is applied; for the kubelets' config that restarts every edge kubelet.
 
