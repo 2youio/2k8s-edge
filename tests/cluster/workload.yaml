@@ -38,6 +38,49 @@ subjects:
     namespace: default
 ---
 apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: in-cluster
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: in-cluster
+rules:
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: in-cluster
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: in-cluster
+subjects:
+  - kind: ServiceAccount
+    name: in-cluster
+    namespace: default
+---
+# kubectl with client-go's in-cluster config; the proxy only keeps the container running.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: in-cluster
+  labels: {app: test}
+spec:
+  serviceAccountName: in-cluster
+  nodeSelector: {node-role.kubernetes.io/edge: ""}
+  tolerations: [{key: node-role.kubernetes.io/edge, operator: Exists}]
+  terminationGracePeriodSeconds: 1
+  containers:
+    - name: in-cluster
+      image: registry.k8s.io/kubectl:v1.35.8
+      args: [proxy]
+---
+apiVersion: v1
 kind: Service
 metadata:
   name: web

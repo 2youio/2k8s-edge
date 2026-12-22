@@ -13,14 +13,6 @@
     - '[sig-network] EndpointSlice should support a Service with multiple endpoint IPs specified in multiple EndpointSlices [Conformance]'
     - '[sig-network] EndpointSlice should support a Service with multiple ports specified in multiple EndpointSlices [Conformance]'
 
-- when: site-local
-  decision: D6, Q4
-  reason: >-
-    The test's pod calls the API at the kubernetes Service. The endpoints of default/kubernetes have no node and no zone, so the site-local filter drops them, and nothing rewrites them yet.
-  tests:
-    - '[sig-api-machinery] Aggregator Should be able to support the 1.17 Sample API Server using the current Aggregator [Conformance]'
-    - '[sig-auth] ServiceAccounts ServiceAccountIssuerDiscovery should support OIDC discovery of service account issuer [Conformance]'
-
 - when: core-cannot-reach-pods
   decision: D2, D4
   reason: >-

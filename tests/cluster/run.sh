@@ -431,6 +431,20 @@ get_web() { kubectl exec client -- curl -fsS -m 5 http://web.default.svc.cluster
 wait_for 120 get_web
 get_web | grep -q nginx || fail "the Service web answers something else"
 
+step "pods reach their node's API as kubernetes.default"
+in_cluster_user() {
+    [ "$(kubectl exec in-cluster -- kubectl auth whoami -o 'jsonpath={.status.userInfo.username}')" = system:serviceaccount:default:in-cluster ]
+}
+wait_for 60 in_cluster_user
+if kubectl -n default get configmap kube-root-ca.crt -o yaml | grep -q "$(on_edge sed -n 2p /var/lib/2k8s-kube-api/pki/pods-ca.crt)"; then
+    fail "the edge node's CA is in the cluster"
+fi
+# A neighbour that sends to the address through the edge's host is cut off before TLS begins (curl's 35 or 56).
+docker run --rm --network "$edge_net" --cap-add NET_ADMIN --user 0 --entrypoint sh "$curl_image" -c "
+    ip route add 169.254.20.11 via $edge_ip || exit
+    curl -sk -m 5 -o /dev/null https://169.254.20.11:10550/
+    case \$? in 35 | 56) ;; *) exit 1 ;; esac" || fail "the edge's network reaches the pods' API address"
+
 step "logs -f"
 kubectl logs -f --tail=1 ticker >"$work/ticker" &
 five_ticks() { [ "$(grep -c '^tick' "$work/ticker")" -ge 5 ]; }
@@ -501,16 +515,21 @@ container() { on_edge crictl ps -q --no-trunc --name "^$1\$"; }
 offline_web() {
     on_edge crictl exec "$(container client)" curl -fsS -m 5 http://web.default.svc.cluster.local/ | grep -q nginx
 }
+# in_cluster lists ConfigMaps in a pod that has nothing but its ServiceAccount.
+in_cluster() { on_edge crictl exec "$(container in-cluster)" kubectl get configmaps -o name | grep -qx configmap/test; }
 wait_for 60 read_config
 wait_for 60 read_node
+wait_for 60 in_cluster
 docker pause "$gateway" >/dev/null # what is sent vanishes, as on a broken link
 wait_for 180 read_config
 wait_for 60 read_node
 wait_for 60 offline_web
+wait_for 60 in_cluster
 keeps_containers 2k8s-kube-api.service kubelet.service # which now start from the disk
 wait_for 120 read_config
 wait_for 60 read_node
 wait_for 60 offline_web
+wait_for 60 in_cluster
 
 step "a container dies during the outage"
 # started_again <name>... : the containers run, and are not those in $work/before.
@@ -529,10 +548,11 @@ step "the edge's host restarts during the outage"
 containers >"$work/before"
 docker restart "$edge" >/dev/null
 sleep 10 # for cgroup.service
-wait_for 300 started_again web client ticker
+wait_for 300 started_again web client ticker in-cluster
 wait_for 120 read_config
 wait_for 60 read_node
 wait_for 120 offline_web
+wait_for 60 in_cluster
 
 step "reconnect"
 docker unpause "$gateway" >/dev/null
@@ -541,6 +561,8 @@ wait_for 120 kubectl wait --for=condition=EdgeConnected node/edge-1 --timeout=5s
 wait_for 180 kubectl wait --for=condition=Ready node/edge-1 --timeout=5s
 wait_for 120 kubectl wait --for=condition=Ready pod -l app=test --timeout=5s
 kubectl exec web -- true
+wait_for 60 in_cluster_user
+wait_for 60 in_cluster
 kubectl logs --tail=1 ticker | grep -q '^tick' || fail "no logs after the outage"
 [ "$(pod_uids)" = "$uids" ] || fail "the outage replaced pods: $uids became $(pod_uids)"
 
@@ -594,7 +616,7 @@ kubectl delete --ignore-not-found -f "dist/2k8s-edge-$preset.yaml" --timeout=180
 if [ "$distribution" = kind ] && docker exec "$core" nft list table ip edge-hub; then
     fail "the redirect stays on the host"
 fi
-if on_edge ip link show type dummy | grep -E 'dummy-(2k8s-edge|edge-dns)'; then
+if on_edge ip link show type dummy | grep -E 'dummy-(2k8s-edge|edge-dns|edge-api)'; then
     fail "addresses stay on the edge's host"
 fi
 echo "=== passed: $distribution $2"

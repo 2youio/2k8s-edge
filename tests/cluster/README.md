@@ -1,8 +1,8 @@
 # Tests on a real cluster
 
 `run.sh` makes a cluster in Docker, installs this checkout with the preset for it, joins an edge
-node, and checks a pod, a Service, `exec`, `logs -f`, `port-forward`, that a restart of the kubelet leaves
-the containers alone, an outage, the reconnect and the removal. During the outage reads, DNS and the
+node, and checks a pod, a Service, `exec`, `logs -f`, `port-forward`, a client in a pod with in-cluster config, that a restart of the kubelet leaves
+the containers alone, an outage, the reconnect and the removal. During the outage reads, in-cluster config, DNS and the
 Service must work, also after the end of a container, a restart of the node's services and one of its host.
 
 ```sh
