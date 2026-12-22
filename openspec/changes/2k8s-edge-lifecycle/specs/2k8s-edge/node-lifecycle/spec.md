@@ -55,7 +55,8 @@ report the failure.
 ### Requirement: Kubelet settings come from the cluster
 Every 2k8s-edge node's `KubeletConfiguration` SHALL come from the ConfigMap
 `2k8s-edge/kubelet-config`, with per-node values from its Node's labels. A change of either SHALL
-be applied by the agent within 5 minutes, without a version change.
+be applied by the agent within 5 minutes, without a version change. While the agent downloads a
+new version, that MAY take until the download ends or is given up, at most 15 minutes.
 
 #### Scenario: Cluster DNS change
 - **WHEN** the cluster DNS address in the ConfigMap changes

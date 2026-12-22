@@ -407,10 +407,10 @@ Decided 2026-12-22 (it answers Q7). There is no artefact store of our own.
 
 - **Edges download directly, not through the tunnel.** They already pull images from `ghcr.io`
   directly [v: `docs/ghcr.md`], and the hub lets edge streams reach only the apiserver (D2). GitHub is
-  a second host to allow in a strict firewall, with the host its downloads redirect to [?: which
-  one]. `HTTPS_PROXY` is honoured.
+  a second host to allow in a strict firewall, with `release-assets.githubusercontent.com`, to which its
+  downloads redirect [v: seen on another repository's release]. `HTTPS_PROXY` is honoured.
 - **The digest comes from the cluster, not from the release.** The core install writes the build's
-  SHA-256 sums to ConfigMap `2k8s-edge/edge-artifacts`. Whoever can change a release can then stop an
+  SHA-256 sums to ConfigMap `2k8s-edge/edge-artifacts`, one key per build (`docs/releases.md`). Whoever can change a release can then stop an
   upgrade, but cannot make a node run another binary.
 - **A node that cannot download** keeps its versions and reports why. An upgrade needs GitHub to be
   reachable, running does not.
