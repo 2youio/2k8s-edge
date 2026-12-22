@@ -50,7 +50,7 @@ Not goals: device management and IoT protocols, a network between sites, a Kuber
   for, and goes back to the previous ones when the new ones are not healthy.
 
 Nodes are managed with the CRDs in `deploy/crds`, a ConfigMap for the kubelet's config, and node
-labels.
+labels. A cluster with KubeEdge can [convert its nodes](deploy/kubeedge/README.md) one by one, and back.
 
 ## How long a node can stay disconnected
 

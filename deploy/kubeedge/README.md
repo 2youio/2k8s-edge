@@ -1,0 +1,90 @@
+# Converting the nodes of KubeEdge
+
+`2k8s-hub` switches nodes from KubeEdge's `edgecore` to the upstream kubelet and `2k8s-kube-api`, and back, on
+clusters with KubeEdge's CRDs and the RBAC of this directory. Elsewhere none of this runs. A node keeps its name,
+labels, taints and site; its pods are made again.
+
+## The cluster, once
+
+1. Install 2k8s-edge ([install.md](../../docs/install.md)) beside KubeEdge, and `2k8s-edge-kubeedge.yaml`: this
+   directory's RBAC and admission policies. They let `2k8s-hub` make privileged Jobs, but only those described here.
+2. Put the build into the ConfigMap `edge-artifacts` ([releases.md](../../docs/releases.md)).
+3. DaemonSets that a node needs for its network must tolerate the [taint for
+   maintenance](../../docs/releases.md#upgrades-that-restart-containers), and run on nodes of both kinds: with
+   `capability.2you.io/edge-agent: 2k8s-edge` in their node selector they start only after the switch.
+4. Say what a joining node gets, in the ConfigMap `2k8s-edge/convert-settings`. An unknown key is an error.
+
+| Key | Value, as in [join.sh](../node/README.md) |
+|---|---|
+| `image` | required: the line in the release's `2k8s-edge-convert-image.txt` |
+| `hub-url` | required: `HUB_URL` |
+| `node-labels`, `node-taints` | `NODE_LABELS` and `NODE_TAINTS`. Labels that the node has already stay as they are |
+| `resolv-conf`, `https-proxy`, `no-proxy` | `RESOLV_CONF`, `HTTPS_PROXY`, `NO_PROXY`. The proxy is for the downloads too |
+| `client-ca.crt` | the certificates of `CLIENT_CA`, if the cluster has another CA for clients |
+| `releases-url` | a mirror of the releases |
+
+The kubelet's config is that of the ConfigMap `kubelet-config`, as for every node.
+
+## Sites
+
+KubeEdge knows a site as a `NodeGroup`, 2k8s-edge by the labels `topology.2you.io/site` and
+`topology.kubernetes.io/zone`. While the cluster has a KubeEdge node, `2k8s-hub` keeps them the same: whichever
+of the two you change, the other follows; if both changed, the site's label wins. Nodes of both kinds are in the
+group, so all of a site see the same endpoints. `topologyEnabled` is set in every group with a site. A group that is
+deleted while nodes are in its site is made again: take the label off the nodes. A node chosen by a group's
+`matchLabels` cannot be moved by its site label; an event says so.
+
+## Converting
+
+```yaml
+apiVersion: edge.2you.io/v1alpha1
+kind: EdgeNodeUpgrade
+metadata: {name: convert-1}
+spec:
+  mode: Convert
+  build: "2027.01"
+  versions: {kubelet: v1.34.2, kubeApi: 0.9.0}
+  nodes: [edge-0001, edge-0002]   # or groups, with selectors
+  concurrency: 2
+```
+
+For each node: cordon, drain, and take the pods of DaemonSets off with the taint for maintenance; then a Job on
+the node switches it. When it is Ready with the new kubelet, the taint goes, the DaemonSets that were Ready
+before must be so again, and after `settleTime` the node is uncordoned and the next one starts. A node that fails
+stops its group.
+
+The Job downloads the binaries, checks their sums, and tries the hub with a bootstrap token that expires with
+`nodeTimeout`, all while `edgecore` still runs. Then a systemd unit on the host does the switch: the end of the Job's
+pod does not stop it. If the node is not Ready in time, or the host reboots half way, the host runs `edgecore` again.
+`nodeTimeout`, 20 minutes when unset and 10 at the least, includes the way back; raise it for slow links.
+
+A selector had better not name a label that a switch changes, such as `capability.2you.io/edge-agent` or
+`2you.io/version`: a node that is done would no longer be counted.
+
+A node that is not Ready, or whose zone is not yet that of its site, is in `status.pending` until it is.
+
+`mode: Revert`, without `build` and `versions`, goes back, while `cloudcore` is there. It starts `edgecore` with the
+files saved on the host; if the new node does not become Ready, 2k8s-edge stays.
+
+## When KubeEdge can go
+
+The ConfigMap `2k8s-edge/kubeedge-nodes` has `count`, the nodes that run `edgecore`, may go back to it or are being
+switched, `nodes`, the first 100 of them, `noneSince`, when the count became 0, and `checked`. Without a `checked` of
+the last 10 minutes nobody counts. From a count of 0 on, `2k8s-hub` leaves the `NodeGroup`s alone.
+
+## Limits
+
+- The host needs systemd and containerd with the systemd cgroup driver, for both kubelets.
+- `/var/lib/2k8s-edge-convert` on the host keeps `edgecore`'s binary, unit, config and certificates for a revert.
+  Files that its config names elsewhere are not saved. When no revert is wanted any more, delete `saved` in it, and
+  nothing else: the rest says which kubelet may start.
+- A revert works as long as the certificate of `edgecore` is valid; nothing renews it meanwhile.
+- After a reboot in the middle of a conversion, parts of the new node stay on the host until the next switch. If
+  2k8s-edge's own DaemonSets had started, one is `/etc/cni/net.d/10-2k8s-edge.conflist`, which containerd would use:
+  delete it if `/var/lib/2k8s-edge-convert/own-cni` exists.
+- If 2k8s-edge's own DaemonSets run on KubeEdge's nodes too, but did not yet when a node was converted, delete their
+  pods on that node after a revert.
+- Do not delete an `EdgeNodeUpgrade` at work; set `spec.stop`. A node that it has left cordoned or tainted, and that
+  may still count for KubeEdge, is put right by the next one that covers it.
+- A Node that is deleted and joins again after its conversion is an ordinary 2k8s-edge node: it has no revert.
+- The image comes from a registry without credentials, or from those of the ServiceAccount `2k8s-edge-convert`.

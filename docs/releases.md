@@ -2,7 +2,7 @@
 
 | Tag | Workflow | What it publishes |
 |---|---|---|
-| `v<version>` | `release.yaml` | GitHub release with `2k8s-kube-api-<version>-linux-{amd64,arm64}`, `SHA256SUMS`, `2k8s-hub-image.txt` and the manifests that [install.md](install.md) names; image `ghcr.io/2youio/2k8s-hub:<version>` |
+| `v<version>` | `release.yaml` | GitHub release with `2k8s-kube-api-<version>-linux-{amd64,arm64}`, `SHA256SUMS`, `2k8s-hub-image.txt`, `2k8s-edge-convert-image.txt` and the manifests that [install.md](install.md) names; images `ghcr.io/2youio/2k8s-hub:<version>` and `2k8s-edge-convert:<version>` |
 | `kubelet-v<version>` | `kubelet.yaml` | GitHub release with the upstream kubelet as `kubelet-v<version>-linux-{amd64,arm64}`, and `SHA256SUMS` |
 
 A workflow that failed can be run again on the same tag: it finishes the release, and replaces
@@ -22,7 +22,8 @@ images:
 ```
 
 GHCR may make a package private when it is first published: after the first release, check that
-`2k8s-hub` is public.
+`2k8s-hub` is public, and `2k8s-edge-convert`, which only [conversions from
+KubeEdge](../deploy/kubeedge/README.md) use.
 
 **The sums.** Nodes accept only downloads whose SHA-256 is in the ConfigMap
 `2k8s-edge/edge-artifacts`. Each key is a build, as in `spec.build` of an `EdgeNodeUpgrade`; its value
@@ -69,3 +70,20 @@ data:
   Every error, a 404 too, is tried again after about two minutes. Meanwhile the node keeps its
   versions, and its condition `EdgeSoftwareCurrent` has the reason `FetchFailed` and the cause. A
   wrong sum is final for that upgrade: `DigestMismatch`.
+
+## Upgrades that restart containers
+
+An `EdgeNodeUpgrade` cordons and drains a node, and leaves the pods of DaemonSets. It restarts only the kubelet and
+`2k8s-kube-api`, and containers run on through that. For work that restarts containers as well, such as another
+containerd or a reboot, set `spec.evictApplications: true`; conversions from KubeEdge always do the same:
+
+1. After the drain, `2k8s-hub` lists the DaemonSets whose pods do not tolerate its taint in the node's
+   annotation `edge.2you.io/maintenance-daemonsets`, puts the taint `edge.2you.io/maintenance:NoExecute` on, and
+   waits until these pods have left. A node that is not Ready gets no taint: nobody would take its pods off.
+2. After the work the taint goes. Each DaemonSet that was Ready before must be Ready again on the node.
+3. After `spec.settleTime`, 90 s when unset, the annotation and the cordon go, and the next node of the group starts.
+
+DaemonSets that a node needs for its network must tolerate the taint, without `tolerationSeconds`. If yours
+tolerate another one already, name its key with `2k8s-hub`'s `--maintenance-taint`; the annotation is then
+`<key>-daemonsets`. Change the flag only while no node has the taint. A node that an ended upgrade left with
+the taint or the annotation goes first in its group.

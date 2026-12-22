@@ -6,6 +6,7 @@ First see [what it needs](requirements.md). A release has:
 |---|---|
 | `2k8s-edge-<preset>.yaml` | everything for the core, for `kubeadm` (kind too), `k3s` or `microk8s` |
 | `2k8s-edge-daemonsets.yaml` | CNI config, kube-proxy and DNS of the edge nodes |
+| `2k8s-edge-kubeedge.yaml` | only to [convert the nodes of KubeEdge](../deploy/kubeedge/README.md) |
 | `2k8s-edge-deploy-<version>.tar.gz` | the sources of both, for kustomize, the files below, and `node/`, with which a host joins |
 | `2k8s-kube-api-<version>-linux-<arch>` | the binary of the edge nodes; `SHA256SUMS` has its sum |
 
