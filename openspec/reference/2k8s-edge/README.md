@@ -30,7 +30,8 @@ at 59b4ca82e (2026-12-20).
 | R11 | `2k8s-hub` is highly available | S1 (D9) |
 | R12 | No compatibility with KubeEdge, but an upgrade path from it for existing clusters: nodes upgraded one by one, coexisting with KubeEdge meanwhile | S9 (D11) |
 | R13 | Managed through the Kubernetes control plane: no extra tools, utilities or APIs | S8 (D12) |
-| R14 | Also run on a managed control plane (EKS, GKE, AKS) | S11 (D14) |
+| R14 | Run on any conformant Kubernetes cluster: self-managed ones of any distribution (S14, D16), and managed control planes (EKS, GKE, AKS) | S14 (D16), S11 (D14) |
+| R16 | Security: a taken-over edge node gives no more than that node had | S1 to S9 (D2, D5, D15) |
 | R15 | Edge upgrades keep the rolling 2k8s upgrade's behaviour and API (`edge-node/node-upgrade`, the cluster's `upgrade` settings, pool and host upgrades, results by host); some of it may be a change on the 2k8s side | S8, S9 |
 
 "Virtual edge" is the core-side half of the edge (cloudcore's place): the component on the control
@@ -415,6 +416,26 @@ Decided 2026-12-22 (it answers Q7). There is no artefact store of our own.
 - **A node that cannot download** keeps its versions and reports why. An upgrade needs GitHub to be
   reachable, running does not.
 
+### D16 — Any conformant cluster, by what it lets us do
+
+Decided 2026-12-22. MicroK8s is the first core, not a condition. 2k8s-edge asks a cluster for the
+Kubernetes API, a place to run the hubs where edges can reach them, and two things that depend on who
+runs the control plane:
+
+| Need | Control plane flags can be set (kubeadm, k3s, MicroK8s and others) | No flags, but hubs run on the control plane's hosts | Managed: neither |
+|---|---|---|---|
+| The apiserver reaches kubelets | egress selector (D4) | virtual node addresses, redirected to the hub on the same host | virtual node addresses, routed to the hubs by the provider's network (D14, S11) |
+| Node identity | bootstrap tokens and the kubelet client signer, which upstream's controller manager has | the same | the provider's, or the hub impersonating the node (D14, S11) |
+
+- What a cluster offers is a setting, checked at the start with a clear error, not guessed from its
+  name.
+- Paths, ports and flags of a distribution are values with no default in the code. Presets for known
+  distributions live in the manifests.
+- Calico, and anything else that 2k8s brings, is optional: a cluster with another CNI works, with the
+  CNI's own way to give edge pods addresses offline.
+- 2k8s-edge installs without 2k8s, from the manifests of a release.
+- Clusters of the three newest Kubernetes minor versions are supported and tested.
+
 ## Stages, in order of work
 
 "Needs" is a hard dependency. S1 is 2k8s-core first: the tunnel and the kubelet path are
@@ -436,6 +457,7 @@ pass-through edge client before any node joins.
 | S11 | Managed control planes: virtual node addresses for kubelet access; EKS Hybrid Nodes identity; GKE and AKS through an impersonating hub, each after its spike | R14 | S2, S3, S7 | [`2k8s-edge-managed-planes`](../../changes/2k8s-edge-managed-planes/) |
 | S12 | Optional, not scheduled: opt-in sharing of watches between the clients of a node, for a list of resources | R10 | S4; started only if S10 shows the need | [`2k8s-kube-api-shared-watches`](../../changes/2k8s-kube-api-shared-watches/) |
 | S13 | Kubernetes conformance tests on edge nodes: runner, explained exceptions, comparison with core and KubeEdge nodes | R3, R9 | none for the runner; S2, S3, S5, S6 for a run | [`2k8s-edge-conformance`](../../changes/2k8s-edge-conformance/) |
+| S14 | Any conformant cluster: no dependence on MicroK8s, kubelet access without apiserver flags, install without 2k8s, tests on kubeadm and k3s | R14 | S2, S3 | [`2k8s-edge-any-cluster`](../../changes/2k8s-edge-any-cluster/) |
 
 S3, S4 and S8 can run in parallel after S2; S5, S6 and S7 in parallel after S4. S10 runs beside
 S5–S9 and gates growth past 1000 edges, not the upgrade of today's clusters. Until S9, 2k8s-edge

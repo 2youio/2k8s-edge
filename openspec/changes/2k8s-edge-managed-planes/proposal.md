@@ -1,6 +1,7 @@
 # Proposal
 
-Stage S11 of `openspec/reference/2k8s-edge/README.md` (R14; decision D14). Needs S2, S3, S7.
+Stage S11 of `openspec/reference/2k8s-edge/README.md` (R14; decisions D14, D16). Needs S2, S3, S7 and S14, which brings the
+virtual node addresses for clusters whose hosts we have; this stage adds the providers' routes and identities.
 
 ## Why
 

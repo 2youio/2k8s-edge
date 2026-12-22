@@ -16,12 +16,22 @@ what is described here are still being built, and flags, formats and APIs still 
    use the ordinary Kubernetes API with their own credentials, in JSON or protobuf, with discovery and
    real watches. The measure is the upstream `[Conformance]` tests, run on edge nodes. Every
    exception is listed with its reason.
+3. **Security.** An edge node stands where others can touch it, so taking one over must not give more
+   than that node had.
+   - The apiserver authenticates and authorizes every client, kubelets included, as itself. Nothing
+     on the core acts for the edge with rights of its own.
+   - TLS runs from end to end. The tunnel carries it and cannot read it.
+   - Edge nodes only dial out, and the core reaches nothing on them but the kubelet, which checks
+     who is asking.
+   - A cached answer goes only to the identity it was given to, offline too.
+   - Every component has the fewest rights it can work with, tested against the calls it makes, and
+     binaries are installed only if they match the sums the cluster holds.
+4. **Any conformant cluster.** The core is any Kubernetes that passes the conformance tests, in the
+   cloud or on your own machines. Nothing depends on one distribution. Where a cluster lets you set
+   control plane flags they are used, and where it does not there is another way.
 
 And what follows from them:
 
-- Edge nodes only dial out. Nothing has to reach them.
-- The apiserver authorizes every client as itself. The tunnel carries TLS from end to end and reads
-  none of it.
 - Nodes are managed through the Kubernetes API only, upgrades with rollback included.
 - No component on the core has a single replica. The aim is 1,000 edge nodes in a cluster, and up to
   10,000 if the control plane can carry them.
@@ -56,7 +66,7 @@ read in the code of KubeEdge v1.23.1 and OpenYurt v1.7.0 in December 2026.
 | Offline: writes | refused with `503` | refused | creates are answered as if done, deletes refused |
 | Protobuf from the edge API | yes | no, JSON and YAML | yes |
 | Discovery offline | all groups, OpenAPI | what was asked before | a few fixed paths |
-| Clusters it joins | MicroK8s first | any conformant cluster | kubeadm and others, with `yurtadm` |
+| Clusters it joins | any conformant cluster; tried first on MicroK8s | any conformant cluster | kubeadm and others, with `yurtadm` |
 | exec and logs behind NAT | yes, through the apiserver's egress selector | yes, through `cloudstream` | yes, through Raven |
 | Also has | | device management, MQTT, edge-to-edge messaging | layer 3 network between sites, node pools, workload sets per pool |
 
