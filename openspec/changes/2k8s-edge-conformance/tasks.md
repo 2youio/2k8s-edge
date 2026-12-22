@@ -20,6 +20,6 @@
 ## 4. Runs on clusters
 
 - [x] 4.1 `quick` in CI on kind 1.37, as a job that must pass: 9 passed, 0 failed
-- [ ] 4.2 `conformance` and `serial` on two edge nodes of one site, and on core nodes of the same cluster; compare. The CNI config of `2k8s-edge-daemonsets.yaml` does not connect the nodes' pods, so another CNI is needed
+- [ ] 4.2 `conformance` and `serial` on two edge nodes of one site (workflow `conformance`, with routes between the nodes' pods in place of a CNI that connects them). Not on core nodes: only a test that fails on the edge for no clear reason is run on ordinary nodes too
 - [ ] 4.3 Settle each failure: fixed, or an exception with its reason
 - [ ] 4.4 The full run before a release

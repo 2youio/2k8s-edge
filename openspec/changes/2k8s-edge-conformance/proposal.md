@@ -22,7 +22,8 @@ KubeEdge runs the same tests on its nodes, with a list of skips [v: `build/confo
   can run in parallel) and `serial` (the `[Serial]` and `[Disruptive]` ones, only on a cluster made for
   it).
 - **Targets:** 2k8s-edge nodes, KubeEdge nodes or core nodes of one cluster, so that a failure can be
-  told apart from one the cluster has everywhere.
+  told apart from one the cluster has everywhere. The full runs are on edge nodes; core nodes get only
+  a test that fails there for no clear reason.
 - **A list of exceptions**, each with its reason and the decision behind it. There is no silent skip:
   an excepted test still runs where it can, and one that passes is reported as an exception to remove.
 - **A report** that compares runs: 2k8s-edge against core, against KubeEdge, against the last run.
