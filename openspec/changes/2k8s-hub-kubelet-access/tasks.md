@@ -2,7 +2,7 @@
 
 ## 1. Checks first
 
-- [ ] 1.1 metrics-server on a control plane host (`hostNetwork`, `--kubelet-use-node-status-port`), or through `--kubelet-proxy-listen` with `HTTPS_PROXY`
+- [x] 1.1 How metrics-server gets to edge kubelets: on a control plane host (`hostNetwork`, `--kubelet-use-node-status-port`), or through `--kubelet-proxy-listen` with `HTTPS_PROXY` (from its source; `docs/requirements.md`)
 
 ## 2. 2k8s-hub
 
@@ -11,17 +11,14 @@
 - [x] 2.3 A new connection waits until the watch is up to date; open ones end when their address goes to another node
 - [x] 2.4 `kubelet` stream type; peer forwarding as for S1
 - [x] 2.5 Metrics by target class (edge tunnel, direct), refusals, open streams
+- [x] 2.6 `--kubelet-proxy-listen`: an HTTPS proxy to kubelets by node name, for one client certificate
 
 ## 3. 2k8s-kube-api
 
 - [x] 3.1 Splice `kubelet` streams to 127.0.0.1 at the port in the kubelet's config
 
-## 4. Core installer
+## 4. Tests
 
-- [ ] 4.1 Take the egress selector file and `--kubelet-preferred-address-types` with `Hostname` first out again
-- [ ] 4.2 metrics-server for 2k8s-edge nodes
-
-## 5. Live tests (`ke/tests`)
-
-- [ ] 5.1 exec, logs -f, attach, port-forward (100 MiB, two connections), top, on a 2k8s-edge node behind NAT
-- [ ] 5.2 The same commands on a KubeEdge node in the same cluster still work
+- [x] 4.1 Unit tests with a kubelet's streaming server: exec by SPDY and WebSocket, logs, port-forward of 100 MiB in two connections through a peer hub, the proxy
+- [x] 4.2 On CI's clusters, on a node behind a proxy: `exec`, `logs -f`, `port-forward`; two nodes with one address (kind 1.37)
+- [ ] 4.3 On a cluster: `attach`, and `kubectl top` with metrics-server in both of its ways

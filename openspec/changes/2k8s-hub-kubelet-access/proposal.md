@@ -6,8 +6,7 @@ Stage S3 of `openspec/reference/2k8s-edge/README.md` (R3; decision D4). Needs S2
 
 Operators need `kubectl exec`, `logs`, `attach` and `port-forward` on edge pods, and
 metrics-server needs the kubelet's resource metrics. kube-apiserver reaches a kubelet by the
-node's address, which for an edge node is behind NAT. Today cloudstream and a DNAT on every core
-node carry exec and logs; port-forward is untested.
+node's address, which for an edge node is behind NAT.
 
 ## What Changes
 
@@ -16,7 +15,7 @@ node carry exec and logs; port-forward is untested.
 - **A rule on each control plane host** sends what the host dials at that port to the 2k8s-hub on it. It is a container of its
   own, the only one with `NET_ADMIN`. No flag of the apiserver changes.
 - **2k8s-hub finds the node by the address dialled** and splices the connection into that node's tunnel (through the hub
-  holding it) as a `kubelet` stream. Core nodes, KubeEdge nodes, webhooks and Services are not on this path.
+  holding it) as a `kubelet` stream. Core nodes, webhooks and Services are not on this path.
 - **Refusals**: two edge nodes with one address, and addresses that no edge node has.
 - **`2k8s-kube-api` splices `kubelet` streams to the kubelet's port on 127.0.0.1.** TLS runs end to end between
   the apiserver and the kubelet.
@@ -31,11 +30,11 @@ node carry exec and logs; port-forward is untested.
 
 ### Modified Capabilities
 
-None. KubeEdge nodes keep cloudstream until S9 removes it.
+None.
 
 ## Impact
 
-- Core installer: no apiserver flag for this; what it set before goes.
-- 2k8s-hub: the redirect, the listener on 127.0.0.1, the `kubelet` stream type, metrics per target class.
-- metrics-server manifest (`ke/metrics-server`).
-- `ke/tests`: live tests of exec, logs (follow), attach, port-forward and `kubectl top node`.
+- `cmd/2k8s-hub`, `internal/redirect`, `internal/hub`: the redirect, the listener on 127.0.0.1, the `kubelet` stream type,
+  the proxy, metrics per target class.
+- `cmd/2k8s-kube-api`: the edge's end of `kubelet` streams. `deploy/node/kubelet-config.yaml`: the port.
+- `docs/requirements.md`: what the apiserver, the hosts and metrics-server must do.

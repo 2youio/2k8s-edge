@@ -1,3 +1,7 @@
+## Purpose
+
+How the core reaches the kubelets of edge nodes, for `exec`, `logs`, `attach`, `port-forward` and metrics.
+
 ## ADDED Requirements
 
 ### Requirement: exec, logs, attach and port-forward reach 2k8s-edge pods
@@ -20,7 +24,7 @@ forwarding.
 
 #### Scenario: Tunnel down
 - **WHEN** the node's tunnel is down
-- **THEN** exec, logs and port-forward fail at once with an error naming the node, not after a timeout of minutes
+- **THEN** exec, logs and port-forward fail at once, not after a timeout of minutes, and the hub counts them with the result `no_tunnel`
 
 ### Requirement: TLS between the apiserver and the kubelet is end to end
 The kubelet's serving TLS SHALL terminate at the kube-apiserver; 2k8s-hub and `2k8s-kube-api`
@@ -37,12 +41,12 @@ All 2k8s-edge kubelets SHALL listen on one port, a setting that is not 10250, an
 SHALL send it into the tunnel of the edge node whose first `InternalIP` was dialled. No flag of the apiserver SHALL be needed.
 
 #### Scenario: Webhook
-- **WHEN** the apiserver calls an admission webhook whose Service has the shared port and runs on a core node
+- **WHEN** the apiserver calls an admission webhook whose Service has the shared port and runs on a core node, with kube-proxy in its iptables mode
 - **THEN** kube-proxy's rule applies first, and the call does not go through 2k8s-hub
 
-#### Scenario: KubeEdge node in the same cluster
-- **WHEN** an operator runs `kubectl logs` on a pod of a KubeEdge node
-- **THEN** it works as before this change
+#### Scenario: Other nodes of the cluster
+- **WHEN** the apiserver dials the kubelet of a core node or of a KubeEdge node, at its own port
+- **THEN** the connection does not go through 2k8s-hub
 
 #### Scenario: Local 2k8s-hub removed
 - **WHEN** 2k8s-hub is removed from a control plane host
@@ -67,7 +71,9 @@ another node.
 - **THEN** a new connection to it waits, and is refused if the watch stays behind for 5 s
 
 ### Requirement: Resource metrics of 2k8s-edge nodes
-`kubectl top node` and `kubectl top pod` SHALL report 2k8s-edge nodes and their pods.
+`kubectl top node` and `kubectl top pod` SHALL report 2k8s-edge nodes and their pods, where metrics-server runs on the
+network of a control plane host, or goes through the hubs' HTTPS proxy for kubelets. That proxy SHALL be off by default and SHALL let
+in only clients whose certificate has the one common name that is set for it.
 
 #### Scenario: top
 - **WHEN** a 2k8s-edge node has been Ready for 2 minutes

@@ -45,16 +45,15 @@ from the edge itself stays local.
 
 - **Reused from D4:** the shared kubelet port, the lookup by address, the wait for the watch, the tunnel. The route replaces the
   rule. The hub gives the address, in a label that kubelets cannot write, so equal addresses and false claims do not arise.
-- **The range** is a setting. On EKS remote node networks must be in RFC 1918 or 100.64.0.0/10 [v: AWS docs], so 198.18.0.0/16
-  cannot be used; it must not overlap the VPC, the Services and the pods.
+- **The range** is a setting. On EKS remote node networks must be in RFC 1918 or 100.64.0.0/10 [v: AWS docs]; it must
+  not overlap the VPC, the Services and the pods.
 - **What shows the private address instead of the real one:** `status.hostIP`; the IP of hostNetwork pods and the endpoints made
   of them, which work on that node only; the addresses that NodePorts are served on (Q9); a CNI that detects a node's address by its
   `InternalIP`, such as Calico with `kubernetes-internal-ip`, which must use another method.
 
 ### The alternative: the hub's own address
 
-**Not built.** The Node's `InternalIP` is the address of a hub's host, the kubelet's port is one of its own per node, as in option A2 of
-`2k8s-edge-any-cluster`, and the hub listens on that port.
+**Not built.** The Node's `InternalIP` is the address of a hub's host, the kubelet's port is one of its own per node, as in M8, and the hub listens on that port.
 
 | | Private addresses and a route | The hub's address |
 |---|---|---|
@@ -107,8 +106,8 @@ any other work for that provider.
 | `system:node:<name>` from an IAM role session (`HYBRID_LINUX` access entry) | AWS [v] |
 | No cloud controller deleting the Node | AWS [v] |
 | The control plane's ENIs in the cluster VPC, which follow its route tables | AWS [v] |
-| Remote node network setting naming the private range | AWS setting, applied by the core install [i: needed for the control plane to send to it] |
-| Kubelet, containerd, CNI (Calico edge), kube-proxy on the node | ours (S2, S8), not `nodeadm` |
+| Remote node network setting naming the private range | AWS setting, made by the administrator [i: needed for the control plane to send to it] |
+| Kubelet, containerd, CNI, kube-proxy on the node | ours (S2, S8), not `nodeadm` |
 | Roles Anywhere session and EKS token | `2k8s-kube-api` [?: the token format is the presigned STS URL that `aws eks get-token` makes; check it against the EKS authenticator] |
 | Routes from the private range to the hubs, prefix moves on hub loss | 2k8s-hub (M2) |
 | `:10450` on private addresses into the tunnel | 2k8s-hub (M1) |
@@ -146,7 +145,7 @@ their own control plane (Google Distributed Cloud).
 
 ## M7 — Default tokens may live less than a year
 
-S7 starts tenant pods after an offline reboot from their last token, by its own `exp`. That works
+S7 starts pods after an offline reboot from their last token, by its own `exp`. That works
 because the apiserver extends default tokens to a year. A managed control plane may extend them
 by less, or not at all:
 
@@ -160,3 +159,21 @@ What EKS, AKS and GKE do is not known [?]: EKS is said to use 90 days [i]. Task 
 a real token. On such a provider the token, not the
 kubelet's certificate, may be what ends a pod's time offline (D7). The provider's support statement
 names the shortest of the two.
+
+## M8 — A port of its own per node (option)
+
+**Not built.** For any cluster, those whose control plane's hosts we have too. It is also the base of M1's alternative.
+
+For clusters whose edge addresses repeat, or whose owners want no trust in the addresses that nodes report.
+
+- **How:** the hub gives each node a port from a range and writes it into a label below `node-restriction.kubernetes.io`, which
+  NodeRestriction keeps from kubelets. The agent puts it into the kubelet's config. The rule matches the range, and the hub finds the
+  node by the port alone.
+- **Gains:** equal addresses work. A node that was taken over can neither cut off another nor get its connections.
+- **Limits:** the control plane's hosts must use no port of the range, such as 20000 to 24999: MicroK8s has 25000 [v],
+  NodePorts begin at 30000. As many nodes as ports. The port may be taken on an edge host: the agent must test it and ask for another.
+  A joining node has its kubelet restarted once.
+- **Must be opt-in for a node or a cluster**, not switched on for nodes with equal addresses: else a node could change the port of
+  another by claiming its address.
+- **Reuses:** the redirect with a range in place of a port, the original address of a connection, the tunnel, the agent's config
+  roll-out, and an allocator like that of the podCIDRs. The wait for the watch would not be needed.

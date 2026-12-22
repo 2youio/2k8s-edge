@@ -2,11 +2,11 @@
 
 Stage S11 of `openspec/reference/2k8s-edge/README.md` (R14; decisions D14, D16). Needs S2, S3, S7 and S14.
 **Nothing of it is built.** It takes the shared port and the lookup by address from S3, and adds private node addresses, the
-providers' routes and identities.
+providers' routes and identities. It also has the option of a kubelet port per node, for any cluster (design.md, M8).
 
 ## Why
 
-2k8s-edge should also run with a managed control plane: EKS, GKE or AKS instead of MicroK8s.
+2k8s-edge should also run with a managed control plane: EKS, GKE or AKS.
 There we cannot set control plane flags, and nothing of ours runs on control plane hosts. Two
 pieces of the design depend on that:
 
@@ -20,8 +20,8 @@ Kubernetes API and carry over.
 What the providers offer (checked 2026-12-20, URLs in design.md):
 
 - **EKS** joins outside machines as Hybrid Nodes, on your own bare metal or VMs only: AWS does
-  not support them on EC2, Local Zones, Outposts or other clouds (Q10 of the reference for our
-  EC2 edges). There is no cloud controller for them, so nothing deletes a Node for having no EC2
+  not support them on EC2, Local Zones, Outposts or other clouds (Q10 of the reference for
+  edges on EC2). There is no cloud controller for them, so nothing deletes a Node for having no EC2
   instance. They get IAM credentials from SSM or IAM Roles
   Anywhere, and an access entry of type `HYBRID_LINUX` maps them to `system:node:<session>`. The
   control plane reaches kubelets through its ENIs in the cluster VPC, so VPC route tables apply.
@@ -52,7 +52,7 @@ What the providers offer (checked 2026-12-20, URLs in design.md):
 - **Node identity per provider:**
   - **EKS: Hybrid Nodes identity, without AWS's node tooling.** Under a `HYBRID_LINUX` access
     entry the node is `system:node:<name>`, so the Node authorizer and NodeRestriction apply as
-    on MicroK8s. Neither `nodeadm` nor AWS's credential helpers go on the node (D12).
+    on any cluster. Neither `nodeadm` nor AWS's credential helpers go on the node (D12).
     `2k8s-kube-api` itself:
     - holds an X.509 certificate from a 2k8s-edge CA that is an IAM Roles Anywhere trust anchor;
     - gets temporary credentials from Roles Anywhere;
@@ -80,8 +80,9 @@ What the providers offer (checked 2026-12-20, URLs in design.md):
   no VM behind it [i: upstream cloud node lifecycle controller]. S11 starts with a spike per
   provider: register a node with no VM, leave it for 24 hours, and check what the provider does
   with it. A provider where this cannot be stopped is dropped from S11.
-- **Provider settings in `envs/<name>.yaml`**: the control plane type (`microk8s`, `eks`, `gke`,
-  `aks`), the private node range, and the identity mode. The core installer and 2k8s-hub read them.
+- **`kubernetes.default` for pods** (D17) needs a signer whose CA pods trust. On EKS `beta.eks.amazonaws.com/app-serving` is one
+  [v: `docs/requirements.md`]; `--pod-signer` names it already. GKE and AKS [?].
+- **Provider settings of `2k8s-hub`**: the provider, the private node range, and the identity mode.
 - **Supported order:** EKS first, then AKS (flex nodes), since both have a documented node
   identity. GKE only if its spike passes.
 
@@ -93,9 +94,7 @@ What the providers offer (checked 2026-12-20, URLs in design.md):
 
 ### Modified Capabilities
 
-- `site-local/nodeport-addresses`: on managed control planes InternalIP is the private address,
-  so NodePorts are served on `2you.io/public-ip` and the node's real address (Q9). The delta will
-  be written when this stage starts.
+None yet. `2k8s-edge/kubelet-access` changes when the first provider is built.
 
 ## Impact
 
@@ -107,7 +106,5 @@ What the providers offer (checked 2026-12-20, URLs in design.md):
   - the dummy interface and `--node-ip`;
   - Roles Anywhere credentials and EKS token minting, added to the kubelet's upstream requests
     (EKS).
-- Core installer: a control plane type branch. For EKS: access entries, the remote node network,
-  VPC routes. For GKE: routes and the load balancer. For AKS: UDRs and the load balancer.
-- `envs/*.yaml` keys; provisioning for clusters on a managed control plane is a separate
-  provisioning-api change.
+- Manifests for hubs on worker nodes. What an administrator sets up at the provider, documented: for EKS access entries, the remote
+  node network and VPC routes; for GKE routes and the load balancer; for AKS UDRs and the load balancer.

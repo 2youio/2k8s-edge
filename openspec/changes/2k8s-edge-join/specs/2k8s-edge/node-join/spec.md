@@ -1,59 +1,69 @@
+## Purpose
+
+How a host becomes an edge node, which software and identity it then has, and how it is taken out again.
+
 ## ADDED Requirements
 
 ### Requirement: A 2k8s-edge node runs the stock kubelet and containerd
-An edge node installed by a 2k8s-edge build SHALL run containerd, the upstream kubelet
-of the same minor version as the cluster's MicroK8s, and `2k8s-kube-api`, each as a systemd
-service, and SHALL NOT run edgecore. The kubelet SHALL use containerd through CRI and SHALL reach
-the API only at `https://127.0.0.1:10550`.
+An edge node SHALL run containerd, an unchanged upstream kubelet and `2k8s-kube-api`, each as a systemd
+service. The kubelet SHALL use containerd through CRI and SHALL reach the API only at
+`https://127.0.0.1:10550`.
 
 #### Scenario: Fresh node
-- **WHEN** an edge host is installed by a 2k8s-edge build
-- **THEN** `kubelet`, `containerd` and `2k8s-kube-api` are active, edgecore is not installed, and the node is `Ready` within 5 minutes
-
-#### Scenario: Version skew
-- **WHEN** the cluster runs MicroK8s 1.N
-- **THEN** the node's kubelet reports version 1.N.x
+- **WHEN** `join.sh` runs on a host with containerd, for a cluster that has what `docs/requirements.md` asks for
+- **THEN** `kubelet` and `2k8s-kube-api` are active, and the node is `Ready` within 5 minutes once it has a podCIDR and a CNI config
 
 ### Requirement: Nodes join by kubelet TLS bootstrap
-The installer SHALL give the kubelet a bootstrap token valid for at most 1 hour. The kubelet SHALL
-get its client certificate by CSR through the tunnel, and SHALL rotate it before expiry. The
-installer SHALL NOT copy any long-lived credential to the node. The bootstrap token SHALL NOT
-appear in any log or trace.
+The kubelet SHALL get its client certificate by CSR through the tunnel, with a bootstrap token, and SHALL rotate it
+before expiry. `join.sh` SHALL NOT need any other credential of the cluster, SHALL take the token only from a file or stdin, SHALL
+NOT print it, and SHALL delete its own copy of it once the node has joined.
 
 #### Scenario: Join
-- **WHEN** the installer runs with a fresh bootstrap token
+- **WHEN** `join.sh` runs with a fresh bootstrap token
 - **THEN** a CSR of signer `kubernetes.io/kube-apiserver-client-kubelet` for `system:node:<name>` is approved and the node registers
 
 #### Scenario: Token expired before use
-- **WHEN** the installer runs with a bootstrap token older than 1 hour
-- **THEN** the join fails before the kubelet starts, and says the token expired
+- **WHEN** `join.sh` runs with a bootstrap token that has expired
+- **THEN** it fails before it starts any service, and deletes its copy of the token
 
 #### Scenario: Certificate rotation
-- **WHEN** the kubelet client certificate passes 80% of its life
-- **THEN** the kubelet gets a new one by CSR, and the tunnel uses it from its next connect
+- **WHEN** the kubelet has renewed its client certificate
+- **THEN** its requests, and the tunnel from its next connect, use the new one
+
+#### Scenario: Joining again
+- **WHEN** `join.sh` runs with a new token on a host whose kubelet certificate has expired
+- **THEN** the node is back under the same Node, with the versions and the kubelet config that it had
 
 ### Requirement: Node identity and labels
-A 2k8s-edge node's name, hostname override and tunnel identity SHALL be the same name. It SHALL
-carry `node-role.kubernetes.io/edge`, `capability.2you.io/edge-agent: 2k8s-edge`, and every
-label the installer sets on a KubeEdge edge node today.
+A 2k8s-edge node's name, hostname override and tunnel identity SHALL be the same name, one lower-case DNS label. It SHALL
+carry `capability.2you.io/edge-agent: 2k8s-edge` and the labels and taints given to `join.sh`. `2k8s-hub` SHALL give it
+`node-role.kubernetes.io/edge`.
 
 #### Scenario: Labels
-- **WHEN** a 2k8s-edge node has joined
-- **THEN** it has the same labels a KubeEdge node installed with the same options has, plus `capability.2you.io/edge-agent: 2k8s-edge`
+- **WHEN** a node has joined with `NODE_LABELS=topology.2you.io/site=a`
+- **THEN** its Node has that label, `capability.2you.io/edge-agent: 2k8s-edge` and the edge role
 
-### Requirement: Both agents in one cluster while it converts
-While a cluster is being converted (S9), it SHALL run KubeEdge and 2k8s-edge nodes side by side.
-The edge DaemonSets SHALL run on both with one pod template, and DaemonSets that only fit one
-agent SHALL select it by `capability.2you.io/edge-agent`.
+### Requirement: A node gets serving certificates for itself only
+`2k8s-hub` SHALL approve a serving certificate of a 2k8s-edge kubelet only if the node itself asks, and only for its own
+name and the `InternalIP`s of its Node. It SHALL refuse addresses and names of the apiserver, addresses of core nodes, and
+loopback and link-local addresses. It SHALL leave requests of other nodes' kubelets alone.
 
-#### Scenario: Mixed cluster
-- **WHEN** a converting cluster has one KubeEdge and one 2k8s-edge node
-- **THEN** both are `Ready`, both run calico-node-edge, coredns-edge and kube-proxy-edge-nftables, and only the KubeEdge node runs meta-v2-ghost-check
+#### Scenario: Address of a core node
+- **WHEN** an edge node reports the address of a core node as its own and asks for a certificate for it
+- **THEN** the request is denied, with the reason
+
+#### Scenario: In the name of another node
+- **WHEN** a node or a user asks for a serving certificate for the edge node `edge-0002`, and is not that node
+- **THEN** the request is denied
 
 ### Requirement: Removing a node leaves nothing behind
-Removing a 2k8s-edge node SHALL delete its Node object and its CSRs and close its tunnel, and the
-reset of the host SHALL stop and remove kubelet, `2k8s-kube-api` and their state.
+When the Node of a 2k8s-edge node is deleted, the hubs SHALL close its tunnel, refuse the certificates that the host has, and
+delete the node's CSRs. `join.sh reset` SHALL stop and remove the kubelet, `2k8s-kube-api`, the node's pods and their state.
 
 #### Scenario: Remove
-- **WHEN** a 2k8s-edge node is removed
+- **WHEN** a host is reset and its Node deleted
 - **THEN** no Node or CSR with its name remains, and no hub holds a tunnel for it
+
+#### Scenario: Host that was not reset
+- **WHEN** a Node is deleted and its host connects again with the certificate it had
+- **THEN** the hubs refuse it, until it is reset and joins with a new token

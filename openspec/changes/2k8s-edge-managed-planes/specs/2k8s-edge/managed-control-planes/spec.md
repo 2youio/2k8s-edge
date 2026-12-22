@@ -1,3 +1,7 @@
+## Purpose
+
+What 2k8s-edge needs from, and does on, control planes that a provider runs, and the option of a kubelet port per node. Nothing of it is built.
+
 ## ADDED Requirements
 
 ### Requirement: The control plane reaches kubelets at private node addresses
@@ -51,11 +55,18 @@ the first.
 - **WHEN** a provider's controllers delete or taint the test node within 24 hours, and no setting stops them
 - **THEN** that provider is not supported, and the reference says why
 
-### Requirement: The control plane type is a setting of the environment
-`envs/<name>.yaml` SHALL name the control plane type (`microk8s`, `eks`, `gke` or `aks`), the
-private node range and the identity mode, and the core installer and 2k8s-hub SHALL act on them.
-On `microk8s` the way of S3 SHALL stay.
+### Requirement: The provider is a setting of the hubs
+2k8s-hub SHALL have the provider (`eks`, `gke` or `aks`), the private node range and the identity mode as settings, and none of them by
+default. Without them the way of S3 SHALL stay.
 
-#### Scenario: MicroK8s unchanged
-- **WHEN** a cluster's control plane type is `microk8s`
-- **THEN** no private address is assigned, and kubelet access goes through the shared port of S3
+#### Scenario: Self-managed cluster
+- **WHEN** no provider is set
+- **THEN** no private address is given, and kubelet access goes through the shared port of S3
+
+### Requirement: A kubelet port per node (option)
+NOT BUILT. If this option is turned on, `2k8s-hub` SHALL give each edge node a kubelet port of its own from a range, in a label
+that kubelets cannot write, and SHALL find the node by the port alone. It is off by default.
+
+#### Scenario: Equal real addresses
+- **WHEN** the option is on and two edge nodes have the same private address behind different NATs
+- **THEN** `kubectl logs` reaches the right one of them

@@ -1,3 +1,7 @@
+## Purpose
+
+What 2k8s-edge needs of a cluster, and how it behaves where something is missing.
+
 ## ADDED Requirements
 
 ### Requirement: No distribution is assumed
@@ -21,29 +25,23 @@ Where hubs run on the control plane's hosts, the apiserver SHALL reach edge kube
 - **WHEN** 2k8s-edge is installed on a kubeadm cluster whose flags nobody changed
 - **THEN** `kubectl exec`, `logs -f` and `port-forward` work on an edge node behind NAT, whose `InternalIP` is its real one
 
-#### Scenario: Hub stopped
+#### Scenario: Hub removed
 - **WHEN** `2k8s-hub` is removed from a host
 - **THEN** its redirect rules are gone from that host
 
-### Requirement: A port per node (option, NOT BUILT)
-If this option is built and turned on, `2k8s-hub` SHALL give each edge node a kubelet port of its own from a range, in a label
-that kubelets cannot write, and SHALL find the node by the port alone. It is off by default.
-
-#### Scenario: Equal real addresses
-- **WHEN** the option is on and two edge nodes have the same private address behind different NATs
-- **THEN** `kubectl logs` reaches the right one of them
-
 ### Requirement: What is missing is said
-`2k8s-hub` SHALL check what it needs of the cluster and report each thing that is missing where kubectl
-shows it, with what stops working because of it.
+`2k8s-hub` SHALL check again and again that the shared kubelet port leads to it, that kubelet client certificates and those for
+`kubernetes.default` get signed, and that the apiserver limits its clients. It SHALL report each result as a condition of its Pod, and what
+is missing also as an event, with what stops working because of it. What it cannot see, it SHALL say: a check of signers is `Unknown` while no
+node has asked, and the port's says that the apiserver's own flags are not checked.
 
 #### Scenario: No signer
 - **WHEN** nothing in the cluster signs kubelet client certificates
 - **THEN** an event says that edge nodes cannot join and why
 
-### Requirement: 2k8s is not needed
+### Requirement: A release has all that is needed
 A release SHALL have all manifests needed to install 2k8s-edge on an existing cluster and to join an
-edge node, with no part of 2k8s.
+edge node with kubectl and `join.sh`.
 
 #### Scenario: Another CNI
 - **WHEN** the cluster has no Calico and no `crd.projectcalico.org` resources

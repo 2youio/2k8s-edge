@@ -2,26 +2,26 @@
 
 ## 1. Checks first
 
-- [ ] 1.1 On core-dev: MicroK8s's apiserver has `--enable-bootstrap-token-auth`, and kube-controller-manager signs `kubernetes.io/kube-apiserver-client-kubelet` CSRs (its `--cluster-signing-*` flags). If not, the installer adds them; record which
-- [ ] 1.2 List what kubeadm would need on MicroK8s (`kube-public/cluster-info`, `kubeadm-config`, `kubelet-config`) to confirm D3's "against" column
+- [x] 1.1 What the control plane must have for bootstrap tokens and kubelet certificates on kubeadm, k3s and MicroK8s (`docs/requirements.md`; joins in CI on all three)
 
 ## 2. Core side
 
-- [ ] 2.1 Bootstrap RBAC and CSR approval: `system:bootstrappers:2k8s-edge` create CSRs, auto-approve new client CSRs from bootstrappers and renewals from nodes; serving CSRs of 2k8s-edge nodes approved by a small controller in 2k8s-hub that checks the node's name and addresses
-- [ ] 2.2 Bootstrap token creation per join in the edge-node Tekton task (1 h TTL, off xtrace)
+- [x] 2.1 `deploy/node/bootstrap-rbac.yaml`: `system:bootstrappers:2k8s-edge` create CSRs; new client CSRs of theirs and renewals of nodes approved by RBAC. Serving CSRs of 2k8s-edge nodes approved by a controller in 2k8s-hub that checks the node's name and addresses
+- [x] 2.2 How to make a token for one hour and one node (`docs/install.md`)
+- [x] 2.3 A deleted Node: tunnel closed, its certificates refused, its CSRs deleted
 
-## 3. Edge installer
+## 3. Edge host
 
-- [ ] 3.1 The 2k8s-edge install path replaces the KubeEdge one on a 2k8s-edge branch; it installs kubelet, `2k8s-kube-api`, systemd units, kubelet config as in the proposal
-- [ ] 3.2 Labels as for KubeEdge nodes plus `capability.2you.io/edge-agent`
-- [ ] 3.3 Reset path; node removal deletes CSRs and closes the tunnel
-- [ ] 3.4 meta-v2-ghost-check and other KubeEdge-only DaemonSets select `capability.2you.io/edge-agent notin (2k8s-edge)`
+- [x] 3.1 `join.sh`: kubelet, `2k8s-kube-api`, systemd units, the kubelet's config
+- [x] 3.2 Labels and taints; the edge role by 2k8s-hub
+- [x] 3.3 `join.sh reset`; joining again with a new token and no reset
+- [x] 3.4 A patch that keeps the cluster's own DaemonSets off edge nodes (`deploy/keep-off-edge.yaml`)
 
-## 4. Pipelines
+## 4. Tests
 
-- [ ] 4.1 Tekton edge-node tasks and Jenkins edge-node jobs run the 2k8s-edge join (bootstrap token instead of the KubeEdge token)
+- [x] 4.1 Unit tests: `deploy/node/node_test.go`, `internal/controller/csr`, `internal/hub/remove_test.go`
+- [x] 4.2 On CI's clusters: Ready, its DaemonSets running, a pod scheduled and serving
+- [x] 4.3 On CI's clusters: reset and removal
 
-## 5. Live check on dev
-
-- [ ] 5.1 A dev cluster built from the 2k8s-edge branch, one EC2 and one OpenShift VM edge: Ready, site-local DaemonSets running, a pod scheduled and serving
-- [ ] 5.2 Remove one: nothing left behind
+Not verified on a cluster: a rotation of the kubelet's certificate, and a node that joins again after its certificate has
+expired (unit tests only; S7 has the second).

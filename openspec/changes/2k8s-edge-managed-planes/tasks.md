@@ -13,14 +13,15 @@
 
 ## 2. Common
 
-- [ ] 2.1 `envs/*.yaml` keys: control plane type, private node range, identity mode
+- [ ] 2.1 Settings of `2k8s-hub`: provider, private node range, identity mode; hubs on worker nodes
 - [ ] 2.2 Private address per node: allocation by 2k8s-hub, dummy interface and `--node-ip` by the node agent
 - [ ] 2.3 Hub listener for the private range at the shared kubelet port, into the tunnel; lookup by address as in D4
+- [ ] 2.4 Option, for any cluster: a kubelet port per node (M8)
 
 ## 3. EKS
 
 - [ ] 3.1 Route management: one prefix per hub, moved on hub loss
-- [ ] 3.2 IAM Roles Anywhere credentials on the edge; CONNECT allow-list for IAM endpoints; access entries by the core install
+- [ ] 3.2 IAM Roles Anywhere credentials on the edge; CONNECT allow-list for IAM endpoints; access entries, documented
 - [ ] 3.3 Live: exec, logs, port-forward, a long partition, NodeRestriction
 
 ## 4. GKE and AKS (only if their spikes pass)
@@ -31,4 +32,4 @@
 
 ## 5. Specs
 
-- [ ] 5.1 Delta for `site-local/nodeport-addresses` (Q9)
+- [ ] 5.1 Delta for `2k8s-edge/kubelet-access`; what is known of NodePorts on private addresses (Q9)

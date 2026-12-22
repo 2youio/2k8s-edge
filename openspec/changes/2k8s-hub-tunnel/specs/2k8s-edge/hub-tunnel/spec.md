@@ -1,8 +1,13 @@
+## Purpose
+
+The tunnel that an edge node opens to the core: who may open it, what may pass, and how the hubs share the
+tunnels among them.
+
 ## ADDED Requirements
 
 ### Requirement: Edges dial the core, never the reverse
-An edge node SHALL reach the core only through one tunnel it opens itself, to the cluster NLB's
-2k8s-hub listener, as WebSocket over TLS. No core component SHALL open a connection to an edge
+An edge node SHALL reach the core only through one tunnel it opens itself, to the port of the
+hubs or a TCP load balancer in front of it, as WebSocket over TLS. No core component SHALL open a connection to an edge
 node's address. An edge behind NAT, or behind a firewall that allows only outbound TCP to that
 listener, or only through an HTTP proxy named by `HTTPS_PROXY`, SHALL connect.
 
@@ -11,7 +16,7 @@ listener, or only through an HTTP proxy named by `HTTPS_PROXY`, SHALL connect.
 - **THEN** its tunnel is up within 10 s, and every 2k8s-hub knows which hub holds it
 
 #### Scenario: Through an HTTP proxy
-- **WHEN** the edge can reach the NLB only through an HTTP proxy set in `HTTPS_PROXY`
+- **WHEN** the edge can reach the hubs only through an HTTP proxy set in `HTTPS_PROXY`
 - **THEN** the tunnel is up through the proxy
 
 #### Scenario: No inbound rule
@@ -19,10 +24,10 @@ listener, or only through an HTTP proxy named by `HTTPS_PROXY`, SHALL connect.
 - **THEN** the tunnel and every stream of it work
 
 ### Requirement: The tunnel is authenticated as the node
-2k8s-hub SHALL accept a tunnel only with a client certificate of the cluster CA whose subject is
-`system:node:<name>` in group `system:nodes`, or with a bootstrap token that a TokenReview
-accepts. A tunnel opened with a bootstrap token SHALL be limited to streams to the apiserver and
-SHALL NOT be reachable by name from the core.
+2k8s-hub SHALL accept a tunnel only with a client certificate of the cluster's client CA whose subject is
+`system:node:<name>` in group `system:nodes`, or with a bootstrap token of group
+`system:bootstrappers:2k8s-edge` that a TokenReview accepts. A tunnel opened with a bootstrap token SHALL be
+limited to streams to the apiserver, SHALL NOT be reachable by name from the core and SHALL end after 10 minutes.
 
 #### Scenario: Valid node certificate
 - **WHEN** an edge opens a tunnel with the kubelet client certificate of node `edge-0001`
@@ -36,23 +41,26 @@ SHALL NOT be reachable by name from the core.
 - **WHEN** a new edge opens a tunnel with a valid bootstrap token
 - **THEN** it can reach the apiserver, and no hub routes streams to it by node name
 
+#### Scenario: Token of another kind
+- **WHEN** a client opens a tunnel with a ServiceAccount token, or a bootstrap token of another group
+- **THEN** it is refused with `401`
+
 ### Requirement: The hub forwards bytes to the apiserver only
 An edge→core stream SHALL reach only the kube-apiserver. 2k8s-hub SHALL copy its bytes without
 terminating the TLS inside, so the apiserver authenticates and authorizes the edge client's own
-credentials. 2k8s-hub's ServiceAccount SHALL hold no rights beyond `tokenreviews create`, reading
-EndpointSlices in `2k8s-edge`, `nodes get` and `nodes list` and patching `nodes/status` for
-`EdgeConnected`, and those later stages add by name.
+credentials. 2k8s-hub's ServiceAccount SHALL hold only the rights that its own calls need, and none to act for an
+edge or its pods.
 
 #### Scenario: kubectl through the tunnel
-- **WHEN** a client on an edge runs `kubectl --server https://127.0.0.1:10550 get nodes` with a token of a ServiceAccount allowed to list nodes
-- **THEN** it gets the node list, and the apiserver's audit log shows that ServiceAccount, not 2k8s-hub
+- **WHEN** a client on an edge asks the apiserver who it is, with the token of a ServiceAccount
+- **THEN** the answer is that ServiceAccount, not 2k8s-hub
 
 #### Scenario: Other target
 - **WHEN** a stream asks for any target other than the apiserver
 - **THEN** 2k8s-hub closes it and counts it as refused
 
 ### Requirement: Every hub is active and no hub is a single point of failure
-2k8s-hub SHALL run on every core node, all active, with no leader. The tunnel registry SHALL be
+2k8s-hub SHALL run on every control plane node, all active, with no leader. The tunnel registry SHALL be
 kept among the hubs, not in the API: no object SHALL be written per tunnel or per connect. A
 stream from any hub to a node SHALL reach that node through the hub holding its tunnel. When a
 hub stops, its edges SHALL reconnect to the others with a jittered backoff of at most 30 s between
@@ -75,35 +83,27 @@ tries, and every other edge SHALL keep its tunnel.
 - **THEN** within 10 s every hub routes to B, and A has closed the old tunnel
 
 #### Scenario: No API writes for the registry
-- **WHEN** 1000 edges connect, and then a hub restarts
+- **WHEN** edges connect, and then a hub restarts
 - **THEN** 2k8s-hub writes no object for the registry, and writes `EdgeConnected` only for nodes whose state changed for more than 30 s
 
 ### Requirement: Rolling upgrades hand tunnels over gradually
-A 2k8s-hub that is asked to stop SHALL fail its NLB health check at once, and SHALL close its
+A 2k8s-hub that is asked to stop SHALL fail its readiness check at once, and SHALL close its
 tunnels spread evenly over 60 s. A rolling upgrade of the DaemonSet SHALL leave every edge with a
 tunnel at the end, and no edge without one for more than 60 s at a time.
 
 #### Scenario: Rolling upgrade
-- **WHEN** the 2k8s-hub DaemonSet is upgraded one core node at a time with 1000 edges connected
-- **THEN** no edge is without a tunnel for more than 60 s at a time, and the apiserver's request rate from edges stays under twice its steady rate
-
-### Requirement: Capacity of 10 000 edges
-With three core nodes, 2k8s-hub SHALL hold tunnels of 10 000 edges, and of 10 000 with one core
-node down, with each hub under 1 GiB of memory and one CPU core at steady state.
-
-#### Scenario: Load test
-- **WHEN** 10 000 simulated edges hold tunnels and each opens one stream a minute
-- **THEN** every stream succeeds, and each hub stays within the budget
+- **WHEN** the 2k8s-hub DaemonSet is upgraded one node at a time
+- **THEN** no edge is without a tunnel for more than 60 s at a time
 
 ### Requirement: Tunnel state is observable
 2k8s-hub SHALL export per hub the tunnels it holds, connects and disconnects by reason, open
-streams, bytes each way and peer forwards, and per node whether its tunnel is up. An alert SHALL
-fire when an edge node that had a tunnel has had none for 10 minutes, and when hubs disagree on a
-node's holder for more than a minute.
+streams, bytes each way and peer forwards, how many nodes more than one hub claims, and per node whether its tunnel
+is up. A node that had a tunnel and has none SHALL be reported as down by exactly one hub, so that an alert can be
+made of it.
 
 #### Scenario: Edge down
-- **WHEN** an edge node's tunnel is down for 10 minutes
-- **THEN** the alert names the node, and clears when the tunnel is back
+- **WHEN** an edge node's tunnel is down
+- **THEN** `edge_hub_node_tunnel_up` is 0 for the node, and 1 when the tunnel is back
 
 ### Requirement: Edge nodes carry their connection state
 2k8s-hub SHALL set the Node condition `EdgeConnected` of each edge node. It SHALL be `True` while
