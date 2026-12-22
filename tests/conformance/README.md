@@ -1,0 +1,97 @@
+# Kubernetes conformance on edge nodes
+
+Runs the upstream Kubernetes conformance tests, from the image
+`registry.k8s.io/conformance` of the cluster's own version, with all pods of the
+tests on the nodes you choose. Then puts the cluster back and reports.
+
+**For test clusters only.** During a run, pods of the platform that restart may
+wait or land on a node under test.
+
+## Run
+
+```sh
+go run ./tests/conformance images -profile conformance   # what the nodes will pull
+go run ./tests/conformance run -context test -confirm-test-cluster test \
+    -target 2k8s-edge -profile quick -core-reaches-pods no
+```
+
+`run -h` lists all flags. Those that need thought:
+
+- `-target` is `2k8s-edge`, `kubeedge` or `core`. `-nodes` and `-site` narrow it.
+  The nodes must be in one site: the tests expect every pod to reach every other.
+- `-core-reaches-pods` says whether core nodes can open connections to pod
+  addresses on the nodes: `no` for nodes behind NAT. Webhooks and the apiserver's
+  proxy need it, and with `no` their tests may fail.
+- `-pause namespace/name` scales a Deployment to zero for the run. Use it for a
+  controller that puts the taint of edge nodes back; the run stops if one does.
+- `-site-local on|off` switches site-local endpoints for the run, see below.
+
+Do not run another Kubernetes e2e suite at the same time: the clean-up could not
+tell its namespaces from the run's.
+
+| Profile | Tests | Nodes, at least | At a time | Time limit |
+|---|---|---|---|---|
+| `quick` | 25, one or two for each thing an edge node does | 1 | 4 | 20 min |
+| `conformance` | 395, all but serial | 2 | 8 | 3 h |
+| `serial` | 29, evicts pods and fills nodes: needs `-allow-disruptive` | 2 | 1 | 3 h |
+
+Nobody has measured the times yet; `-limit` and `-procs` change them. Pulling the
+images and the clean-up come on top.
+
+Exit code: 0 good, 1 tests failed, 2 the runner failed.
+
+## What it changes
+
+- Makes the namespace `conformance-<run>` with the suite's pod, which runs on a
+  core node, and binds its service account to `cluster-admin`.
+- Puts the taint `conformance.2you.io/run=<run>:NoSchedule` on the nodes that are
+  not under test. No pod is evicted.
+- Scales the Deployments given with `-pause` to zero.
+- Takes the taint `node-role.kubernetes.io/edge` off the nodes under test, and others
+  only with `-lift-taint`: control-plane nodes stay out of a run on core nodes. What
+  was there is kept in a node annotation.
+- What the tests do: namespaces, CRDs, webhooks, priority classes, node labels.
+
+At the end, after an error and after Ctrl-C it undoes this, and deletes platform
+pods that had moved to a node under test and do not tolerate its taints. A second
+Ctrl-C does not wait for the tests to stop, and loses their results. CRDs, priority
+classes and nodes made during the run are named but left, as they may be yours.
+
+If the runner was killed or lost the cluster:
+
+```sh
+go run ./tests/conformance clean-up -context test            # lists the runs
+go run ./tests/conformance clean-up -context test -run <run>
+```
+
+## Read the report
+
+Results are kept in `conformance-results/<run>/`: `report.md`, `junit_01.xml`,
+`e2e.log` and `run.json`. They name your nodes: do not publish them unread.
+
+- **Failures**: to be fixed. Any of them, or a test that did not run, fails the run.
+- **Failures that are excepted**: listed in [exceptions.yaml](exceptions.yaml) with
+  a reason and a decision. These tests run all the same.
+- **Exceptions no longer needed**: the test passed; remove the entry.
+- **Tests that KubeEdge's own conformance run leaves out**: how they did here.
+
+To tell a fault of the edge from one of the cluster, or KubeEdge from 2k8s-edge, run
+the same profile on each and compare. `report` prints a report again.
+
+```sh
+go run ./tests/conformance compare conformance-results/<run> conformance-results/<run>
+```
+
+### Site-local endpoints
+
+An edge node uses only the endpoints of its own site, so tests that write
+EndpointSlices without a node fail by design. A Service can opt out with the label
+`service.2you.io/site-local: "false"`, but the suite does not set it and there is no
+such switch for a namespace. `-site-local off` turns the filter off on the nodes under
+test instead. Run once with `on` and once with `off`, and compare.
+
+## Another Kubernetes version
+
+`suite-v1.34.tsv` lists the conformance tests of 1.34, for the exceptions and for
+KubeEdge's skips. The suite itself always has the cluster's version; the report names
+exceptions whose test is gone.

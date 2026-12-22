@@ -1,0 +1,387 @@
+package main
+
+import (
+	"bytes"
+	"io"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+// dryRun is what e2e.test v1.34.13 wrote for the profile conformance with --dry-run, less most of
+// the tests that are no conformance tests.
+func dryRun(t testing.TB) []byte {
+	t.Helper()
+	data, err := os.ReadFile("testdata/junit_dryrun.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+const (
+	slices2 = "[sig-network] EndpointSlice should support a Service with multiple ports specified in multiple EndpointSlices [Conformance]"
+	proxy   = "[sig-network] Proxy version v1 should proxy through a service and a pod [Conformance]"
+	token   = "[sig-auth] ServiceAccounts should mount an API token into pods [Conformance]"
+	secret  = "[sig-storage] Secrets should be consumable from pods in volume [NodeConformance] [Conformance]"
+	basic   = "[sig-network] Services should serve a basic endpoint from pods [Conformance]"
+)
+
+// record is a finished run of the profile conformance whose results are in a directory, with some
+// tests changed: failed, or not run.
+func record(t *testing.T, m meta, changes map[string]status) *run {
+	t.Helper()
+	dir := t.TempDir()
+	p, _ := profileOf("conformance")
+	m.Profile, m.Focus, m.Skip, m.Kubernetes = p.name, p.focus, p.skip, "v1.34.13"
+	if m.Started.IsZero() {
+		m.Started = time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+	}
+	m.Ended = m.Started.Add(time.Hour)
+	if err := m.save(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, junitFile), dryRun(t), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r, err := loadRun(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, s := range changes {
+		if r.results[name].status != passed {
+			t.Fatalf("no test %s", name)
+		}
+		r.results[name] = result{s, "why"}
+	}
+	return r
+}
+
+func edgeRun(nat bool) meta {
+	m := meta{ID: "e", Cluster: "c", Target: kind2k8sEdge, SiteLocal: true, CoreReachesPods: "yes", Nodes: []string{"edge1", "edge2"}}
+	if nat {
+		m.CoreReachesPods = "no"
+	}
+	return m
+}
+
+// has reports whether a line of a section of the report names a test.
+func has(report, heading, test string) bool {
+	for s := range strings.SplitSeq(report, "\n## ") {
+		if strings.HasPrefix(s, heading) {
+			return strings.Contains(s, test)
+		}
+	}
+	return false
+}
+
+func exceptions(t *testing.T) []exception {
+	t.Helper()
+	ex, err := loadExceptions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ex
+}
+
+func TestReport(t *testing.T) {
+	r := record(t, edgeRun(true), map[string]status{secret: failed, slices2: failed, basic: notRun})
+	text, ok := report(r, exceptions(t))
+	if ok {
+		t.Error("the run passed")
+	}
+	for heading, test := range map[string]string{
+		"Failures (1)":                   secret + ": why",
+		"Not run (1)":                    basic + ": why",
+		"Failures that are excepted (1)": slices2,
+		"Exceptions no longer needed":    proxy + ": remove it",
+		"Tests that KubeEdge's own conformance run leaves out": token + ": passed here, skipped by KubeEdge",
+	} {
+		if !has(text, heading, test) {
+			t.Errorf("%q does not name %s:\n%s", heading, test, text)
+		}
+	}
+	if !strings.Contains(text, "392 passed, 1 failed, 1 failed as excepted, 1 not run") {
+		t.Errorf("counts:\n%s", text[:600])
+	}
+
+	// Only exceptions fail: good. With the conditions gone, the same results are not.
+	r = record(t, edgeRun(true), map[string]status{slices2: failed, proxy: failed})
+	if text, ok = report(r, exceptions(t)); !ok {
+		t.Errorf("exceptions fail the run:\n%s", text)
+	}
+	r.CoreReachesPods = "yes"
+	if text, ok = report(r, exceptions(t)); ok || !has(text, "Failures (1)", proxy) {
+		t.Errorf("an exception held without its condition:\n%s", text)
+	}
+	r.SiteLocal = false
+	if text, ok = report(r, exceptions(t)); ok || !has(text, "Failures (2)", slices2) {
+		t.Errorf("an exception held without its condition:\n%s", text)
+	}
+	r.CoreReachesPods, r.SiteLocal, r.Target = "no", true, kindKubeEdge
+	if text, ok = report(r, exceptions(t)); ok || !has(text, "Failures (2)", slices2) {
+		t.Errorf("an exception held for KubeEdge nodes:\n%s", text)
+	}
+}
+
+func TestReportGoneException(t *testing.T) {
+	ex := []exception{{When: whenSiteLocal, Reason: "r", Decision: "d", Tests: []string{"[sig-x] was here [Conformance]"}}}
+	r := record(t, edgeRun(false), nil)
+	if text, ok := report(r, ex); !ok || !has(text, "Exceptions for tests the suite does not have (1)", "was here") {
+		t.Errorf("%t:\n%s", ok, text)
+	}
+	r.Profile = "quick"
+	delete(r.results, quickTests[0])
+	if text, _ := report(r, ex); !has(text, "Tests of the profile the suite does not have (1)", quickTests[0]) {
+		t.Errorf("got\n%s", text)
+	}
+	// Without results nothing can be said of the suite.
+	r.results = nil
+	if text, ok := report(r, ex); ok || strings.Contains(text, "was here") || !strings.Contains(text, "There are no results") {
+		t.Errorf("%t:\n%s", ok, text)
+	}
+}
+
+func TestSuiteSetUpFailed(t *testing.T) {
+	r := record(t, edgeRun(false), nil)
+	data := strings.Replace(string(dryRun(t)), `<testcase name="[SynchronizedBeforeSuite]" classname="Kubernetes e2e suite" status="passed"`,
+		`<testcase name="[SynchronizedBeforeSuite]" classname="Kubernetes e2e suite" status="failed"`, 1)
+	var err error
+	if r.results, r.broken, err = parseJUnit([]byte(data)); err != nil {
+		t.Fatal(err)
+	}
+	if text, ok := report(r, nil); ok || !has(text, "The suite itself failed (1)", "[SynchronizedBeforeSuite] failed") {
+		t.Errorf("%t:\n%s", ok, text)
+	}
+}
+
+func TestCompare(t *testing.T) {
+	core := meta{ID: "c1", Cluster: "c", Target: kindCore}
+	edge := record(t, edgeRun(false), map[string]status{secret: failed, basic: failed})
+	coreRun := record(t, core, map[string]status{basic: failed})
+	kubeEdge := record(t, meta{ID: "k", Cluster: "c", Target: kindKubeEdge}, map[string]status{token: failed, basic: failed})
+	text := compare([]*run{edge, kubeEdge, coreRun}, nil)
+	for heading, test := range map[string]string{
+		"Problems of the edge: failed in 1":    secret,
+		"Problems of the cluster: failed in 1": basic,
+		"Problems of the edge: failed in 2":    token,
+		"Passed only in 1":                     token + ": failed: why",
+		"Passed only in 2":                     secret,
+	} {
+		if !has(text, heading, test) {
+			t.Errorf("%q does not name %s:\n%s", heading, test, text)
+		}
+	}
+	if has(text, "Passed only in 1", basic) || strings.Contains(text, "not in 3") {
+		t.Errorf("wrong pairs:\n%s", text)
+	}
+	if !strings.Contains(text, "| "+token+" | passed | failed | passed | skipped |") {
+		t.Errorf("table:\n%s", text)
+	}
+
+	// What an exception expects is no news.
+	nat := record(t, edgeRun(true), map[string]status{proxy: failed})
+	if text = compare([]*run{nat, coreRun}, exceptions(t)); !has(text, "Excepted: failed in 1", proxy) || strings.Contains(text, "Problems of the edge") {
+		t.Errorf("got\n%s", text)
+	}
+
+	// Core nodes of another cluster tell nothing.
+	core.Cluster = "d"
+	text = compare([]*run{edge, record(t, core, nil)}, nil)
+	if !has(text, "Failed in 1", secret) || strings.Contains(text, "Problems of") {
+		t.Errorf("got\n%s", text)
+	}
+
+	// The same nodes with the filter on and off.
+	off := edgeRun(false)
+	off.SiteLocal = false
+	text = compare([]*run{record(t, edgeRun(false), map[string]status{slices2: failed}), record(t, off, nil)}, nil)
+	if !has(text, "Passed only in 2, 2k8s-edge, site-local off", slices2) {
+		t.Errorf("got\n%s", text)
+	}
+	if text = compare([]*run{coreRun, coreRun}, nil); strings.Contains(text, "Passed only") {
+		t.Errorf("got\n%s", text)
+	}
+	if text = compare([]*run{record(t, off, nil), record(t, off, nil)}, nil); !strings.Contains(text, "Every test passed") {
+		t.Errorf("got\n%s", text)
+	}
+}
+
+// Every name the runner knows is a conformance test of 1.34, by the suite's own list and its dry run.
+func TestNamesAreInTheSuite(t *testing.T) {
+	tests, broken, err := parseJUnit(dryRun(t))
+	if err != nil || len(broken) > 0 {
+		t.Fatal(err, broken)
+	}
+	if len(suiteFiles) != 424 {
+		t.Errorf("%d tests listed", len(suiteFiles))
+	}
+	for name := range suiteFiles {
+		if _, ok := tests[name]; !ok {
+			t.Errorf("not in the dry run: %s", name)
+		}
+	}
+	known := slices.Clone(quickTests)
+	for _, e := range exceptions(t) {
+		known = append(known, e.Tests...)
+	}
+	for _, name := range known {
+		if suiteFiles[name] == "" {
+			t.Errorf("not in the suite: %s", name)
+		}
+	}
+}
+
+func TestProfiles(t *testing.T) {
+	count := map[string]int{}
+	dry, _, _ := parseJUnit(dryRun(t))
+	chosen := map[string]func(string) bool{}
+	for name, p := range profiles {
+		f, err := selector(p.focus, p.skip)
+		if err != nil {
+			t.Fatal(err)
+		}
+		chosen[name] = f
+	}
+	for name := range suiteFiles {
+		for p, chosen := range chosen {
+			if chosen(name) {
+				count[p]++
+			}
+		}
+		if chosen["conformance"](name) == chosen["serial"](name) {
+			t.Errorf("in both or neither: %s", name)
+		}
+		if ran := dry[name].status == passed; ran != chosen["conformance"](name) {
+			t.Errorf("ginkgo chose otherwise: %s", name)
+		}
+	}
+	if want := map[string]int{"quick": len(quickTests), "conformance": 395, "serial": 29}; !maps.Equal(count, want) {
+		t.Errorf("tests %v", count)
+	}
+}
+
+func TestKubeEdgeLeavesOut(t *testing.T) {
+	count := map[string]int{}
+	for name := range suiteFiles {
+		count[kubeEdgeLeavesOut(name)]++
+	}
+	if len(kubeEdgeSkips) != 23 || count["skipped"] != 27 || count["not built in"] != 158 {
+		t.Errorf("%d entries, %v", len(kubeEdgeSkips), count)
+	}
+}
+
+func TestExceptionsAreComplete(t *testing.T) {
+	seen := map[condition][]string{}
+	for i, e := range exceptions(t) {
+		if conditions[e.When] == nil || e.Reason == "" || e.Decision == "" || len(e.Tests) == 0 {
+			t.Errorf("exception %d lacks something: %+v", i+1, e)
+		}
+		for _, name := range e.Tests {
+			if slices.Contains(seen[e.When], name) {
+				t.Errorf("twice for %s: %s", e.When, name)
+			}
+			seen[e.When] = append(seen[e.When], name)
+		}
+	}
+}
+
+func TestJUnit(t *testing.T) {
+	tests, broken, err := parseJUnit([]byte(junit))
+	want := map[string]result{"a [Conformance]": {failed, "no <answer>"}, "b": {notRun, "skipped - no time"}, "c": {failed, "timedout"}, "d": {passed, ""}}
+	if err != nil || !maps.Equal(tests, want) || !slices.Equal(broken, []string{"[ReportAfterSuite] x failed"}) {
+		t.Errorf("%v, %v, %v", tests, broken, err)
+	}
+	for _, bad := range []string{"", "<testsuites></testsuites>", junit[:200]} {
+		if _, _, err := parseJUnit([]byte(bad)); err == nil {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+}
+
+const junit = `<testsuites><testsuite>
+<testcase name="[It] a [Conformance]" status="failed" time="1"><failure message="" type="failed">
+no &lt;answer&gt;
+more</failure><system-err>log</system-err></testcase>
+<testcase name="[It] b" status="skipped" time="0"><skipped message="skipped - no time"></skipped></testcase>
+<testcase name="[It] c" status="timedout" time="9"></testcase>
+<testcase name="[It] d" status="passed" time="1"></testcase>
+<testcase name="[ReportAfterSuite] x" status="failed" time="1"><failure message="failed"></failure></testcase>
+</testsuite></testsuites>`
+
+func TestFlags(t *testing.T) {
+	good := []string{"-context", "dev", "-confirm-test-cluster", "dev", "-core-reaches-pods", "no"}
+	for name, tc := range map[string]struct {
+		args []string
+		want string
+	}{
+		"no context":     {[]string{"-target", "core"}, "-context is required"},
+		"wrong confirm":  {[]string{"-context", "prod", "-confirm-test-cluster", "dev"}, "-confirm-test-cluster"},
+		"pods unknown":   {good[:4], "-core-reaches-pods is required"},
+		"serial":         {append(slices.Clone(good), "-profile", "serial"), "-allow-disruptive"},
+		"profile":        {append(slices.Clone(good), "-profile", "x"), "unknown profile"},
+		"target":         {append(slices.Clone(good), "-target", "x"), "unknown target"},
+		"filter":         {append(slices.Clone(good), "-site-local", "x"), "-site-local"},
+		"filter on core": {append(slices.Clone(good), "-target", "core", "-site-local", "off"), "only for 2k8s-edge"},
+		"pause":          {append(slices.Clone(good), "-pause", "x"), "namespace/name"},
+		"space":          {append(slices.Clone(good), "-e2e-arg", "a b"), "a space"},
+		"extra":          {append(slices.Clone(good), "x"), "unexpected argument"},
+	} {
+		if _, err := parseRun(tc.args, io.Discard); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	o, err := parseRun(append(good, "-procs", "2", "-limit", "1m", "-nodes", "a,b", "-nodes", "c", "-e2e-arg", "--x=a,b"), io.Discard)
+	if err != nil || o.profile.procs != 2 || o.profile.limit != time.Minute || !slices.Equal(o.nodes, []string{"a", "b", "c"}) || !slices.Equal(o.e2eArgs, []string{"--x=a,b"}) {
+		t.Errorf("%+v, %v", o, err)
+	}
+	if profiles["quick"].procs == 2 {
+		t.Error("the profile itself changed")
+	}
+}
+
+func TestCommands(t *testing.T) {
+	good := record(t, edgeRun(false), nil)
+	bad := record(t, edgeRun(false), nil)
+	if err := os.WriteFile(filepath.Join(bad.dir, junitFile), []byte(junit), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		args []string
+		code int
+		want string
+	}{
+		{nil, exitError, "usage"},
+		{[]string{"x"}, exitError, "unknown command"},
+		{[]string{"run", "-h"}, 0, "-confirm-test-cluster"},
+		{[]string{"run"}, exitError, "-context is required"},
+		{[]string{"clean-up"}, exitError, "-context is required"},
+		{[]string{"images", "-profile", "quick"}, 0, "agnhost"},
+		{[]string{"images", "-profile", "x"}, exitError, "unknown profile"},
+		{[]string{"report", good.dir}, 0, "passed"},
+		{[]string{"report", bad.dir}, exitFailed, "FAILED"},
+		{[]string{"report"}, exitError, "one directory"},
+		{[]string{"report", t.TempDir()}, exitError, metaFile},
+		{[]string{"compare", good.dir, bad.dir}, 0, "Comparison of 2 runs"},
+		{[]string{"compare", good.dir}, exitError, "two or more"},
+	} {
+		var out bytes.Buffer
+		if code := command(tc.args, nil, &out, &out); code != tc.code || !strings.Contains(out.String(), tc.want) {
+			t.Errorf("%v: %d\n%s", tc.args, code, out.String())
+		}
+	}
+	if _, err := os.Stat(filepath.Join(good.dir, "report.md")); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestUnexpectedImages(t *testing.T) {
+	got := profiles["quick"].unexpected([]string{testImages + "agnhost:9", "registry.k8s.io/pause:1", "localhost:5000/x"})
+	if !slices.Equal(got, []string{"localhost:5000/x"}) {
+		t.Errorf("got %v", got)
+	}
+}
