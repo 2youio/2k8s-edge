@@ -583,14 +583,26 @@ offline_web() {
 }
 # in_cluster lists ConfigMaps in a pod that has nothing but its ServiceAccount.
 in_cluster() { on_edge crictl exec "$(container in-cluster)" kubectl get configmaps -o name | grep -qx configmap/test; }
+new_cache() { echo "--cache-dir=/tmp/$(random 8)"; } # else kubectl answers from its own
+api_resources() { kubectl api-resources -o name --cache-dir="$work/$(random 8)" | sort >"$work/api-resources"; }
+# discovers: kubectl in the pod shows what $work/api-resources has, and the fields of a built-in and a custom resource.
+discovers() {
+    in_pod=$(container in-cluster)
+    on_edge crictl exec "$in_pod" kubectl api-resources -o name "$(new_cache)" | sort | diff "$work/api-resources" - &&
+        on_edge crictl exec "$in_pod" kubectl explain pod.spec.nodeName "$(new_cache)" | grep 'nodeName <string>' &&
+        on_edge crictl exec "$in_pod" kubectl explain sites.spec.autonomySeconds "$(new_cache)" | grep 'autonomySeconds <integer>'
+}
+discovers_all() { api_resources && discovers; }
 wait_for 60 read_config
 wait_for 60 read_node
 wait_for 60 in_cluster
+wait_for 90 discovers_all
 docker pause "$gateway" >/dev/null # what is sent vanishes, as on a broken link
 wait_for 180 read_config
 wait_for 60 read_node
 wait_for 60 offline_web
 wait_for 60 in_cluster
+wait_for 60 discovers
 # The core's calls to a pod there fail at once, and the hub says of which node.
 fails_at_once() {
     began=$(date +%s)
@@ -603,6 +615,7 @@ wait_for 120 read_config
 wait_for 60 read_node
 wait_for 60 offline_web
 wait_for 60 in_cluster
+wait_for 60 discovers
 
 step "a container dies during the outage"
 # started_again <name>... : the containers run, and are not those in $work/before.

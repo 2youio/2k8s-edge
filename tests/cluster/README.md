@@ -2,7 +2,7 @@
 
 `run.sh` makes a cluster in Docker, installs this checkout, joins an edge
 node, and checks a pod, a Service, `exec`, `logs -f`, `port-forward`, a client in a pod with in-cluster config, a webhook and an aggregated API in a pod on the edge, that a restart of the kubelet leaves
-the containers alone, an outage, the reconnect and the removal. During the outage reads, in-cluster config, DNS and the
+the containers alone, an outage, the reconnect and the removal. During the outage reads, in-cluster config, `kubectl api-resources` and `explain`, DNS and the
 Service must work, also after the end of a container, a restart of the node's services and one of its host.
 
 ```sh
