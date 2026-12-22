@@ -149,17 +149,7 @@ func (pc *peerClient) connect(ctx context.Context) error {
 
 // ServePeers accepts peer hubs' connections on ln until the hub is closed.
 func (h *Hub) ServePeers(ln net.Listener) error {
-	defer context.AfterFunc(h.ctx, func() { _ = ln.Close() })()
-	for {
-		conn, err := ln.Accept()
-		if err != nil {
-			if h.ctx.Err() != nil {
-				return nil
-			}
-			return err
-		}
-		go h.servePeerConn(conn)
-	}
+	return tunnel.AcceptAll(h.ctx, ln, h.servePeerConn)
 }
 
 func (h *Hub) servePeerConn(conn net.Conn) {

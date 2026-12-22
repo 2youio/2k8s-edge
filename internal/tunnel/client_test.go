@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -321,6 +322,11 @@ func TestKeyPairLoaderReloads(t *testing.T) {
 	if string(c3.Certificate[0]) == string(c1.Certificate[0]) {
 		t.Fatal("rotated certificate not picked up")
 	}
+	tunneltest.Write(t, dir, "k.pem", a.KeyPEM) // half of the next rotation
+	_ = os.Chtimes(key, later.Add(time.Minute), later.Add(time.Minute))
+	if c4, err := load(); err != nil || c4 != c3 {
+		t.Fatalf("last good pair not served during a rotation: %v", err)
+	}
 	if _, err := KeyPairLoader(filepath.Join(dir, "missing"), key)(); err == nil {
 		t.Fatal("missing cert loaded")
 	}
@@ -330,5 +336,65 @@ func TestKeyPairLoaderReloads(t *testing.T) {
 	bad := tunneltest.Write(t, dir, "bad.pem", []byte("junk"))
 	if _, err := KeyPairLoader(bad, bad)(); err == nil {
 		t.Fatal("junk loaded")
+	}
+}
+
+func TestBootstrapTunnelRedialledAsNode(t *testing.T) {
+	h := newFakeHub(t)
+	var joined atomic.Bool
+	newTestClient(t, h, ClientConfig{tokenCheck: 5 * time.Millisecond, Token: func() (string, error) {
+		if joined.Load() {
+			return "", nil
+		}
+		return "boot", nil
+	}})
+	first := h.next(t)
+	time.Sleep(30 * time.Millisecond)
+	if first.IsClosed() {
+		t.Fatal("bootstrap tunnel closed before the node joined")
+	}
+	joined.Store(true)
+	h.next(t)
+	if got := h.auth.Load(); got != "" {
+		t.Fatalf("redialled with %q", got)
+	}
+}
+
+// flakyListener fails its first Accepts as a process out of descriptors does.
+type flakyListener struct {
+	net.Listener
+	fails atomic.Int32
+}
+
+func (l *flakyListener) Accept() (net.Conn, error) {
+	if l.fails.Add(-1) >= 0 {
+		return nil, syscall.EMFILE
+	}
+	return l.Listener.Accept()
+}
+
+func TestAcceptAllRetries(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fl := &flakyListener{Listener: ln}
+	fl.fails.Store(2)
+	ctx, cancel := context.WithCancel(context.Background())
+	done, got := make(chan error, 1), make(chan struct{})
+	go func() { done <- AcceptAll(ctx, fl, func(c net.Conn) { c.Close(); close(got) }) }()
+	if c, err := net.Dial("tcp", ln.Addr().String()); err != nil {
+		t.Fatal(err)
+	} else {
+		defer c.Close()
+	}
+	select {
+	case <-got:
+	case <-time.After(5 * time.Second):
+		t.Fatal("not accepted after transient errors")
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
 	}
 }

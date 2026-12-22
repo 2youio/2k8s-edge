@@ -169,7 +169,6 @@ func TestHubGoneUnheldWrittenByResponsible(t *testing.T) {
 type stubState role
 
 func (s stubState) role(string) role { return role(s) }
-func (s stubState) lowest() bool     { return role(s) == roleUnheld }
 
 func stubWriter(t *testing.T, c *fake.Clientset, r role, w *ConditionWriter) *ConditionWriter {
 	w.Client = c
@@ -239,11 +238,17 @@ func TestResyncCorrectsWhatNoHubSaw(t *testing.T) {
 		t.Fatal("condition written on a node that is no edge")
 	}
 
+	// The holder corrects what a hub cut off from it wrote.
+	down := corev1.NodeCondition{Type: ConditionEdgeConnected, Status: corev1.ConditionFalse, Reason: ReasonAutonomous}
+	c = fake.NewClientset(node("edge-1", down))
+	stubWriter(t, c, roleHolder, &ConditionWriter{Resync: 20 * time.Millisecond})
+	eventually(t, edgeIs(c, "edge-1", corev1.ConditionTrue))
+
 	c = fake.NewClientset(node("edge-1", up))
 	stubWriter(t, c, roleNone, &ConditionWriter{Resync: time.Millisecond})
 	time.Sleep(20 * time.Millisecond)
-	if len(c.Actions()) != 0 {
-		t.Fatal("another hub's nodes listed")
+	if patches(c) != 0 {
+		t.Fatal("another hub's node written")
 	}
 }
 

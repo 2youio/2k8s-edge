@@ -45,17 +45,16 @@ const (
 // connState is what the ConditionWriter asks the hub.
 type connState interface {
 	role(node string) role
-	lowest() bool // whether this hub writes for the nodes no hub holds
 }
 
 // ConditionWriter keeps EdgeConnected on edge Nodes. A node is reconciled
 // Debounce after its last change, so a state that does not hold is never written,
-// and again every Resync, for changes no live hub saw.
+// and again every Resync if wrong: a hub may be gone, or have been cut off.
 type ConditionWriter struct {
 	Client   kubernetes.Interface
 	Debounce time.Duration // default 30 s
 	Autonomy time.Duration // default 24 h
-	Resync   time.Duration // default 5 min
+	Resync   time.Duration // default 10 min
 
 	state  connState
 	log    *slog.Logger
@@ -69,7 +68,7 @@ func (w *ConditionWriter) start(s connState, log *slog.Logger) {
 	w.state, w.log = s, log
 	w.Debounce = cmp.Or(w.Debounce, 30*time.Second)
 	w.Autonomy = cmp.Or(w.Autonomy, 24*time.Hour)
-	w.Resync = cmp.Or(w.Resync, 5*time.Minute)
+	w.Resync = cmp.Or(w.Resync, 10*time.Minute)
 	w.due = map[string]time.Time{}
 	w.queue = workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[string]())
 	var ctx context.Context
@@ -135,19 +134,23 @@ func (w *ConditionWriter) next(ctx context.Context) bool {
 	return true
 }
 
-// resync queues the nodes whose condition no event will correct: those no hub
-// holds, written by a hub that is gone.
+// resync queues this hub's nodes whose condition is wrong or will expire.
+// Nodes are read in pages: all of them at once would not fit the memory budget.
 func (w *ConditionWriter) resync(ctx context.Context) {
-	if !w.state.lowest() {
-		return
-	}
-	// ResourceVersion 0 reads the apiserver's cache.
 	err := pager.New(pager.SimplePageFunc(func(o metav1.ListOptions) (runtime.Object, error) {
 		return w.Client.CoreV1().Nodes().List(ctx, o)
-	})).EachListItem(ctx, metav1.ListOptions{ResourceVersion: "0"}, func(o runtime.Object) error {
+	})).EachListItem(ctx, metav1.ListOptions{}, func(o runtime.Object) error {
 		n := o.(*corev1.Node)
-		if edgeCondition(n).Status != "" && w.state.role(n.Name) == roleUnheld {
-			w.queue.Add(n.Name)
+		cur := edgeCondition(n)
+		switch w.state.role(n.Name) {
+		case roleHolder:
+			if cur.Status != corev1.ConditionTrue {
+				w.queue.Add(n.Name)
+			}
+		case roleUnheld:
+			if cur.Status != "" && cur.Reason != ReasonAutonomyExpired {
+				w.queue.Add(n.Name)
+			}
 		}
 		return nil
 	})

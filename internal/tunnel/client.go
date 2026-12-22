@@ -19,13 +19,16 @@ type StreamHandler func(h Header, conn net.Conn)
 // ClientConfig configures an edge's tunnel Client.
 type ClientConfig struct {
 	Dial DialOptions
-	// Token, if set, returns Dial.Token for each dial; "" sends none.
+	// Token, if set, returns Dial.Token for each dial;
+	// "" sends none. Once it does so, a tunnel dialled with a token is redialled.
 	Token func() (string, error)
 	// Handlers serve hub-opened streams by target; others are refused.
 	Handlers map[string]StreamHandler
 	// MinBackoff and MaxBackoff bound reconnect delays; defaults 1 s and 30 s.
 	MinBackoff, MaxBackoff time.Duration
 	Logger                 *slog.Logger
+
+	tokenCheck time.Duration // how often Token is asked again; tests shorten it
 }
 
 // Client keeps one tunnel to a hub up and opens streams over it.
@@ -40,6 +43,7 @@ type Client struct {
 func NewClient(cfg ClientConfig) *Client {
 	cfg.MinBackoff = cmp.Or(cfg.MinBackoff, time.Second)
 	cfg.MaxBackoff = cmp.Or(cfg.MaxBackoff, 30*time.Second)
+	cfg.tokenCheck = cmp.Or(cfg.tokenCheck, 10*time.Second)
 	cfg.Logger = cmp.Or(cfg.Logger, slog.Default())
 	return &Client{cfg: cfg, changed: make(chan struct{})}
 }
@@ -74,6 +78,9 @@ func (c *Client) connectAndServe(ctx context.Context) error {
 	c.setSession(sess)
 	defer c.setSession(nil)
 	c.cfg.Logger.Info("tunnel up", "hub", opts.URL)
+	if opts.Token != "" {
+		go c.closeOnceTokenless(sess)
+	}
 	return Serve(sess, func(h Header, st net.Conn) {
 		if fn, ok := c.cfg.Handlers[h.Target]; ok {
 			fn(h, st)
@@ -81,6 +88,24 @@ func (c *Client) connectAndServe(ctx context.Context) error {
 		}
 		Refuse(st, "unknown target "+h.Target)
 	})
+}
+
+// closeOnceTokenless ends a bootstrap tunnel when the node has its own
+// certificate, so that the next one is the node's.
+func (c *Client) closeOnceTokenless(sess *yamux.Session) {
+	tick := time.NewTicker(c.cfg.tokenCheck)
+	defer tick.Stop()
+	for {
+		select {
+		case <-sess.CloseChan():
+			return
+		case <-tick.C:
+			if tok, err := c.cfg.Token(); err == nil && tok == "" {
+				_ = sess.Close()
+				return
+			}
+		}
+	}
 }
 
 func (c *Client) setSession(s *yamux.Session) {

@@ -2,7 +2,9 @@ package tunnel
 
 import (
 	"context"
+	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"time"
 
@@ -62,4 +64,25 @@ func Relay(ctx context.Context, st net.Conn, dial func(context.Context) (net.Con
 		return nil, err
 	}
 	return c, nil
+}
+
+// AcceptAll hands every connection accepted on ln to handle in its own
+// goroutine. It returns nil once ctx ends, closing ln, or an error if ln is
+// closed otherwise; passing failures, such as too many open files, are retried.
+func AcceptAll(ctx context.Context, ln net.Listener, handle func(net.Conn)) error {
+	defer context.AfterFunc(ctx, func() { _ = ln.Close() })()
+	for {
+		c, err := ln.Accept()
+		switch {
+		case err == nil:
+			go handle(c)
+		case ctx.Err() != nil:
+			return nil
+		case errors.Is(err, net.ErrClosed):
+			return err
+		default:
+			slog.Warn("accept", "addr", ln.Addr(), "err", err)
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
 }

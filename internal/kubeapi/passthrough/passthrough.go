@@ -46,17 +46,7 @@ func (u *Upstream) Transport(tlsConfig *tls.Config) *http.Transport {
 
 // Serve forwards every connection accepted on ln to the apiserver until ctx ends.
 func Serve(ctx context.Context, ln net.Listener, up *Upstream, log *slog.Logger) error {
-	defer context.AfterFunc(ctx, func() { _ = ln.Close() })()
-	for {
-		c, err := ln.Accept()
-		if err != nil {
-			if ctx.Err() != nil {
-				return nil
-			}
-			return err
-		}
-		go forward(ctx, c, up, log)
-	}
+	return tunnel.AcceptAll(ctx, ln, func(c net.Conn) { forward(ctx, c, up, log) })
 }
 
 // openTimeout bounds waiting for the tunnel before a local connection is dropped.

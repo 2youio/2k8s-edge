@@ -32,6 +32,9 @@ func KeyPairLoader(certFile, keyFile string) func() (*tls.Certificate, error) {
 		}
 		c, err := tls.LoadX509KeyPair(certFile, keyFile)
 		if err != nil {
+			if cached != nil { // caught halfway through a rotation
+				return cached, nil
+			}
 			return nil, err
 		}
 		cached, stamp = &c, now
