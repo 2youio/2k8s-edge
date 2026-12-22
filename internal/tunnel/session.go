@@ -13,7 +13,7 @@ import (
 
 var yamuxConfig = func() *yamux.Config {
 	c := yamux.DefaultConfig()
-	// Keeps NAT mappings and the NLB's 350 s idle timeout open (T5).
+	// Keeps NAT mappings and those of load balancers open, which end idle ones after 350 s or less (T5).
 	c.KeepAliveInterval = 30 * time.Second
 	c.LogOutput = io.Discard
 	return c

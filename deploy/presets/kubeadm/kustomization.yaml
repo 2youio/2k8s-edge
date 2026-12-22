@@ -1,0 +1,38 @@
+# Clusters made with kubeadm, kind too: no flag of the control plane is changed. The hub runs on
+# the control plane's nodes, whose hosts reach the edge's kubelets by virtual addresses.
+resources:
+  - ../../hub
+patches:
+  - target: {kind: DaemonSet, name: 2k8s-hub}
+    patch: |
+      # The redirect starts before the hub and stops after it: its rule must be there while the
+      # hub drains.
+      - op: add
+        path: /spec/template/spec/initContainers
+        value:
+          - name: redirect
+            image: 2k8s-hub
+            restartPolicy: Always
+            args:
+              - redirect
+              # This range must be used nowhere else.
+              - &range --virtual-node-cidr=198.18.0.0/16
+            resources:
+              requests: {cpu: 5m, memory: 16Mi}
+              limits: {memory: 64Mi}
+            securityContext:
+              # The right to change the host's network, which the hub itself does not get.
+              runAsNonRoot: false
+              runAsUser: 0
+              allowPrivilegeEscalation: false
+              readOnlyRootFilesystem: true
+              capabilities: {drop: [ALL], add: [NET_ADMIN]}
+      - op: add
+        path: /spec/template/spec/containers/0/args/-
+        value: *range
+      - op: add
+        path: /spec/template/spec/containers/0/args/-
+        value: --apiserver=127.0.0.1:6443
+      - op: add
+        path: /spec/template/spec/affinity/nodeAffinity/requiredDuringSchedulingIgnoredDuringExecution/nodeSelectorTerms/0/matchExpressions/-
+        value: {key: node-role.kubernetes.io/control-plane, operator: Exists}

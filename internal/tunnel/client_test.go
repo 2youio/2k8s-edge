@@ -459,13 +459,6 @@ func TestIdleSpliceHoldsNoBuffer(t *testing.T) {
 	}
 }
 
-func TestServerTLSWithoutCA(t *testing.T) {
-	cert := tunneltest.NewCA(t, "ca").Issue(t, tunneltest.Leaf{CN: "x"})
-	if _, err := ServerTLS(cert.Get, filepath.Join(t.TempDir(), "missing")); err == nil {
-		t.Error("no error")
-	}
-}
-
 func TestDownForAndState(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := NewClient(ClientConfig{})

@@ -1,5 +1,6 @@
-# 2k8s-hub on every core node, all active. The core install sets the image, --tunnel-names (the
-# names in the edges' --hub-url; required) and, once decided, --default-pod-cidr.
+# 2k8s-hub on every core node, all active. What depends on the cluster is in the presets: the
+# apiserver's address, the way to the kubelets, the nodes to run on. Where kube-controller-manager
+# gives nodes no podCIDRs, set --default-pod-cidr too.
 apiVersion: v1
 kind: Service
 metadata:
@@ -63,14 +64,25 @@ spec:
         - name: 2k8s-hub
           image: 2k8s-hub
           args:
-            - --client-ca=/etc/2k8s-hub/cluster/ca.crt
-            # Named in egress-selector.yaml.
-            - --egress-socket=/run/2k8s-hub/egress.sock
+            - --tunnel-names=$(TUNNEL_NAMES)
+            # Where the DaemonSets of the edge run.
+            - --kube-api-ca-namespaces=kube-system
           env:
+            # The names and addresses in the edges' HUB_URL, comma-separated.
+            - name: TUNNEL_NAMES
+              valueFrom:
+                configMapKeyRef:
+                  name: 2k8s-hub-settings
+                  key: tunnel-names
             - name: NODE_NAME
               valueFrom:
                 fieldRef:
                   fieldPath: spec.nodeName
+            # The checks of the cluster report on this Pod.
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
             - name: GOMEMLIMIT
               value: 900MiB
           ports:
@@ -101,20 +113,3 @@ spec:
             readOnlyRootFilesystem: true
             capabilities:
               drop: [ALL]
-          volumeMounts:
-            - name: cluster-ca
-              mountPath: /etc/2k8s-hub/cluster
-              readOnly: true
-            - name: egress
-              mountPath: /run/2k8s-hub
-      volumes:
-        # In every namespace; MicroK8s signs the kubelets' certificates with the same CA.
-        - name: cluster-ca
-          configMap:
-            name: kube-root-ca.crt
-        # The core install makes it, owner 65532:65532 and mode 0700. Who can open the socket in it
-        # reaches all that this node can, and the edges' kubelets; the apiserver is root.
-        - name: egress
-          hostPath:
-            path: /var/snap/microk8s/common/2k8s-hub
-            type: Directory

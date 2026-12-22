@@ -27,7 +27,7 @@ const (
 
 // fakeKubelet serves exec (cat, with "err" on stderr), logs, port-forward to an echo server
 // and metrics, over TLS to the apiserver's and metrics-server's client certificates only.
-func fakeKubelet(t *testing.T, p *pki, node string) (addr string) {
+func fakeKubelet(t *testing.T, p *pki, node string, ips ...net.IP) (addr string) {
 	t.Helper()
 	pod := tunneltest.EchoServer(t)
 	mux := http.NewServeMux()
@@ -52,7 +52,7 @@ func fakeKubelet(t *testing.T, p *pki, node string) (addr string) {
 		mux.ServeHTTP(w, r)
 	}))
 	srv.TLS = &tls.Config{ClientAuth: tls.VerifyClientCertIfGiven, ClientCAs: p.clusterCA.Pool(),
-		Certificates: []tls.Certificate{p.clusterCA.Issue(t, tunneltest.Leaf{CN: node, DNS: []string{node}}).TLS}}
+		Certificates: []tls.Certificate{p.clusterCA.Issue(t, tunneltest.Leaf{CN: node, DNS: []string{node}, IPs: ips}).TLS}}
 	srv.StartTLS()
 	t.Cleanup(func() { srv.CloseClientConnections(); srv.Close() })
 	return srv.Listener.Addr().String()

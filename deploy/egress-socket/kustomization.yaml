@@ -1,0 +1,15 @@
+# For presets whose apiserver reaches the kubelets through the hub on its own node: the preset adds
+# the volume "egress", a directory of the host, and has an egress-selector.yaml with the socket in it.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+patches:
+  - target: {kind: DaemonSet, name: 2k8s-hub}
+    patch: |
+      - op: add
+        path: /spec/template/spec/containers/0/args/-
+        value: --egress-socket=/run/2k8s-hub/egress.sock
+      # Whoever installs makes it, owner 65532:65532 and mode 0700. Who can open the socket in it
+      # reaches all that this node can, and the edges' kubelets; the apiserver is root.
+      - op: add
+        path: /spec/template/spec/containers/0/volumeMounts
+        value: [{name: egress, mountPath: /run/2k8s-hub}]

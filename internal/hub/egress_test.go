@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"os"
 	"strings"
@@ -27,7 +28,6 @@ import (
 	apiproxy "k8s.io/apiserver/pkg/util/proxy"
 	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/rest"
-	"k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/tools/portforward"
 	"k8s.io/client-go/tools/remotecommand"
 	"k8s.io/client-go/transport"
@@ -77,6 +77,11 @@ type apiserver struct {
 	dial func(ctx context.Context, network, addr string) (net.Conn, error)
 }
 
+func watchNodes(t *testing.T, nodes ...runtime.Object) *NodeWatch {
+	t.Helper()
+	return WatchNodes(t.Context(), fake.NewClientset(nodes...), virtualRange)
+}
+
 func startEgress(t *testing.T, p *pki, th *testHub, nodes ...runtime.Object) *apiserver {
 	t.Helper()
 	sock := tunneltest.SocketPath(t)
@@ -84,14 +89,15 @@ func startEgress(t *testing.T, p *pki, th *testHub, nodes ...runtime.Object) *ap
 	if err != nil {
 		t.Fatal(err)
 	}
-	go func() { _ = th.ServeEgress(ln, WatchNodes(t.Context(), fake.NewClientset(nodes...))) }()
+	watch := watchNodes(t, nodes...)
+	go func() { _ = th.ServeEgress(ln, watch) }()
 
 	// The file the installer writes, with this socket.
-	b, err := os.ReadFile("../../deploy/hub/egress-selector.yaml")
+	b, err := os.ReadFile("../../deploy/presets/k3s/egress-selector.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
-	b = bytes.ReplaceAll(b, []byte("/var/snap/microk8s/common/2k8s-hub/egress.sock"), []byte(sock))
+	b = bytes.ReplaceAll(b, []byte("/var/lib/2k8s-hub/egress.sock"), []byte(sock))
 	cfg, err := egressselector.ReadEgressSelectorConfiguration(tunneltest.Write(t, t.TempDir(), "egress.yaml", b))
 	if err != nil {
 		t.Fatal(err)
@@ -107,6 +113,12 @@ func startEgress(t *testing.T, p *pki, th *testHub, nodes ...runtime.Object) *ap
 	if err != nil {
 		t.Fatal(err)
 	}
+	return startAPIServer(t, p, dial)
+}
+
+// startAPIServer starts one that reaches the kubelets with dial.
+func startAPIServer(t *testing.T, p *pki, dial func(context.Context, string, string) (net.Conn, error)) *apiserver {
+	t.Helper()
 	cert := p.clusterCA.Issue(t, tunneltest.Leaf{CN: apiserverUser, Orgs: []string{"system:masters"}})
 	tr, err := transport.New(&transport.Config{DialHolder: &transport.DialHolder{Dial: dial},
 		TLS: transport.TLSConfig{CAData: p.clusterCA.PEM, CertData: cert.CertPEM, KeyData: cert.KeyPEM}})
@@ -379,6 +391,34 @@ func TestEgressDialsOthersDirectly(t *testing.T) {
 	eventually(t, func() bool { return metric(a.m.EgressOpen.WithLabelValues(targetDirect)) <= 1 }) // the kubelet's is kept alive
 }
 
+// The check of the cluster goes by how the apiserver dials the kubelet of the hub's own node.
+func TestOwnKubeletDialled(t *testing.T) {
+	p := newPKI(t)
+	a := startHub(t, p, "core-a", hubOpts{})
+	kubelet := fakeKubelet(t, p, "core-a")
+	_, port, _ := net.SplitHostPort(kubelet)
+	other := fakeKubelet(t, p, "core-b")
+	_, otherPort, _ := net.SplitHostPort(other)
+	core := []runtime.Object{coreNode(t, "core-a", kubelet), coreNode(t, "core-b", other)}
+	if _, err := startProxy(t, p, a, core...)(metricsUser, "https://core-a:"+port+"/metrics/resource"); err != nil {
+		t.Fatal(err)
+	}
+	api := startEgress(t, p, a, core...)
+	for _, c := range []struct{ target, want string }{
+		{"core-b:" + otherPort, ""}, // nor did the proxy's client count
+		{"core-a:" + otherPort, ""},
+		{kubelet, "127.0.0.1"},
+		{"core-a:" + port, "core-a"},
+	} {
+		if conn, err := api.dial(t.Context(), "tcp", c.target); err == nil {
+			conn.Close()
+		}
+		if got := a.OwnKubeletDialled(); got != c.want {
+			t.Errorf("after %s: %q, not %q", c.target, got, c.want)
+		}
+	}
+}
+
 // The kubelet, not the hub, tells who may use it.
 func TestKubeletWantsTheApiserversCertificate(t *testing.T) {
 	p := newPKI(t)
@@ -400,7 +440,7 @@ func TestKubeletWantsTheApiserversCertificate(t *testing.T) {
 func TestBadConnects(t *testing.T) {
 	p := newPKI(t)
 	a := startHub(t, p, "core-a", hubOpts{})
-	nodes := WatchNodes(t.Context(), fake.NewClientset(edgeNode("edge-1")))
+	nodes := watchNodes(t, edgeNode("edge-1"))
 	for req, want := range map[string]string{
 		"GET / HTTP/1.1\r\nHost: x\r\n\r\n":                     "405",
 		"nonsense\r\n\r\n":                                      "400",
@@ -427,7 +467,8 @@ func TestBadConnects(t *testing.T) {
 func TestNodesNotReadYet(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := (&NodeWatch{informer: cache.NewSharedIndexInformer(nil, &corev1.Node{}, 0, nil)}).get(ctx, "edge-1"); err == nil {
+	w := WatchNodes(ctx, fake.NewClientset(), netip.Prefix{})
+	if _, err := w.get(ctx, "edge-1"); err == nil {
 		t.Error("a node known before the first list")
 	}
 }
@@ -449,9 +490,8 @@ func startProxy(t *testing.T, p *pki, th *testHub, nodes ...runtime.Object) (get
 	if err != nil {
 		t.Fatal(err)
 	}
-	go func() {
-		_ = th.ServeKubeletProxy(ln, p.serverTLS(t, "hub"), WatchNodes(t.Context(), fake.NewClientset(nodes...)), metricsUser)
-	}()
+	watch, serving := watchNodes(t, nodes...), p.serverTLS(t, "hub")
+	go func() { _ = th.ServeKubeletProxy(ln, serving, watch, metricsUser) }()
 	return func(user, target string) (string, error) {
 		cfg := &rest.Config{
 			Proxy:           http.ProxyURL(&url.URL{Scheme: "https", Host: ln.Addr().String()}),

@@ -11,9 +11,11 @@ import (
 	"testing"
 
 	rbacv1 "k8s.io/api/rbac/v1"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/serializer"
+	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 )
@@ -45,6 +47,12 @@ func Decode(t testing.TB, path string) []runtime.Object {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return DecodeBytes(t, path, data)
+}
+
+// DecodeBytes returns the objects of a manifest with this name.
+func DecodeBytes(t testing.TB, name string, data []byte) []runtime.Object {
+	t.Helper()
 	var out []runtime.Object
 	for r := utilyaml.NewYAMLReader(bufio.NewReader(bytes.NewReader(data))); ; {
 		doc, err := r.Read()
@@ -57,17 +65,17 @@ func Decode(t testing.TB, path string) []runtime.Object {
 		// Strict, for a misspelt field to be an error.
 		obj, _, err := strict.Decode(doc, nil, nil)
 		if err != nil {
-			t.Fatalf("%s: %v", path, err)
+			t.Fatalf("%s: %v", name, err)
 		}
 		out = append(out, obj)
 	}
 }
 
-// LoadGrants reads what the roles bound to a subject in a manifest, and in more, allow.
-func LoadGrants(t testing.TB, path string, subject rbacv1.Subject, more ...runtime.Object) *Grants {
+// LoadGrants reads what the roles bound to a subject in a manifest allow.
+func LoadGrants(t testing.TB, path string, subject rbacv1.Subject) *Grants {
 	t.Helper()
 	g := &Grants{used: map[grant]bool{}}
-	objs := slices.Concat(Decode(t, path), more, defaultRoles())
+	objs := append(Decode(t, path), defaultRoles()...)
 	bind := func(namespace string, ref rbacv1.RoleRef, subjects []rbacv1.Subject) {
 		if !slices.Contains(subjects, subject) {
 			return
@@ -105,7 +113,7 @@ func LoadGrants(t testing.TB, path string, subject rbacv1.Subject, more ...runti
 	return g
 }
 
-// defaultRoles are the apiserver's own ClusterRoles that the manifests bind.
+// defaultRoles are the apiserver's own roles that the manifests bind, with what they are bound for.
 func defaultRoles() []runtime.Object {
 	role := func(name, resource string, verbs ...string) runtime.Object {
 		return &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: name},
@@ -113,6 +121,8 @@ func defaultRoles() []runtime.Object {
 	}
 	const csrs = "certificatesigningrequests"
 	return []runtime.Object{
+		&rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Namespace: metav1.NamespaceSystem, Name: "extension-apiserver-authentication-reader"},
+			Rules: []rbacv1.PolicyRule{{APIGroups: []string{""}, Resources: []string{"configmaps"}, ResourceNames: []string{"extension-apiserver-authentication"}, Verbs: []string{"get"}}}},
 		role("system:node-bootstrapper", csrs, "create", "get", "list", "watch"),
 		role("system:certificates.k8s.io:"+csrs+":nodeclient", csrs+"/nodeclient", "create"),
 		role("system:certificates.k8s.io:"+csrs+":selfnodeclient", csrs+"/selfnodeclient", "create"),
@@ -172,4 +182,9 @@ func (g *Grants) Unused() []string {
 	return out
 }
 
-var strict = serializer.NewCodecFactory(clientgoscheme.Scheme, serializer.EnableStrict).UniversalDeserializer()
+var strict = func() runtime.Decoder {
+	s := runtime.NewScheme()
+	utilruntime.Must(clientgoscheme.AddToScheme(s))
+	utilruntime.Must(apiextensionsv1.AddToScheme(s))
+	return serializer.NewCodecFactory(s, serializer.EnableStrict).UniversalDeserializer()
+}()

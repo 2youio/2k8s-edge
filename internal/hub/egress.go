@@ -23,8 +23,8 @@ import (
 	"github.com/2youio/2k8s-edge/internal/tunnel"
 )
 
-// kubeletPort is the kubelet's of a Node that reports none.
-const kubeletPort = 10250
+// KubeletPort is the kubelet's of a Node that reports none.
+const KubeletPort = 10250
 
 const (
 	maxConnectRequest = 16 << 10
@@ -100,13 +100,21 @@ func (e *egress) serveConn(c net.Conn) {
 		err = e.authorize(c)
 	}
 	if err != nil {
-		e.fail(c, target, targetNone, err)
+		e.fail(c, target, err)
 		return
 	}
+	e.carry(c, target, func(code int, reason string) error { return respond(c, code, reason) })
+}
+
+// carry connects c with its target. reply tells the client how that went, before any data.
+func (e *egress) carry(c net.Conn, target string, reply func(code int, reason string) error) {
 	if !e.expendable {
 		defer e.h.hold(&e.h.egress)()
 	}
 	class, to, err := e.route(target)
+	if class == targetDirect && !e.kubeletsOnly {
+		e.noteOwnKubelet(target)
+	}
 	hd := tunnel.Header{Target: tunnel.TargetKubelet, Node: to, Expendable: e.expendable}
 	var remote net.Conn
 	switch {
@@ -118,7 +126,8 @@ func (e *egress) serveConn(c net.Conn) {
 		remote, err = d.DialContext(e.h.ctx, "tcp", to)
 	}
 	if err != nil {
-		e.fail(c, target, class, err)
+		ce := e.failed(target, class, err)
+		_ = reply(ce.code, ce.msg)
 		return
 	}
 	defer remote.Close()
@@ -126,7 +135,7 @@ func (e *egress) serveConn(c net.Conn) {
 	open := e.h.m.EgressOpen.WithLabelValues(class)
 	open.Inc()
 	defer open.Dec()
-	if respond(c, http.StatusOK, "Connection established") != nil {
+	if reply(http.StatusOK, "Connection established") != nil {
 		return
 	}
 	if class == targetEdge {
@@ -136,14 +145,41 @@ func (e *egress) serveConn(c net.Conn) {
 	}
 }
 
+// noteOwnKubelet remembers how the apiserver dialled this node's kubelet, if target is that.
+func (e *egress) noteOwnKubelet(target string) {
+	n := e.nodes.lookup(e.h.cfg.Name) // nil too before the first list, which this does not wait for
+	host, port, _ := net.SplitHostPort(target)
+	if n == nil || port != strconv.Itoa(portOf(n)) {
+		return
+	}
+	if (strings.EqualFold(host, n.Name) || host == internalIP(n)) && host != e.h.OwnKubeletDialled() {
+		e.h.ownKubelet.Store(&host)
+	}
+}
+
+// OwnKubeletDialled returns the host, a name or an address, by which a client of ServeEgress
+// last dialled the kubelet of this hub's node, "" if none did.
+func (h *Hub) OwnKubeletDialled() string {
+	if p := h.ownKubelet.Load(); p != nil {
+		return *p
+	}
+	return ""
+}
+
 // fail answers a CONNECT that failed, if one came.
-func (e *egress) fail(c net.Conn, target, class string, err error) {
+func (e *egress) fail(c net.Conn, target string, err error) {
 	if errors.Is(err, errNoRequest) {
 		if !errors.Is(err, io.EOF) {
 			e.h.log.Info("no CONNECT request", "remote", c.RemoteAddr(), "err", err)
 		}
 		return
 	}
+	ce := e.failed(target, targetNone, err)
+	_ = respond(c, ce.code, ce.msg)
+}
+
+// failed logs and counts a stream that did not come about.
+func (e *egress) failed(target, class string, err error) *connectError {
 	var ce *connectError
 	if !errors.As(err, &ce) {
 		ce = &connectError{http.StatusBadGateway, resultFailed, err.Error()}
@@ -152,9 +188,9 @@ func (e *egress) fail(c net.Conn, target, class string, err error) {
 	if ce.result == resultNoTunnel {
 		level = slog.LevelDebug // metrics-server tries every edge at every scrape
 	}
-	e.h.log.Log(e.h.ctx, level, "CONNECT failed", "target", target, "code", ce.code, "err", ce.msg)
+	e.h.log.Log(e.h.ctx, level, "target not reached", "target", target, "code", ce.code, "err", ce.msg)
 	e.h.m.EgressConnects.WithLabelValues(class, ce.result).Inc()
-	_ = respond(c, ce.code, ce.msg)
+	return ce
 }
 
 // readConnect reads a CONNECT request and returns its target.
@@ -212,13 +248,20 @@ func (e *egress) route(target string) (class, to string, err error) {
 	if err != nil {
 		return targetNone, "", refused(http.StatusBadRequest, "bad target: %v", err)
 	}
+	ctx, cancel := context.WithTimeout(e.h.ctx, tunnel.HandshakeTimeout)
+	defer cancel()
 	var n *corev1.Node
-	if _, err := netip.ParseAddr(host); err != nil { // a name
-		ctx, cancel := context.WithTimeout(e.h.ctx, tunnel.HandshakeTimeout)
-		defer cancel()
-		if n, err = e.nodes.get(ctx, strings.ToLower(host)); err != nil {
-			return targetNone, "", &connectError{http.StatusServiceUnavailable, resultFailed, err.Error()}
+	ip, perr := netip.ParseAddr(host)
+	switch {
+	case perr != nil:
+		n, err = e.nodes.get(ctx, strings.ToLower(host))
+	case e.nodes.virtual.Contains(ip):
+		if n, err = e.nodes.byVirtual(ctx, ip); err == nil && n == nil {
+			return targetNone, "", refused(http.StatusNotFound, "no node has the virtual address %s", ip)
 		}
+	}
+	if err != nil {
+		return targetNone, "", &connectError{http.StatusServiceUnavailable, resultFailed, err.Error()}
 	}
 	switch {
 	case n == nil && e.kubeletsOnly:
@@ -230,11 +273,15 @@ func (e *egress) route(target string) (class, to string, err error) {
 	default:
 		class, to = targetDirect, net.JoinHostPort(cmp.Or(internalIP(n), host), port)
 	}
-	want := cmp.Or(int(n.Status.DaemonEndpoints.KubeletEndpoint.Port), kubeletPort)
+	want := portOf(n)
 	if (class == targetEdge || e.kubeletsOnly) && port != strconv.Itoa(want) {
 		return class, "", refused(http.StatusForbidden, "port %s of node %s: only the kubelet's, %d, can be reached", port, n.Name, want)
 	}
 	return class, to, nil
+}
+
+func portOf(n *corev1.Node) int {
+	return cmp.Or(int(n.Status.DaemonEndpoints.KubeletEndpoint.Port), KubeletPort)
 }
 
 func (e *egress) dialEdge(hd tunnel.Header) (net.Conn, error) {

@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"net"
 	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -163,11 +162,7 @@ func (e *edge) joinCore() (*hub.Hub, kubernetes.Interface) {
 	log := slog.New(slog.DiscardHandler)
 	tunneltest.Run(t, func(ctx context.Context) error { certs.Run(ctx, log); return nil })
 	tunneltest.Eventually(t, certs.Ready)
-	tlsConfig, err := tunnel.ServerTLS(certs.Tunnel, filepath.Join(e.dir, "cluster-ca.crt"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	h, url, _ := hubtest.Serve(t, tlsConfig, client, e.apiserver.Listener.Addr().String())
+	h, url, _ := hubtest.Serve(t, tunnel.ServerTLS(certs.Tunnel, e.clusterCA.Pool()), client, e.apiserver.Listener.Addr().String())
 	setArg(t, e.args, "-hub-url", url)
 	tunneltest.Run(t, func(ctx context.Context) error {
 		leader.Run(ctx, leader.Config{REST: rc, Namespace: "2k8s-edge", Tunnels: h, APIServer: func(context.Context) (*x509.Certificate, error) { return e.apiserver.Certificate(), nil }, LeaseDuration: 1500 * time.Millisecond, Logger: log})

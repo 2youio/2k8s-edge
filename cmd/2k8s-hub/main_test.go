@@ -11,11 +11,10 @@ import (
 	"crypto/x509/pkix"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path"
 	"slices"
 	"strings"
 	"sync"
@@ -23,19 +22,18 @@ import (
 	"time"
 
 	"github.com/hashicorp/yamux"
-	appsv1 "k8s.io/api/apps/v1"
 	authnv1 "k8s.io/api/authentication/v1"
 	certv1 "k8s.io/api/certificates/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/labels"
 	certutil "k8s.io/client-go/util/cert"
 	"k8s.io/utils/ptr"
 
 	edgev1 "github.com/2youio/2k8s-edge/api/edge/v1alpha1"
 	"github.com/2youio/2k8s-edge/internal/apitest"
 	"github.com/2youio/2k8s-edge/internal/castore"
+	"github.com/2youio/2k8s-edge/internal/clustercheck"
 	"github.com/2youio/2k8s-edge/internal/controller/leader"
 	"github.com/2youio/2k8s-edge/internal/controller/nodes"
 	"github.com/2youio/2k8s-edge/internal/hub"
@@ -210,22 +208,34 @@ func TestTunnelsOutliveTheControllers(t *testing.T) {
 func TestRBAC(t *testing.T) {
 	c := newCore(t)
 	sa := rbacv1.Subject{Kind: rbacv1.ServiceAccountKind, Namespace: "2k8s-edge", Name: "2k8s-hub"}
-	grants := apitest.LoadGrants(t, "../../deploy/hub/rbac.yaml", sa, &rbacv1.RoleBinding{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "kube-system", Name: "2k8s-hub-ca-publisher"}, Subjects: []rbacv1.Subject{sa},
-		RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "2k8s-hub-ca-publisher"}})
-	c.args = append(c.args, "-kube-api-ca-namespaces", "kube-system")
+	grants := apitest.LoadGrants(t, "../../deploy/hub/rbac.yaml", sa)
+	i := slices.Index(c.args, "-client-ca")
+	c.args = append(slices.Delete(c.args, i, i+2), "-kube-api-ca-namespaces", "kube-system", "-egress-socket", tunneltest.SocketPath(t))
+	c.api.Put(&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "kube-system", Name: "extension-apiserver-authentication"},
+		Data: map[string]string{"client-ca-file": string(c.clusterCA.PEM)}})
+	t.Setenv("POD_NAME", "2k8s-hub-x")
+	c.api.Put(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "2k8s-edge", Name: "2k8s-hub-x"}})
 	app := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "app", OwnerReferences: []metav1.OwnerReference{
 		{APIVersion: "apps/v1", Kind: "ReplicaSet", Name: "app", UID: "u", Controller: ptr.To(true)}}}, Spec: corev1.PodSpec{NodeName: "edge-1"}}
 	var conflict sync.Once
 	c.api.Authorize = func(r apitest.Request) bool {
-		if r.Verb == "patch" && r.Resource == "pods" {
+		if r.Verb == "patch" && r.Resource == "pods" && r.Name == "app" {
 			conflict.Do(func() { c.api.Put(app) }) // to make the hub read it again
 		}
 		ok := grants.Allow(r)
-		if !ok {
+		if !ok && (r.Verb != "delete" || r.Resource != "namespaces") { // the hub asks whether it may
 			t.Errorf("not granted: %s", r)
 		}
 		return ok
+	}
+	conditions := func() map[corev1.PodConditionType]string {
+		var pod corev1.Pod
+		c.api.Get(apitest.Pods, "2k8s-edge", "2k8s-hub-x", &pod)
+		reasons := map[corev1.PodConditionType]string{}
+		for _, c := range pod.Status.Conditions {
+			reasons[c.Type] = c.Reason
+		}
+		return reasons
 	}
 	const token = "abcdef.0123456789abcdef"
 	c.api.Users[token] = authnv1.UserInfo{Username: "system:bootstrap:abcdef", Groups: []string{edgev1.BootstrapGroup}}
@@ -257,6 +267,11 @@ func TestRBAC(t *testing.T) {
 	tunneltest.Eventually(t, func() bool {
 		return nodes.Condition(c.node("edge-1"), hub.ConditionEdgeConnected) != nil
 	})
+	want := map[corev1.PodConditionType]string{clustercheck.KubeletAccess: "NoEgressSelector", clustercheck.NodeCertificates: "NoneAsked", clustercheck.Authorization: "OK"}
+	tunneltest.Eventually(t, func() bool { return maps.Equal(conditions(), want) })
+	if _, body := c.get("/metrics"); !strings.Contains(body, `edge_hub_cluster_check{check="edge.2you.io/KubeletAccess"} 0`) {
+		t.Error("the check is not in the metrics")
+	}
 	c.api.Put(&edgev1.EdgeNodeUpgrade{ObjectMeta: metav1.ObjectMeta{Name: "u"}, Spec: edgev1.EdgeNodeUpgradeSpec{
 		Build: "b", Versions: edgev1.Versions{Kubelet: "v1.34.0", KubeAPI: "0.9.0"}}})
 	tunneltest.Eventually(t, func() bool { // at the second poll
@@ -312,87 +327,27 @@ func request(t *testing.T, name, signer string, subject *pkix.Name, dns []string
 		Usages: []certv1.KeyUsage{certv1.UsageDigitalSignature, certv1.UsageServerAuth}}}
 }
 
-func TestDaemonSet(t *testing.T) {
-	var ds *appsv1.DaemonSet
-	var svc *corev1.Service
-	for _, o := range apitest.Decode(t, "../../deploy/hub/daemonset.yaml") {
-		switch o := o.(type) {
-		case *appsv1.DaemonSet:
-			ds = o
-		case *corev1.Service:
-			svc = o
-		}
-	}
-	pod, hubC := ds.Spec.Template.Spec, ds.Spec.Template.Spec.Containers[0]
-	if !pod.HostNetwork || *pod.TerminationGracePeriodSeconds < 65 {
-		t.Errorf("host network %v, grace %d s for a 60 s drain", pod.HostNetwork, *pod.TerminationGracePeriodSeconds)
-	}
-	if i := slices.IndexFunc(hubC.Env, func(e corev1.EnvVar) bool { return e.Name == "GOMEMLIMIT" }); i < 0 ||
-		hubC.Env[i].Value != "900MiB" || hubC.Resources.Limits.Memory().String() != "1Gi" {
-		t.Errorf("GOMEMLIMIT must stay below the memory limit: %+v, %+v", hubC.Env, hubC.Resources.Limits)
-	}
-	if svc.Name != "2k8s-hub-peers" || svc.Spec.ClusterIP != corev1.ClusterIPNone || svc.Namespace != ds.Namespace ||
-		!labels.SelectorFromSet(svc.Spec.Selector).Matches(labels.Set(ds.Spec.Template.Labels)) {
-		t.Errorf("peer Service %+v", svc)
-	}
-	// It stays off the edge nodes, those too that the hub has not labelled yet.
-	var not []string
-	for _, e := range pod.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms[0].MatchExpressions {
-		if e.Operator == corev1.NodeSelectorOpDoesNotExist {
-			not = append(not, e.Key)
-		}
-	}
-	if want := []string{edgev1.LabelEdgeRole, edgev1.LabelEdgeAgent}; !slices.Equal(not, want) {
-		t.Errorf("not on nodes with %v, want %v", not, want)
-	}
-	// Every file the default flags and the args name is under a mount.
-	mounts := map[string]bool{}
-	for _, m := range hubC.VolumeMounts {
-		mounts[m.MountPath] = true
-	}
-	args := map[string]string{}
-	for _, a := range hubC.Args {
-		name, value, _ := strings.Cut(a, "=")
-		args[name] = value
-	}
-	socket := args["--egress-socket"]
-	for _, f := range []string{args["--client-ca"], socket} {
-		if !mounts[path.Dir(f)] {
-			t.Errorf("%s is not mounted: %v", f, mounts)
-		}
-	}
-	// The apiserver opens the socket at its path on the host.
-	i := slices.IndexFunc(pod.Volumes, func(v corev1.Volume) bool { return v.HostPath != nil })
-	b, err := os.ReadFile("../../deploy/hub/egress-selector.yaml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := "udsName: " + path.Join(pod.Volumes[i].HostPath.Path, path.Base(socket)) + "\n"; !strings.Contains(string(b), want) {
-		t.Errorf("egress-selector.yaml has no %q", want)
-	}
-}
-
 func TestRunBadFiles(t *testing.T) {
 	dir := t.TempDir()
 	kc := kubeconfig(t, dir, "http://127.0.0.1:1")
-	if err := run(context.Background(), []string{"-name", "a", "-kubeconfig", kc}); err == nil || !strings.Contains(err.Error(), "tunnel-names") {
+	if err := run(context.Background(), []string{"-name", "a", "-apiserver", "x:1", "-kubeconfig", kc}); err == nil || !strings.Contains(err.Error(), "tunnel-names") {
 		t.Fatalf("no tunnel names: %v", err)
 	}
 	for _, bad := range []string{"wss://hub.example", "hub.example:443", "hub,[::1]"} {
-		if err := run(context.Background(), []string{"-name", "a", "-tunnel-names", bad, "-kubeconfig", kc}); err == nil || !strings.Contains(err.Error(), "neither a DNS name") {
+		if err := run(context.Background(), []string{"-name", "a", "-apiserver", "x:1", "-tunnel-names", bad, "-kubeconfig", kc}); err == nil || !strings.Contains(err.Error(), "neither a DNS name") {
 			t.Errorf("-tunnel-names %s: %v", bad, err)
 		}
 	}
-	if err := run(context.Background(), []string{"-name", "a", "-tunnel-names", "hub", "-kubeconfig", dir + "/missing"}); err == nil {
+	if err := run(context.Background(), []string{"-name", "a", "-apiserver", "x:1", "-tunnel-names", "hub", "-kubeconfig", dir + "/missing"}); err == nil {
 		t.Fatal("missing kubeconfig accepted")
 	}
-	if err := run(context.Background(), []string{"-name", "a", "-tunnel-names", "hub", "-kubeconfig", kc, "-client-ca", dir + "/missing"}); err == nil {
+	if err := run(context.Background(), []string{"-name", "a", "-apiserver", "x:1", "-tunnel-names", "hub", "-kubeconfig", kc, "-client-ca", dir + "/missing"}); err == nil {
 		t.Fatal("missing CA accepted")
 	}
-	if err := run(context.Background(), []string{"-name", "a", "-leader-elect-lease-duration", "0"}); err == nil || !strings.Contains(err.Error(), "lease") {
+	if err := run(context.Background(), []string{"-name", "a", "-apiserver", "x:1", "-leader-elect-lease-duration", "0"}); err == nil || !strings.Contains(err.Error(), "lease") {
 		t.Fatalf("a Lease of no time: %v", err)
 	}
-	if err := run(context.Background(), []string{"-name", "a", "-kubelet-proxy-listen", ":0"}); err == nil || !strings.Contains(err.Error(), "kubelet-proxy-user") {
+	if err := run(context.Background(), []string{"-name", "a", "-apiserver", "x:1", "-kubelet-proxy-listen", ":0"}); err == nil || !strings.Contains(err.Error(), "kubelet-proxy-user") {
 		t.Fatalf("a kubelet proxy for everyone: %v", err)
 	}
 	if err := run(context.Background(), []string{"-default-pod-cidr", "10.0.0.0/30"}); err == nil {

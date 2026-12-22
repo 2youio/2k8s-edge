@@ -1,0 +1,11 @@
+# kubectl -n <namespace> patch daemonset <name> --patch-file keep-off-edge.yaml
+# keeps a DaemonSet of the core off the 2k8s-edge nodes.
+spec:
+  template:
+    spec:
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - {key: capability.2you.io/edge-agent, operator: DoesNotExist}

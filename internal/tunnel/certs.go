@@ -2,27 +2,22 @@ package tunnel
 
 import (
 	"crypto/tls"
+	"crypto/x509"
 	"log/slog"
 	"os"
 	"sync"
 	"time"
-
-	certutil "k8s.io/client-go/util/cert"
 )
 
 // ServerTLS serves the certificate that cert returns, asked for every connection, and
-// verifies client certificates against clientCAFile when they are given.
-func ServerTLS(cert func() (*tls.Certificate, error), clientCAFile string) (*tls.Config, error) {
-	pool, err := certutil.NewPool(clientCAFile)
-	if err != nil {
-		return nil, err
-	}
+// verifies client certificates against clientCAs when they are given.
+func ServerTLS(cert func() (*tls.Certificate, error), clientCAs *x509.CertPool) *tls.Config {
 	return &tls.Config{
 		MinVersion:     tls.VersionTLS12,
 		GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return cert() },
 		ClientAuth:     tls.VerifyClientCertIfGiven,
-		ClientCAs:      pool,
-	}, nil
+		ClientCAs:      clientCAs,
+	}
 }
 
 // KeyPairLoader returns a func loading certFile and keyFile (they may be one

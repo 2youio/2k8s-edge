@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -40,8 +41,9 @@ func TestEgress(t *testing.T) {
 	core := &corev1.Node{}
 	core.Name = "core-a"
 	core.Status.Addresses = []corev1.NodeAddress{{Type: corev1.NodeInternalIP, Address: "127.0.0.1"}}
-	c.api.Put(core)
 	kubelet := tunneltest.EchoServer(t)
+	core.Status.DaemonEndpoints.KubeletEndpoint.Port = int32(netip.MustParseAddrPort(kubelet).Port())
+	c.api.Put(core)
 
 	old, err := listenUnix(sock)
 	if err != nil {

@@ -97,10 +97,18 @@ rules:
     resources: [secrets, configmaps]
     resourceNames: [2k8s-hub-ca, 2k8s-kube-api-ca]
     verbs: [get, update]
-  # Leader election still writes core events, each a new one.
+  # Core events, each a new one: of leader election, and about what the cluster lacks.
   - apiGroups: [""]
     resources: [events]
     verbs: [create]
+  # What the cluster lacks, in the conditions of the hub's Pod. The log is read to see how the
+  # apiserver reaches a kubelet.
+  - apiGroups: [""]
+    resources: [pods/status]
+    verbs: [patch]
+  - apiGroups: [""]
+    resources: [pods/log]
+    verbs: [get]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -111,6 +119,22 @@ roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
   name: 2k8s-hub
+subjects:
+  - kind: ServiceAccount
+    name: 2k8s-hub
+    namespace: 2k8s-edge
+---
+# The CAs of the nodes' client certificates, from the ConfigMap extension-apiserver-authentication;
+# not needed with --client-ca. Every cluster has this Role.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: 2k8s-hub-client-ca
+  namespace: kube-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: extension-apiserver-authentication-reader
 subjects:
   - kind: ServiceAccount
     name: 2k8s-hub
@@ -141,7 +165,7 @@ subjects:
     name: 2k8s-hub
     namespace: 2k8s-edge
 ---
-# For --kube-api-ca-namespaces: bind it to the ServiceAccount 2k8s-hub in each of them.
+# For --kube-api-ca-namespaces: bind it to the ServiceAccount 2k8s-hub in each of them, as below.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -154,3 +178,17 @@ rules:
     resources: [configmaps]
     resourceNames: [2k8s-kube-api-ca]
     verbs: [get, update]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: 2k8s-hub-ca-publisher
+  namespace: kube-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: 2k8s-hub-ca-publisher
+subjects:
+  - kind: ServiceAccount
+    name: 2k8s-hub
+    namespace: 2k8s-edge

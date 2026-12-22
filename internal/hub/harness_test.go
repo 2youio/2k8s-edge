@@ -43,11 +43,7 @@ func (p *pki) nodeCert(t *testing.T, node string) tls.Certificate {
 // serverTLS is the TLS config of the hub named name.
 func (p *pki) serverTLS(t *testing.T, name string) *tls.Config {
 	t.Helper()
-	cfg, err := tunnel.ServerTLS(p.hubCA.Issue(t, tunneltest.Localhost(name)).Get, tunneltest.Write(t, t.TempDir(), "ca.crt", p.clusterCA.PEM))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return cfg
+	return tunnel.ServerTLS(p.hubCA.Issue(t, tunneltest.Localhost(name)).Get, p.clusterCA.Pool())
 }
 
 type testHub struct {

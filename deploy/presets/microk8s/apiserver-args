@@ -1,0 +1,7 @@
+# To add to /var/snap/microk8s/current/args/kube-apiserver on every control plane node; where a flag
+# is there already, change its value. "microk8s enable rbac" sets the authorization mode.
+--authorization-mode=RBAC,Node
+--enable-admission-plugins=NodeRestriction
+--enable-bootstrap-token-auth=true
+--egress-selector-config-file=/var/snap/microk8s/common/2k8s-hub.yaml
+--kubelet-preferred-address-types=Hostname,InternalIP,ExternalIP

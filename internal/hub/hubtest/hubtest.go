@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http/httptest"
+	"net/netip"
 	"sync"
 	"testing"
 
@@ -21,23 +22,20 @@ import (
 // client reviews the bootstrap tokens and has the Nodes; clusterCA signs the nodes' certificates.
 func Start(t testing.TB, hubCA, clusterCA *tunneltest.CA, client kubernetes.Interface, apiserver string) (url string, stop func()) {
 	t.Helper()
-	tlsConfig, err := tunnel.ServerTLS(hubCA.Issue(t, tunneltest.Localhost("hub")).Get, tunneltest.Write(t, t.TempDir(), "cluster-ca.crt", clusterCA.PEM))
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, url, stop = Serve(t, tlsConfig, client, apiserver)
+	_, url, stop = Serve(t, tunnel.ServerTLS(hubCA.Issue(t, tunneltest.Localhost("hub")).Get, clusterCA.Pool()), client, apiserver)
 	return url, stop
 }
 
 // Serve runs a hub like Start, with its tunnel listener's TLS given.
 func Serve(t testing.TB, tlsConfig *tls.Config, client kubernetes.Interface, apiserver string) (h *hub.Hub, url string, stop func()) {
 	t.Helper()
+	nodes := hub.WatchNodes(t.Context(), client, netip.Prefix{})
 	var d net.Dialer
 	h = hub.New(hub.Config{
 		Name:          "core-a",
 		Auth:          &hub.Authenticator{Client: client},
 		DialAPIServer: func(ctx context.Context) (net.Conn, error) { return d.DialContext(ctx, "tcp", apiserver) },
-		Nodes:         hub.WatchNodes(t.Context(), client),
+		Nodes:         nodes,
 		Logger:        slog.New(slog.DiscardHandler),
 	})
 	srv := httptest.NewUnstartedServer(h)

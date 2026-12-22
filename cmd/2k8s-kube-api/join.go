@@ -39,7 +39,7 @@ type tunnelFlags struct {
 
 func addTunnelFlags(fs *flag.FlagSet) *tunnelFlags {
 	f := &tunnelFlags{}
-	fs.StringVar(&f.hubURL, "hub-url", "", "tunnel URL, wss://<nlb>:<port>"+tunnel.Path)
+	fs.StringVar(&f.hubURL, "hub-url", "", "tunnel URL, wss://<hub or load balancer>:<port>"+tunnel.Path)
 	fs.StringVar(&f.hubCA, "hub-ca", defaultHubCA, "CA of the hub's serving certificate; kept up to date")
 	fs.StringVar(&f.cert, "cert", kubeletCert, "the kubelet's client certificate; need not exist yet")
 	fs.StringVar(&f.key, "key", kubeletCert, "the kubelet's client key")

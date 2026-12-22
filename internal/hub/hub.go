@@ -83,8 +83,9 @@ type Hub struct {
 
 	draining atomic.Bool // set under mu: no tunnel is added after that
 
-	egress      atomic.Int64  // the CONNECT streams that Drain waits for
-	streamEnded chan struct{} // wakes Drain
+	egress      atomic.Int64           // the CONNECT streams that Drain waits for
+	ownKubelet  atomic.Pointer[string] // how the apiserver last dialled this node's kubelet
+	streamEnded chan struct{}          // wakes Drain
 
 	mu      sync.Mutex // also held from a change of claims until the peers' dirty sets have it
 	tunnels map[*tunnelConn]struct{}
@@ -118,7 +119,7 @@ func New(cfg Config) *Hub {
 	return h
 }
 
-// Ready reports whether the hub takes new tunnels (its NLB health check).
+// Ready reports whether the hub takes new tunnels (the health check of a load balancer).
 func (h *Hub) Ready() bool { return !h.draining.Load() }
 
 // ServeHTTP accepts a tunnel on tunnel.Path; it is served in the background.

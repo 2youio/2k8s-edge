@@ -1,0 +1,3 @@
+resources:
+  - edge.2you.io_edgenodeupgrades.yaml
+  - edge.2you.io_sites.yaml

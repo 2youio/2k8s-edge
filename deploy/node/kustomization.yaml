@@ -1,0 +1,11 @@
+resources:
+  - rbac.yaml
+  - bootstrap-rbac.yaml
+# The kubelets' config; an installer or an administrator may change it later.
+configMapGenerator:
+  - name: kubelet-config
+    namespace: 2k8s-edge
+    files:
+      - kubelet=kubelet-config.yaml
+generatorOptions:
+  disableNameSuffixHash: true

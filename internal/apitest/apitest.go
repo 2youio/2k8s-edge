@@ -17,6 +17,7 @@ import (
 
 	jsonpatch "gopkg.in/evanphx/json-patch.v4"
 	authnv1 "k8s.io/api/authentication/v1"
+	authzv1 "k8s.io/api/authorization/v1"
 	certv1 "k8s.io/api/certificates/v1"
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -51,6 +52,7 @@ var (
 
 	Secrets    = corev1.SchemeGroupVersion.WithResource("secrets")
 	ConfigMaps = corev1.SchemeGroupVersion.WithResource("configmaps")
+	Pods       = corev1.SchemeGroupVersion.WithResource("pods")
 	CSRs       = certv1.SchemeGroupVersion.WithResource("certificatesigningrequests")
 )
 
@@ -64,7 +66,7 @@ var resources = []resource{
 	{Nodes, "Node", false},
 	{gvr("", "v1", "namespaces"), "Namespace", false},
 	{gvr("", "v1", "serviceaccounts"), "ServiceAccount", true},
-	{gvr("", "v1", "pods"), "Pod", true},
+	{Pods, "Pod", true},
 	{ConfigMaps, "ConfigMap", true},
 	{Secrets, "Secret", true},
 	{gvr("", "v1", "events"), "Event", true},
@@ -80,6 +82,7 @@ var resources = []resource{
 	{gvr("apiregistration.k8s.io", "v1", "apiservices"), "APIService", false},
 	{gvr("apiextensions.k8s.io", "v1", "customresourcedefinitions"), "CustomResourceDefinition", false},
 	{gvr("scheduling.k8s.io", "v1", "priorityclasses"), "PriorityClass", false},
+	{gvr("authorization.k8s.io", "v1", "selfsubjectaccessreviews"), "SelfSubjectAccessReview", false},
 	{CSRs, "CertificateSigningRequest", false},
 	{gvr("crd.projectcalico.org", "v1", "ippools"), "IPPool", false},
 	{edgev1.SchemeGroupVersion.WithResource("sites"), "Site", false},
@@ -270,7 +273,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.discovery(w, r)
 	case absent:
 		fail(w, apierrors.NewNotFound(res.GroupResource(), req.Name))
-	case authorize != nil && !authorize(req):
+	case authorize != nil && res.kind != "SelfSubjectAccessReview" && !authorize(req): // everyone may ask that
 		fail(w, apierrors.NewForbidden(res.GroupResource(), req.Name, errors.New(req.String())))
 	case req.Verb == "watch":
 		s.watch(w, r, res, req)
@@ -390,6 +393,8 @@ func (s *Server) answer(r *http.Request, res resource, req Request) (any, error)
 		return s.replace(res, old, u, req)
 	case res.kind == "TokenReview":
 		return s.review(u)
+	case res.kind == "SelfSubjectAccessReview":
+		return s.reviewAccess(u, req)
 	case req.Subresource == "eviction":
 		if old == nil {
 			return nil, apierrors.NewNotFound(res.GroupResource(), req.Name)
@@ -459,6 +464,17 @@ func (s *Server) review(u *unstructured.Unstructured) (any, error) {
 	user, ok := s.Users[token]
 	return authnv1.TokenReview{TypeMeta: metav1.TypeMeta{APIVersion: "authentication.k8s.io/v1", Kind: "TokenReview"},
 		Status: authnv1.TokenReviewStatus{Authenticated: ok, User: user}}, nil
+}
+
+func (s *Server) reviewAccess(u *unstructured.Unstructured, req Request) (any, error) {
+	var r authzv1.SelfSubjectAccessReview
+	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(u.Object, &r); err != nil {
+		return nil, err
+	}
+	a := r.Spec.ResourceAttributes
+	r.Status.Allowed = s.Authorize == nil || s.Authorize(Request{User: req.User, Groups: req.Groups, Verb: a.Verb, Group: a.Group,
+		Resource: a.Resource, Subresource: a.Subresource, Namespace: a.Namespace, Name: a.Name})
+	return r, nil
 }
 
 func patched(old *unstructured.Unstructured, typ types.PatchType, patch []byte) (*unstructured.Unstructured, error) {
