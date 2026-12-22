@@ -137,6 +137,13 @@ func (c *Client) DownFor() time.Duration {
 	return time.Since(c.since)
 }
 
+// State reports whether there is a tunnel; changed closes when that may be different.
+func (c *Client) State() (up bool, changed <-chan struct{}) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.sess != nil, c.changed
+}
+
 // Open opens a stream to target, waiting for the tunnel until ctx ends.
 func (c *Client) Open(ctx context.Context, target string) (net.Conn, error) {
 	for {

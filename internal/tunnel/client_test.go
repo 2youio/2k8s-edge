@@ -476,14 +476,19 @@ func TestServerTLSErrors(t *testing.T) {
 	}
 }
 
-func TestDownFor(t *testing.T) {
+func TestDownForAndState(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := NewClient(ClientConfig{})
 		time.Sleep(time.Second)
 		if d := c.DownFor(); d != time.Second {
 			t.Errorf("%s before the first tunnel", d)
 		}
+		up, changed := c.State()
 		c.setSession(new(yamux.Session))
+		<-changed
+		if now, _ := c.State(); up || !now {
+			t.Errorf("state %t, then %t with a tunnel", up, now)
+		}
 		if d := c.DownFor(); d != 0 {
 			t.Errorf("%s with a tunnel", d)
 		}
