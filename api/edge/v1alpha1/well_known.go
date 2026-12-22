@@ -1,5 +1,10 @@
 package v1alpha1
 
+import "strings"
+
+// Namespace is where 2k8s-hub runs, and where edge nodes read the ConfigMaps meant for them.
+const Namespace = "2k8s-edge"
+
 // Labels, annotations and conditions shared by 2k8s-hub and the node agent.
 const (
 	// LabelSite names a node's site; a Site of the same name holds its settings.
@@ -41,7 +46,31 @@ const (
 
 	// ConditionEdgeSoftwareCurrent says whether the node runs its target versions and config.
 	ConditionEdgeSoftwareCurrent = "EdgeSoftwareCurrent"
+
+	// LabelEdgeRole marks edge nodes of every kind. A kubelet may not set it: 2k8s-hub does.
+	LabelEdgeRole = "node-role.kubernetes.io/edge"
+
+	// SignerKubeAPIServing is the signer of the serving certificates of 2k8s-kube-api, for
+	// 127.0.0.1 and the common name KubeAPINamePrefix + node.
+	SignerKubeAPIServing = "edge.2you.io/kube-api-serving"
+	KubeAPINamePrefix    = "2k8s-kube-api:"
 )
+
+// NodeUserPrefix and NodesGroup are the user and the group of a node's certificate.
+const (
+	NodeUserPrefix = "system:node:"
+	NodesGroup     = "system:nodes"
+	// BootstrapGroup is the group of the bootstrap tokens of nodes to be, see deploy/node.
+	BootstrapGroup = "system:bootstrappers:2k8s-edge"
+	// BootstrapUserPrefix is before the id of a bootstrap token in its user name.
+	BootstrapUserPrefix = "system:bootstrap:"
+)
+
+// NodeOfUser returns the name of the node that a user is, if it is one.
+func NodeOfUser(user string) (string, bool) {
+	name, ok := strings.CutPrefix(user, NodeUserPrefix)
+	return name, ok && name != ""
+}
 
 // Reasons of the EdgeSoftwareCurrent condition.
 const (
