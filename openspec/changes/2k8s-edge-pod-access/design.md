@@ -33,35 +33,62 @@ Clients check the certificate for `kubernetes.default.svc` or the Service's addr
 
 | Option | For | Against |
 |---|---|---|
-| **A CA made on each node, added to `ca.crt` as the kubelet reads it** (chosen) | its key never leaves the node, and only that node's pods trust it; reads work offline | the ConfigMap a pod mounts differs from the one in the API |
-| A certificate of the cluster's CA for the apiserver's names, on every edge | nothing to rewrite | one stolen from an edge passes for the apiserver everywhere (against R16) |
+| **A certificate of the cluster's CA for the Service's names, on every edge** (chosen, as OpenYurt does [v: `pkg/yurthub/certificate/server/server.go`, v1.7.0]) | nothing in a pod differs; every client that trusts the cluster trusts the node | one stolen from an edge passes for the apiserver to any pod until it expires (against R16) |
+| A CA made on each node, added to `ca.crt` as the kubelet reads the ConfigMap (built first, then replaced) | its key is of no use elsewhere | a pod's `ca.crt` differs from ConfigMap `kube-root-ca.crt`; the conformance test "should mount an API token into pods" compares them byte for byte [v: `test/e2e/auth/service_accounts.go`, v1.37.4; it failed in CI]. Programs that pin the cluster's CA fail |
 | Passing the bytes through the tunnel to the real apiserver | no certificate at all | no cache, no reads offline, no site filter |
 
-A program that pins the cluster's CA some other way than `ca.crt` does not trust the node: its connection
-fails. The third way is not offered beside it: before the handshake fails nobody knows that the client needs it.
+Decided 2026-12-22, with the weakness of the first row accepted: full conformance (goal 2) and pods
+that find nothing special weigh more. What limits it: the thief must also redirect the traffic of the
+pods he wants to deceive, and the certificate ends.
 
-How it is done:
+### The request
 
-- The CA is made at the first start, in `pods-ca.crt` and `.key` beside the other certificates of the node. The
-  server's certificate is made in memory, for the names, the Service's address and the kubelet's
-  `clusterDomain`; Service and Node come from what is stored for the kubelet, so it works offline too.
-- The cache's view depends on the client's identity. The kubelet's gets, lists and watches of
-  `kube-root-ca.crt` go through the same view at the stored object's resourceVersion [v: test, JSON and protobuf]. What
-  is stored stays the apiserver's.
-- The node authorizer lets a kubelet only read ConfigMaps [v: `node_authorizer.go`]. `2k8s-kube-api` also
-  refuses any write of a ConfigMap that holds the CA, whoever sends it.
-- The CA is not limited to the names it is used for: critical name constraints break some TLS libraries [i],
-  and whoever has the key was root on the node, over the same pods.
+- A CertificateSigningRequest of the node: key made on the node, CN `system:node:<name>` and O `system:nodes`, as
+  `kubernetes.io/kubelet-serving` demands [v: `ValidateKubeletServingCSR`], usages of a server only. Names: `kubernetes`,
+  `kubernetes.default`, `kubernetes.default.svc`, that with the kubelet's `clusterDomain`; addresses: the Service's and
+  169.254.20.11. client-go's certificate manager keeps it on disk and renews it.
+- The node asks only when it knows its name, the Service and the domain, so it never has a certificate for less.
+- `2k8s-hub` approves it if the requester is the edge node in the subject, and the names and addresses are exactly these. The
+  Service's address it reads itself. The domain it knows from the apiserver's own certificate, which has that name on kubeadm,
+  k3s and MicroK8s [v: `pki_helpers.go`, `deps.go`, `csr.conf.template`]. Of the apiserver's other names, such as that of a load
+  balancer, a node gets none.
+- It must hold nothing else, not even what Go's parser passes over: a signer other than kube-controller-manager may copy it.
+- A request is one for pods by the name `kubernetes.default.svc`. All others of that signer are kubelets', which
+  get neither that name, nor the Service's address, nor a link-local one, as before.
 
-What happens to a pod whose program already runs:
+### The signer
 
-| | |
-|---|---|
-| Started before the node had this | after the restart of `2k8s-kube-api` the kubelet's watch gets each `kube-root-ca.crt` again [v: test], and the kubelet writes the volume anew at its next sync [v: `RequiresRemount`]. client-go reads the file again since 0.36 [v: `ClientsAllowCARotation`, beta, on]; programs that read it once, as most others do [i], fail with an unknown authority until they restart. In a site they had no endpoint before |
-| Converted from KubeEdge | the conversion drains the node and its taint removes the DaemonSets' pods, so every pod starts with the new `ca.crt` [i: S9's design, not run yet] |
-| The CA is renewed, after 20 years | same key and name: trust in the old one is good for the new one |
-| The CA is replaced by hand | as in the first line |
-| On the host's network | kube-proxy's rules hold there too, so in-cluster config works. What must run before kube-proxy uses `https://127.0.0.1:10550` with the CA in `2k8s-kube-api-ca`, as before |
+| | Signs `kubernetes.io/kubelet-serving` with | In `kube-root-ca.crt` |
+|---|---|---|
+| kubeadm | `ca.crt`, also `--root-ca-file` [v: `controlplane/manifests.go`]; nothing with an external CA, whose key it does not have | yes |
+| k3s | its server CA, and with its client CA only client certificates [v: `pkg/daemons/control/server.go`] | yes, the server CA |
+| MicroK8s | `ca.crt` for everything, also `--root-ca-file` [v: `default-args/kube-controller-manager`] | yes |
+| EKS | only for the addresses and names of an EC2 instance [v: AWS' docs, aws/containers-roadmap#1604] | – |
+
+- So the signer is a setting, of the hub and of the nodes: `--pod-signer`. On EKS `beta.eks.amazonaws.com/app-serving` signs what is
+  approved [v: tried on EKS 1.35 with SAN IP 169.254.20.11: valid a year, good against the CA in `kube-root-ca.crt`; DNS names
+  were not tried, AWS' docs honour them]. `2k8s-hub` then needs the right to approve for that signer.
+- Others use such a signer too: the hub leaves requests alone there that are not a node's for these names.
+- A signer must keep the subject and all names of a request: client-go's manager asks again at once for what is missing.
+- A signer with another CA is noticed twice: the node checks each new certificate against the CA of the cluster, takes none that
+  pods would refuse, keeps the one it has and asks again after an hour; and the hub's check `PodCertificates` says so.
+
+### When there is none
+
+Before the first is signed, and after the last has expired, the handshake fails with a TLS alert. The
+certificate of the other listener would only tell pods of an unknown authority. The renewal comes
+after 70 to 90% of the life, so a year's certificate has 36 days left at least, as the kubelet's own (S7, O1).
+
+### A node that is gone
+
+The hub deletes its requests, and approves none as long as there is no Node. What it has stays good until it expires: Kubernetes has no
+revocation. A host that reaches the apiserver itself, not through the hub, can make its Node again while its kubelet's
+certificate is valid [i], as with any kubelet, and ask once more. `docs/requirements.md` says what an operator can do.
+
+### Pods on the host's network
+
+kube-proxy's rules hold there too, so in-cluster config works. What must run before kube-proxy uses
+`https://127.0.0.1:10550` with the CA in `2k8s-kube-api-ca`, as before.
 
 ## B2 — The address pods use
 

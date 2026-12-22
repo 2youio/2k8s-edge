@@ -27,9 +27,8 @@ them "full conformance" (goal 2) cannot be reached.
 - **`kubernetes.default` leads to the node's own `2k8s-kube-api`.** The site filter answers the
   Service's endpoints with a local address, so pods get the cache, their own credentials upstream and
   reads offline, like every other client of the node.
-- **Pods trust it without a certificate that would pass for the apiserver elsewhere.** Each node makes a
-  CA of its own that never leaves it. The answers the kubelet gets for the `kube-root-ca.crt`
-  ConfigMaps have that CA added, so only the pods of this node trust it.
+- **Pods trust it as they trust the apiserver.** The cluster signs a certificate for the Service's names and address on
+  the node's request, which `2k8s-hub` approves for exactly these. Nothing in a pod's files differs from other nodes.
 
 Not a goal: a pod network between core and edge. Connections of ordinary core pods to edge pods stay
 what the cluster's CNI makes of them.
@@ -49,7 +48,8 @@ what the cluster's CNI makes of them.
 ## Impact
 
 - `internal/hub`: Services and EndpointSlices watched by the hub, choice of an endpoint, a `pod` stream.
-- `cmd/2k8s-kube-api`: the `pod` stream, a listener that pods can reach, the node's CA, two rewrites in
-  the cache's view.
-- RBAC of `2k8s-hub`: list and watch Services and EndpointSlices.
+- `cmd/2k8s-kube-api`: the `pod` stream, a listener that pods can reach and its certificate, the
+  endpoints of `default/kubernetes` in the cache's view.
+- `internal/controller/csr`, `internal/clustercheck`: approval of that certificate, and whether the cluster signs it.
+- RBAC of `2k8s-hub`: get the Service `default/kubernetes`; list and watch Services and EndpointSlices.
 - S13's exceptions for these tests go.

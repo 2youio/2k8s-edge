@@ -57,26 +57,44 @@ its own credentials, while the tunnel is up and while it is down.
 - **WHEN** a machine beside the node sends to the pods' API address through the node
 - **THEN** its connection is closed before TLS begins
 
-#### Scenario: Pod from before
-- **WHEN** a pod runs since before its node had this
-- **THEN** the kubelet gets the changed `kube-root-ca.crt` on the watch it resumes, and brings the pod's `ca.crt` up to date
+#### Scenario: Files of the pod
+- **WHEN** a pod on an edge node reads its mounted `ca.crt`
+- **THEN** it is byte for byte what ConfigMap `kube-root-ca.crt` has in the cluster
 
-### Requirement: A node cannot pass for the apiserver elsewhere
-The key of the certificate that an edge node shows for `kubernetes.default` SHALL be made on that node
-and SHALL NOT leave it. Nothing outside the node SHALL trust it.
+### Requirement: The cluster signs what pods are shown
+The certificate for `kubernetes.default` on an edge node SHALL be signed by the cluster, on a request of that node. Its key
+SHALL be made on the node and SHALL NOT leave it. The signer SHALL be a setting. `2k8s-hub` SHALL approve such a request only from the
+node that it names, and only for exactly the names and the address of the Service `default/kubernetes` and the
+pods' API address.
 
-#### Scenario: Stolen key
-- **WHEN** the key of one edge node is used to serve `kubernetes.default.svc` to a pod on another node or on the core
-- **THEN** the pod's client refuses the certificate
+#### Scenario: Another name
+- **WHEN** an edge node asks for these names and one more, such as that of the apiserver's load balancer or of another Service
+- **THEN** the request is denied, with the reason
 
-#### Scenario: ConfigMap in the API
-- **WHEN** an operator reads `kube-root-ca.crt` through the kube-apiserver
-- **THEN** it has the cluster's CA only
+#### Scenario: Kubelet's request
+- **WHEN** a kubelet's request for its own serving certificate has a name or the address of `default/kubernetes`
+- **THEN** it is denied
 
-#### Scenario: Reads of the kubelet
-- **WHEN** the kubelet gets, lists and watches `kube-root-ca.crt`, in JSON or protobuf
-- **THEN** all three have the node's CA after the cluster's, at the resourceVersion that the apiserver gave
+#### Scenario: Somebody else asks
+- **WHEN** a user, a core node, or an edge node in the name of another one asks for these names
+- **THEN** `2k8s-hub` does not approve it
 
-#### Scenario: Written back
-- **WHEN** a client on the node writes a ConfigMap that holds the node's CA
-- **THEN** it is refused on the node, and the apiserver does not get it
+#### Scenario: Signer that does not fit
+- **WHEN** the signer does not sign, or signs with a CA that is not in `kube-root-ca.crt`
+- **THEN** the condition `edge.2you.io/PodCertificates` of the hub's Pod is False and says so, and the node does not serve that certificate, but one that it still has
+
+### Requirement: No other certificate stands in
+Without a valid certificate of the cluster for `kubernetes.default`, `2k8s-kube-api` SHALL fail connections of pods in the
+handshake, and SHALL log why. It SHALL renew the certificate well before its end, and SHALL export when it expires.
+
+#### Scenario: Not signed yet
+- **WHEN** a pod connects before the cluster has signed the node's first certificate, online or offline
+- **THEN** the handshake fails, and no certificate is shown
+
+#### Scenario: Start offline
+- **WHEN** a node that has its certificate starts without a way to the core
+- **THEN** pods connect as before
+
+#### Scenario: Expired offline
+- **WHEN** the certificate expires while the node is offline
+- **THEN** new connections of pods fail, everything else on the node goes on, and the node gets another certificate once it is connected

@@ -11,6 +11,7 @@ of the connection:
 | What | How long | Then |
 |---|---|---|
 | **The kubelet's client certificate** | 5 weeks at the least, up to a year | the node cannot reconnect without a new bootstrap token |
+| The certificate for `kubernetes.default` (S15) | the same, by its signer | pods cannot open connections to the API until the node has reconnected and got another |
 | Default ServiceAccount tokens | about a year | the pod's API reads are refused with `401` |
 | Tokens with a lifetime or audience of their own | their own lifetime | the same, and the pod may not restart |
 | Certificates and secrets of applications | their own, often 90 days | up to the application |

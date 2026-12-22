@@ -31,7 +31,7 @@ at 59b4ca82e (2026-12-20).
 | R12 | No compatibility with KubeEdge, but an upgrade path from it for existing clusters: nodes upgraded one by one, coexisting with KubeEdge meanwhile | S9 (D11) |
 | R13 | Managed through the Kubernetes control plane: no extra tools, utilities or APIs | S8 (D12) |
 | R14 | Run on any conformant Kubernetes cluster: self-managed ones of any distribution (S14, D16), and managed control planes (EKS, GKE, AKS) | S14 (D16), S11 (D14) |
-| R16 | Security: a taken-over edge node gives no more than that node had | S1 to S9 (D2, D5, D15) |
+| R16 | Security: a taken-over edge node gives no more than that node had (one exception: D17) | S1 to S9 (D2, D5, D15) |
 | R15 | Edge upgrades keep the rolling 2k8s upgrade's behaviour and API (`edge-node/node-upgrade`, the cluster's `upgrade` settings, pool and host upgrades, results by host); some of it may be a change on the 2k8s side | S8, S9 |
 
 "Virtual edge" is the core-side half of the edge (cloudcore's place): the component on the control
@@ -218,6 +218,7 @@ what expires on the node, counted from the loss of the connection:
 | What | Lifetime and renewal while online | At least, offline |
 |---|---|---|
 | Kubelet client certificate | a year (`--cluster-signing-duration` [v: v1.34.2, `signer/config/v1alpha1/defaults.go`]), renewed after 70 to 90% of it [v: client-go `certificate_manager.go`] | 36 days |
+| Certificate for `kubernetes.default` on the node (D17) | the same signing duration and renewal; the signer may set another | 36 days |
 | Default ServiceAccount token | a year by `exp` [v: `claims.go`], renewed about hourly | a year |
 | Token with its own lifetime or audience | its own | its own |
 | Serving certificate of `2k8s-kube-api` | ours, for 127.0.0.1 only: 10 years, renewed after 70 to 90% of it | a year |
@@ -488,9 +489,12 @@ in-cluster config, are part of what a conformant cluster does.
 
 - The hub carries the **apiserver's** connections to edge pods, on the way it has for kubelets. It is not
   a pod network between core and edge.
-- `kubernetes.default` on an edge is the node's own `2k8s-kube-api`, with the certificate of a CA that
-  each node makes for itself and that only its own pods trust. No edge holds a certificate that would
-  pass for the apiserver anywhere else (R16).
+- `kubernetes.default` on an edge is the node's own `2k8s-kube-api`, with a certificate for the Service's names and
+  address that the cluster signs on the node's request, as in OpenYurt. Nothing in a pod's files differs
+  from any other node.
+- The price, accepted 2026-12-22 as an exception to R16: whoever has taken a node over can be the apiserver to
+  pods elsewhere whose traffic they can redirect, until that certificate expires. The first try, a CA made by each node and added
+  to `ca.crt`, kept R16 but changed `ca.crt`, which a conformance test compares with the ConfigMap.
 - Pods reach it at a link-local address of the host, 169.254.20.11:10550, which is the only endpoint of
   `default/kubernetes` that a node's clients see, in a site or not. It takes connections only from the node's own pods and
   the host, by the Node's podCIDR or the pods' routes, not by anything of a CNI or kube-proxy.
