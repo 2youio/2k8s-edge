@@ -7,7 +7,8 @@ Which endpoints of a Service the clients of an edge node see.
 ### Requirement: Clients see only their site's endpoints
 On a node in a site, `2k8s-kube-api` SHALL remove from every EndpointSlice and Endpoints object it answers, in get, list
 and watch, in JSON and protobuf, each endpoint whose `zone` is not this node's site and whose
-`nodeName` is not this node, and SHALL remove zone hints from those that stay. On a node in no site it SHALL
+`nodeName` is not this node, and SHALL remove zone hints from those that stay. An endpoint with neither a `zone` nor a
+`nodeName` SHALL stay: someone wrote it by hand, and it belongs to no other site. On a node in no site it SHALL
 remove nothing, as in plain Kubernetes.
 
 #### Scenario: Two sites
@@ -20,7 +21,11 @@ remove nothing, as in plain Kubernetes.
 
 #### Scenario: Endpoints objects
 - **WHEN** a client on a node in a site reads an Endpoints object, whose addresses have a node but no zone
-- **THEN** it gets only the addresses on this node
+- **THEN** it gets only the addresses on this node, and those with no node
+
+#### Scenario: Something outside the cluster
+- **WHEN** a Service without a selector has an EndpointSlice with the address of a database, with no node and no zone
+- **THEN** clients on nodes of every site get that endpoint
 
 #### Scenario: Paginated list
 - **WHEN** a client lists EndpointSlices with `limit=1`

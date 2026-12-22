@@ -10,13 +10,14 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/utils/ptr"
 
 	edgev1 "github.com/2youio/2k8s-edge/api/edge/v1alpha1"
 	"github.com/2youio/2k8s-edge/internal/controller/nodes"
 )
 
 // View implements cache.View for EndpointSlices and Endpoints. The zero View knows no node, and
-// shows no endpoints.
+// shows only endpoints that are on none.
 type View struct {
 	// off shows all endpoints: site-local is turned off for the node. The objects stay covered,
 	// so that their watches are told when it is turned on.
@@ -69,6 +70,10 @@ func (v View) all(o metav1.Object) bool {
 	return v.off || o.GetLabels()[edgev1.LabelServiceSiteLocal] == "false"
 }
 
+// placed reports whether an endpoint is on a node or in a zone. Kubernetes gives those of pods a node; one
+// without either was written by hand, often for something outside the cluster, and is no other site's.
+func placed(node, zone *string) bool { return ptr.Deref(node, "") != "" || ptr.Deref(zone, "") != "" }
+
 // is reports whether got is want, which matches nothing when empty.
 func is(want string, got *string) bool { return want != "" && got != nil && *got == want }
 
@@ -76,7 +81,7 @@ func (v View) slice(s *discoveryv1.EndpointSlice) *discoveryv1.EndpointSlice {
 	out := *s
 	out.Endpoints = []discoveryv1.Endpoint{} // not null in JSON
 	for _, e := range s.Endpoints {
-		if is(v.node, e.NodeName) || is(v.site, e.Zone) {
+		if !placed(e.NodeName, e.Zone) || is(v.node, e.NodeName) || is(v.site, e.Zone) {
 			e.Hints = siteHints(e.Hints)
 			out.Endpoints = append(out.Endpoints, e)
 		}
@@ -96,8 +101,8 @@ func siteHints(h *discoveryv1.EndpointHints) *discoveryv1.EndpointHints {
 	return &discoveryv1.EndpointHints{ForNodes: h.ForNodes}
 }
 
-// endpoints keeps only the node's own addresses: an address has a node but no zone, and which
-// site another node is in is not known here.
+// endpoints keeps the node's own addresses and those on no node: an address has a node but no zone, and
+// which site another node is in is not known here.
 func (v View) endpoints(e *corev1.Endpoints) *corev1.Endpoints {
 	out := *e
 	out.Subsets = nil
@@ -112,7 +117,7 @@ func (v View) endpoints(e *corev1.Endpoints) *corev1.Endpoints {
 
 func (v View) addresses(in []corev1.EndpointAddress) (out []corev1.EndpointAddress) {
 	for _, a := range in {
-		if is(v.node, a.NodeName) {
+		if !placed(a.NodeName, nil) || is(v.node, a.NodeName) {
 			out = append(out, a)
 		}
 	}

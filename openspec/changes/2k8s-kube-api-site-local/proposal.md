@@ -11,10 +11,10 @@ send traffic only to endpoints in the same site. Plain Kubernetes shows every en
 
 - **`2k8s-kube-api` filters EndpointSlices** (`discovery.k8s.io/v1`) and Endpoints (`v1`) in every
   get, list and watch answer, JSON or protobuf: an endpoint stays when its `zone` is this node's
-  site, or its `nodeName` is this node. A node in no site sees all endpoints, as in plain
+  site, or its `nodeName` is this node, or it has neither, as one written by hand for something outside the cluster. A node in no site sees all endpoints, as in plain
   Kubernetes. `edge.2you.io/site-local` on the node, or `siteLocal` of its `Site`, turns the filter on or off
   whatever the site.
-- **Endpoints (`v1`) have no zone**: only the node's own addresses stay there. Clients that need the site read
+- **Endpoints (`v1`) have no zone**: only the node's own addresses, and those with no node, stay there. Clients that need the site read
   EndpointSlices.
 - **The site is the zone**: on edge nodes `topology.kubernetes.io/zone` SHALL equal
   `topology.2you.io/site`. The EndpointSlice controller already copies a node's zone into each

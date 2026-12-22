@@ -85,8 +85,8 @@ func names(obj runtime.Object) []string {
 }
 
 func TestApply(t *testing.T) {
-	own := []string{"own", "own-other-zone", "own-no-zone"}
-	ownAddresses := []string{"own", "own-not-ready"}
+	own := []string{"own", "own-other-zone", "own-no-zone", "nowhere"} // that one is on no node and in no zone
+	ownAddresses := []string{"own", "nowhere", "own-not-ready"}
 	all, allAddresses := names(slice(nil)), names(endpointsObject(nil))
 	optOut := map[string]string{optOutLabel: "false"}
 	for _, c := range []struct {
@@ -95,9 +95,9 @@ func TestApply(t *testing.T) {
 		labels            map[string]string
 		slices, addresses []string
 	}{
-		{"site", Of(node("a", nil)), nil, append(slices.Clone(own), "site-a"), ownAddresses},
+		{"site", Of(node("a", nil)), nil, []string{"own", "own-other-zone", "own-no-zone", "site-a", "nowhere"}, ownAddresses},
 		{"no site", Of(node("", nil)), nil, all, allAddresses},
-		{"nothing known", View{}, nil, nil, nil},
+		{"nothing known", View{}, nil, []string{"nowhere"}, []string{"nowhere"}},
 		{"no site, turned on", Of(node("", map[string]string{siteLocalSetting: "true"})), nil, own, ownAddresses},
 		{"turned off", Of(node("a", map[string]string{siteLocalSetting: "false"})), nil, all, allAddresses},
 		{"opt-out", Of(node("a", nil)), optOut, all, allAddresses},
@@ -123,11 +123,23 @@ func TestApply(t *testing.T) {
 
 func TestEmptiedObjects(t *testing.T) {
 	v := View{}
-	if s := v.Apply(slice(nil)).(*discoveryv1.EndpointSlice); s.Endpoints == nil {
-		t.Error("endpoints would be null in JSON")
+	in := slice(nil)
+	in.Endpoints = in.Endpoints[:1]
+	if s := v.Apply(in).(*discoveryv1.EndpointSlice); s.Endpoints == nil || len(s.Endpoints) > 0 {
+		t.Errorf("endpoints, which would be null in JSON if nil: %v", s.Endpoints)
 	}
-	if e := v.Apply(endpointsObject(nil)).(*corev1.Endpoints); e.Subsets != nil {
+	e := endpointsObject(nil)
+	e.Subsets = e.Subsets[1:]
+	if e = v.Apply(e).(*corev1.Endpoints); e.Subsets != nil {
 		t.Errorf("subsets without an address: %v", e.Subsets)
+	}
+}
+
+// Some clients write "" for what they leave out.
+func TestEmptyStringsArePlaceless(t *testing.T) {
+	s := &discoveryv1.EndpointSlice{Endpoints: []discoveryv1.Endpoint{{Addresses: []string{"x"}, NodeName: ptr.To(""), Zone: ptr.To("")}}}
+	if got := names(Of(node("a", nil)).Apply(s)); !slices.Equal(got, []string{"x"}) {
+		t.Errorf("got %q", got)
 	}
 }
 

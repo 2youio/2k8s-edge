@@ -156,11 +156,12 @@ delete missed while offline leaves nothing behind.
 ### D6 — Site-local is filtered on the edge, by the endpoint's zone
 
 `2k8s-kube-api` filters EndpointSlices on the way to its clients: an endpoint
-stays when its `zone` is this node's site, or it is on this node. A node in no site sees all endpoints,
+stays when its `zone` is this node's site, or it is on this node, or it has neither zone nor node: such
+a one is written by hand, often for something outside the cluster. A node in no site sees all endpoints,
 as in plain Kubernetes; `edge.2you.io/site-local` turns the filter on or off for a node whatever its site. In a site's nodes
 the zone label equals the site label `topology.2you.io/site`: whoever joins the node sets both. The EndpointSlice controller
 copies a node's zone into its endpoints [v: its source, Kubernetes v1.34], so no edge watches other Nodes (D8). Endpoints objects have no
-zone: there only the node's own addresses stay. The cache holds unfiltered objects, so a relabelled node takes effect without a
+zone: there only the node's own addresses stay, and those with no node. The cache holds unfiltered objects, so a relabelled node takes effect without a
 re-list. `default/kubernetes` is not filtered but replaced (D17).
 
 ### D7 — Working offline has no limit of its own
