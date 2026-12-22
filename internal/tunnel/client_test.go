@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/coder/websocket"
@@ -149,7 +150,7 @@ func connectProxy(t *testing.T, used *atomic.Bool) *url.URL {
 			b, _ := rw.Reader.Peek(n)
 			_, _ = up.Write(b)
 		}
-		Splice(c, up, nil, nil)
+		Splice(c, up, new(count), new(count))
 	}))
 	t.Cleanup(srv.Close)
 	u, _ := url.Parse(srv.URL)
@@ -410,7 +411,7 @@ func TestSpliceTCPBothWays(t *testing.T) {
 	big := strings.Repeat("0123456789", 10_000)
 	_, _ = left.Write([]byte("early"))
 	done := make(chan struct{})
-	go func() { Splice(a, b, nil, nil); close(done) }()
+	go func() { Splice(a, b, new(count), new(count)); close(done) }()
 	expect(t, right, "early")
 	for range 3 {
 		time.Sleep(10 * time.Millisecond) // both directions idle
@@ -449,11 +450,48 @@ func TestIdleSpliceHoldsNoBuffer(t *testing.T) {
 			t.Fatal(err)
 		}
 		done := make(chan struct{})
-		go func() { Splice(st, tcp, nil, nil); close(done) }()
+		go func() { Splice(st, tcp, new(count), new(count)); close(done) }()
 		defer func() { abort(st); abort(tcp); <-done }()
 	}
 	time.Sleep(50 * time.Millisecond)
 	if n := taken.Load(); n != 0 {
 		t.Fatalf("%d buffers held by idle streams", n)
 	}
+}
+
+func TestServerTLSErrors(t *testing.T) {
+	ca := tunneltest.NewCA(t, "ca")
+	dir := t.TempDir()
+	cert, key := ca.Issue(t, tunneltest.Leaf{CN: "x"}).Write(t, dir, "x")
+	caFile := tunneltest.Write(t, dir, "ca", ca.PEM)
+	missing := filepath.Join(dir, "missing")
+	if _, err := ServerTLS(cert, key, missing); err == nil {
+		t.Error("no error without a CA")
+	}
+	if _, err := ServerTLS(missing, key, caFile); err == nil {
+		t.Error("no error without a certificate")
+	}
+	if _, err := ServerTLS(cert, key, caFile); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestDownFor(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := NewClient(ClientConfig{})
+		time.Sleep(time.Second)
+		if d := c.DownFor(); d != time.Second {
+			t.Errorf("%s before the first tunnel", d)
+		}
+		c.setSession(new(yamux.Session))
+		if d := c.DownFor(); d != 0 {
+			t.Errorf("%s with a tunnel", d)
+		}
+		time.Sleep(time.Minute)
+		c.setSession(nil)
+		time.Sleep(time.Second)
+		if d := c.DownFor(); d != time.Second {
+			t.Errorf("%s after a tunnel", d)
+		}
+	})
 }

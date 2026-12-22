@@ -22,6 +22,7 @@ import (
 	"k8s.io/client-go/tools/clientcmd"
 
 	"github.com/2youio/2k8s-edge/internal/hub"
+	"github.com/2youio/2k8s-edge/internal/tunnel"
 )
 
 func main() {
@@ -79,7 +80,7 @@ func run(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	tunnelTLS, err := hub.TunnelTLS(*tlsCert, *tlsKey, *clientCA)
+	tunnelTLS, err := tunnel.ServerTLS(*tlsCert, *tlsKey, *clientCA)
 	if err != nil {
 		return err
 	}

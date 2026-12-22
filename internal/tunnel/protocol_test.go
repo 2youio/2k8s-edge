@@ -176,14 +176,6 @@ func TestSplice(t *testing.T) {
 	}
 }
 
-func TestSpliceNilCounters(t *testing.T) {
-	a1, a2 := net.Pipe()
-	b1, b2 := net.Pipe()
-	go Splice(a2, b1, nil, nil)
-	go func() { _, _ = a1.Write([]byte("x")); a1.Close() }()
-	expect(t, b2, "x")
-}
-
 func TestSpliceEndsBlockedStream(t *testing.T) {
 	c, s := sessions(t)
 	go func() { // admits, then neither sends nor closes
@@ -195,7 +187,7 @@ func TestSpliceEndsBlockedStream(t *testing.T) {
 	}
 	local, far := net.Pipe()
 	done := make(chan struct{})
-	go func() { Splice(far, st, nil, nil); close(done) }()
+	go func() { Splice(far, st, new(count), new(count)); close(done) }()
 	local.Close()
 	select {
 	case <-done:

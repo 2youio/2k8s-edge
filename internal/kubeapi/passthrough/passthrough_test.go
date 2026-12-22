@@ -45,7 +45,7 @@ func newWorld(t *testing.T) *world {
 	t.Cleanup(w.apiserver.Close)
 
 	cert, key := hubCA.Issue(t, tunneltest.Localhost("hub")).Write(t, w.dir, "hub")
-	tlsCfg, err := hub.TunnelTLS(cert, key, tunneltest.Write(t, w.dir, "cluster-ca.crt", w.clusterCA.PEM))
+	tlsCfg, err := tunnel.ServerTLS(cert, key, tunneltest.Write(t, w.dir, "cluster-ca.crt", w.clusterCA.PEM))
 	if err != nil {
 		t.Fatal(err)
 	}

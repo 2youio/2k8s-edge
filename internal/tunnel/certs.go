@@ -6,7 +6,28 @@ import (
 	"os"
 	"sync"
 	"time"
+
+	certutil "k8s.io/client-go/util/cert"
 )
+
+// ServerTLS serves the certificate in certFile and verifies client certificates
+// against clientCAFile when they are given.
+func ServerTLS(certFile, keyFile, clientCAFile string) (*tls.Config, error) {
+	pool, err := certutil.NewPool(clientCAFile)
+	if err != nil {
+		return nil, err
+	}
+	load := KeyPairLoader(certFile, keyFile)
+	if _, err := load(); err != nil {
+		return nil, err
+	}
+	return &tls.Config{
+		MinVersion:     tls.VersionTLS12,
+		GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return load() },
+		ClientAuth:     tls.VerifyClientCertIfGiven,
+		ClientCAs:      pool,
+	}, nil
+}
 
 // KeyPairLoader returns a func loading certFile and keyFile (they may be one
 // file), again only when either changed, so rotated certificates are picked up.

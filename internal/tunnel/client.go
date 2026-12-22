@@ -37,6 +37,7 @@ type Client struct {
 	mu      sync.Mutex
 	sess    *yamux.Session
 	changed chan struct{} // closed and replaced on every session change
+	since   time.Time     // of the last session change
 }
 
 // NewClient returns a Client; call Run to connect.
@@ -45,7 +46,7 @@ func NewClient(cfg ClientConfig) *Client {
 	cfg.MaxBackoff = cmp.Or(cfg.MaxBackoff, 30*time.Second)
 	cfg.tokenCheck = cmp.Or(cfg.tokenCheck, 10*time.Second)
 	cfg.Logger = cmp.Or(cfg.Logger, slog.Default())
-	return &Client{cfg: cfg, changed: make(chan struct{})}
+	return &Client{cfg: cfg, changed: make(chan struct{}), since: time.Now()}
 }
 
 // Run keeps the tunnel up until ctx ends, reconnecting with jittered backoff.
@@ -107,10 +108,20 @@ func (c *Client) closeOnceTokenless(sess *yamux.Session) {
 
 func (c *Client) setSession(s *yamux.Session) {
 	c.mu.Lock()
-	c.sess = s
+	c.sess, c.since = s, time.Now()
 	close(c.changed)
 	c.changed = make(chan struct{})
 	c.mu.Unlock()
+}
+
+// DownFor is how long there has been no tunnel, 0 while there is one.
+func (c *Client) DownFor() time.Duration {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.sess != nil {
+		return 0
+	}
+	return time.Since(c.since)
 }
 
 // Open opens a stream to target, waiting for the tunnel until ctx ends.

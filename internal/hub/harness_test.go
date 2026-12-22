@@ -107,7 +107,7 @@ func startHub(t *testing.T, p *pki, name string, o hubOpts) *testHub {
 	th.Hub = h
 	dir := t.TempDir()
 	cert, key := p.hubCA.Issue(t, tunneltest.Localhost(name)).Write(t, dir, "tls")
-	tlsCfg, err := TunnelTLS(cert, key, tunneltest.Write(t, dir, "ca.crt", p.clusterCA.PEM))
+	tlsCfg, err := tunnel.ServerTLS(cert, key, tunneltest.Write(t, dir, "ca.crt", p.clusterCA.PEM))
 	if err != nil {
 		t.Fatal(err)
 	}
