@@ -5,6 +5,11 @@ not a spec: what is built is in `openspec/specs/2k8s-edge/`, and each stage belo
 is its change in `openspec/changes/`. The changes listed here are drafts, written ahead of their
 stages; each is revised when its stage starts.
 
+The plan was written in the 2k8s repository and moved here on 2026-12-22. Paths under `ke/`, `docs/`,
+`backend/`, `jenkins/`, `cli/` and `envs/`, and `openspec/specs/{edge-node,site-local,kubeedge-acceptance}`,
+`openspec/reference/kube-admin-rights` and `openspec/changes/rollout-cleanups`, are in the 2k8s
+repository. So is the work on its installer, Tekton pipelines and provisioning API.
+
 Marks: **[v]** checked, with how; **[i]** inferred; **[?]** to check. Line numbers are of `main`
 at 59b4ca82e (2026-12-20).
 
@@ -235,8 +240,8 @@ At 10 000 edges, anything that scales with edges × something must be small:
 What stays proportional to edges: one upstream watch per identity per selection on each edge
 (about 8 identities × 2–4 selections), so 10 000 edges hold some 200 000 watches, and every
 EndpointSlice change is sent to every edge before the site filter drops most of it. S10 measures
-this; if it is too much, the next step is one watch per node with a local SubjectAccessReview
-cache, or per-site EndpointSlice mirrors made on core.
+this; if it is too much, the next step is one watch per node and resource, shared by the clients the
+apiserver allows (S12, opt-in by resource), or per-site EndpointSlice mirrors made on core.
 
 Above the edge layer: upstream Kubernetes documents 5000 nodes per cluster as its tested limit
 [i: kubernetes.io "Considerations for large clusters", not re-read], and k8s-dqlite at that size
@@ -403,6 +408,7 @@ pass-through edge client before any node joins.
 | S9 | Upgrade from KubeEdge: 2k8s-edge beside KubeEdge, nodes converted one by one through the API, KubeEdge removed after the last | R12 | S3, S5, S6, S7, S8 | [`2k8s-edge-upgrade`](../../changes/2k8s-edge-upgrade/) |
 | S10 | Capacity: simulated edges, 1000 then 10 000 | R10 | S4 (S6, S7 for the full load) | [`2k8s-edge-scale`](../../changes/2k8s-edge-scale/) |
 | S11 | Managed control planes: virtual node addresses for kubelet access; EKS Hybrid Nodes identity; GKE and AKS through an impersonating hub, each after its spike | R14 | S2, S3, S7 | [`2k8s-edge-managed-planes`](../../changes/2k8s-edge-managed-planes/) |
+| S12 | Optional, not scheduled: opt-in sharing of watches between the clients of a node, for a list of resources | R10 | S4; started only if S10 shows the need | [`2k8s-kube-api-shared-watches`](../../changes/2k8s-kube-api-shared-watches/) |
 
 S3, S4 and S8 can run in parallel after S2; S5, S6 and S7 in parallel after S4. S10 runs beside
 S5–S9 and gates growth past 1000 edges, not the upgrade of today's clusters. Until S9, 2k8s-edge

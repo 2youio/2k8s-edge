@@ -41,7 +41,7 @@ None until S9 moves `site-local/*` onto it.
 
 ## Impact
 
-- `ke/2k8s-edge/kube-api`: the filter for both encodings, list and watch.
+- `cmd/2k8s-kube-api`: the filter for both encodings, list and watch.
 - `ke/install/edge-zone.sh` and the node installer: the zone from the site label; a node in no
   site gets no zone.
 - Live tests: the `ke/site-cluster/endpoint-filtering` checks, run against 2k8s-edge nodes in two

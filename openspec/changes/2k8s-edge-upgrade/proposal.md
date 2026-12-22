@@ -71,7 +71,7 @@ cluster upgrades.
 
 ## Impact
 
-- `ke/2k8s-edge/hub`: the conversion mode, the NodeGroup and site sync controller, and the
+- `cmd/2k8s-hub`: the conversion mode, the NodeGroup and site sync controller, and the
   conversion Job's image (POSIX `sh` scripts).
 - Core installer: install 2k8s-hub beside cloudcore; remove KubeEdge only after the last
   KubeEdge node.

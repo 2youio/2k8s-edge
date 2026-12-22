@@ -97,11 +97,11 @@ What the providers offer (checked 2026-12-20, URLs in design.md):
 
 ## Impact
 
-- `ke/2k8s-edge/hub`:
+- `cmd/2k8s-hub`:
   - the virtual address listener and per-provider route management;
   - for EKS, the CONNECT allow-list for IAM endpoints;
   - for GKE and AKS, the impersonating kubelet proxy.
-- `ke/2k8s-edge/kube-api`:
+- `cmd/2k8s-kube-api`:
   - the dummy interface and `--node-ip`;
   - Roles Anywhere credentials and EKS token minting, added to the kubelet's upstream requests
     (EKS).

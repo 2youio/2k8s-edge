@@ -134,7 +134,7 @@ status:
 
 ## Impact
 
-- `ke/2k8s-edge`: CRD types and generated clients; the upgrade and `Site` status controllers in
+- `api/`, `internal/controller`: CRD types and generated clients; the upgrade and `Site` status controllers in
   2k8s-hub; the agent part of `2k8s-kube-api`.
 - 2k8s-hub's RBAC: cordon, drain (evictions), patch Node annotations and conditions, and the two
   CRDs.

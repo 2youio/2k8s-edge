@@ -59,7 +59,7 @@ None until S9 points KubeEdge-era specs (`edge-node/offline-tokens`) at it.
 
 ## Impact
 
-- `ke/2k8s-edge/kube-api`: local TLS and authentication, the cache and its store, watch fan-out,
+- `cmd/2k8s-kube-api`: local TLS and authentication, the cache and its store, watch fan-out,
   content negotiation (client-go's scheme for built-in types, unstructured for CRDs).
 - The edge CA and its distribution: a ConfigMap reflected into the namespaces of edge pods.
 - Memory and disk budget per node: measured in the tasks and set as limits in the unit.

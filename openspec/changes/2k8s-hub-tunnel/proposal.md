@@ -13,7 +13,7 @@ proves it.
 
 ## What Changes
 
-- **`2k8s-hub`**, a Go service in `ke/2k8s-edge/hub`, as a DaemonSet in namespace `2k8s-edge`
+- **`2k8s-hub`**, a Go service in `cmd/2k8s-hub`, as a DaemonSet in namespace `2k8s-edge`
   on every core node, `hostNetwork`. It accepts one tunnel per edge node: WebSocket over TLS,
   yamux streams inside.
 - **Authentication of the tunnel**: a client certificate of the cluster CA naming
@@ -29,7 +29,7 @@ proves it.
   10 000 edges).
 - **Graceful hand-over**: a 2k8s-hub that is stopping (rolling upgrade, node drain) closes its
   tunnels spread over 60 s, so its edges move to the other hubs without a reconnect storm.
-- **`2k8s-kube-api` in pass-through mode**: a Go binary in `ke/2k8s-edge/kube-api` that listens on
+- **`2k8s-kube-api` in pass-through mode**: a Go binary in `cmd/2k8s-kube-api` that listens on
   `127.0.0.1:10550`, keeps the tunnel up and forwards each local TCP connection to the apiserver
   through it. No cache yet.
 - **NLB**: one more TCP listener to the 2k8s-hub port on every core node, health-checked on
@@ -54,7 +54,7 @@ None. KubeEdge nodes are not touched.
 
 ## Impact
 
-- New: `ke/2k8s-edge/{hub,kube-api}` (one Go module), images in ECR, build in `ke/build/build.sh`.
+- New: `cmd/2k8s-hub` and `cmd/2k8s-kube-api` (one Go module, this repository), images in ECR, build in `ke/build/build.sh`.
 - Installer: the DaemonSet, its headless Service and RBAC (`tokenreviews create`, read
   EndpointSlices in `2k8s-edge`, `nodes get` and `list` to compare `EdgeConnected` with what it
   should be, `nodes/status patch`), a CA and serving certificate for the NLB name, the NLB listener

@@ -62,8 +62,8 @@ None until S9 moves `edge-node/offline-tokens` onto it.
 
 ## Impact
 
-- `ke/2k8s-edge/kube-api`: JWKS cache, offline token validation, TokenRequest replay, cold start.
+- `cmd/2k8s-kube-api`: JWKS cache, offline token validation, TokenRequest replay, cold start.
 - Calico on 2k8s-edge nodes: `calico-node-2k8s-edge` and its CNI config with `host-local`; the
   `site-local/cluster-install` pools stay for KubeEdge nodes.
-- `ke/2k8s-edge/hub`: the autonomy controller; RBAC `pods patch` (tolerations only), `nodes get`.
+- `cmd/2k8s-hub`: the autonomy controller; RBAC `pods patch` (tolerations only), `nodes get`.
 - Acceptance suite: a 24-hour partition scenario (D6 at 24 h), with and without a reboot.

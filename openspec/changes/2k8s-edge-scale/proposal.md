@@ -33,7 +33,7 @@ to be measured before a customer cluster grows there.
   - a Service churning endpoints.
 - **Outcome:** a capacity table in `openspec/reference/2k8s-edge/` and the supported edge count per
   core size. Where a step fails, the decision is one of:
-  - one upstream watch per node with a local SubjectAccessReview cache;
+  - watches shared by the clients of a node, for listed resources (`2k8s-kube-api-shared-watches`);
   - per-site EndpointSlice mirrors made on core;
   - etcd in place of k8s-dqlite;
   - a cap per cluster.
@@ -50,5 +50,5 @@ None.
 
 ## Impact
 
-- `ke/tests/scale/` (harness, fake kubelet, fake clients), load VMs on os002 or EC2.
+- `tests/scale/` (harness, fake kubelet, fake clients), load VMs on os002 or EC2.
 - Results in the reference directory; follow-up changes for any decision taken.

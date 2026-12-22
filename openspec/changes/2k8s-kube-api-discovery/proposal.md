@@ -37,5 +37,5 @@ None.
 
 ## Impact
 
-- `ke/2k8s-edge/kube-api`: discovery paths, ETags, health.
+- `cmd/2k8s-kube-api`: discovery paths, ETags, health.
 - Live tests: `kubectl api-resources` and `kubectl explain` on the edge, online and offline.

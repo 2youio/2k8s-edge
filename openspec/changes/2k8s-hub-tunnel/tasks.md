@@ -7,7 +7,7 @@
 
 ## 2. 2k8s-hub
 
-- [ ] 2.1 Go module `ke/2k8s-edge` with `hub` and `kube-api` commands, Makefile and Dockerfile as the other `ke/` images
+- [ ] 2.1 Go module (this repository) with `2k8s-hub` and `2k8s-kube-api` commands, Makefile and Dockerfile as the other `ke/` images
 - [ ] 2.2 Tunnel listener: TLS, WebSocket upgrade, yamux, client certificate or bootstrap token
 - [ ] 2.3 Stream routing: `apiserver` target only, byte copy, refusal metric
 - [ ] 2.4 Peer registry (T3): peers from the headless Service, claim/release messages, full sync on join, later connect wins
