@@ -70,5 +70,6 @@ collect_more() {
     save upgrades kubectl get edgenodeupgrades,jobs,nodes,configmaps -n 2k8s-edge -o yaml
     save releases docker logs "$releases"
     save "$edge-convert" on_edge sh -c 'cd /var/lib/2k8s-edge-convert && ls -lR . && tail -n +1 log result'
+    save "$edge-containerd" on_edge containerd config dump
     save "$edge-units" on_edge systemctl cat edgecore.service kubelet.service 2k8s-kube-api.service
 }

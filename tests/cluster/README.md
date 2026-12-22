@@ -32,7 +32,7 @@ paused, so packets vanish as on a broken link.
 | | |
 |---|---|
 | `upgrade` | an `EdgeNodeUpgrade` to a new `2k8s-kube-api`, and one to a version that does not start, which must roll back; no container may change |
-| `kubeedge` | the edge node joins KubeEdge with `keadm`; one conversion fails on a wrong checksum, one succeeds, then a revert and another conversion |
+| `kubeedge` | the edge node joins KubeEdge with `keadm`, with the cgroup driver `cgroupfs` and a podCIDR of kube-controller-manager's, which its site's range does not have; one conversion fails on a wrong checksum, one succeeds, then a revert and another conversion |
 
 Both get their binaries from a container that serves them as a release would, and need `openssl`; `kubeedge` also
 needs `curl`, and runs `keadm` on this host too.

@@ -44,6 +44,15 @@ kubectl -n kube-system patch daemonset kube-proxy --type=strategic -p '{"spec": 
 kubectl -n kube-system set image daemonset/kube-proxy-edge "kube-proxy=registry.k8s.io/kube-proxy:$(on_edge /usr/bin/kubelet --version | sed 's/.* //')"
 
 step "a KubeEdge node"
+# The cgroup driver of KubeEdge's nodes is cgroupfs, in containerd too.
+on_edge sed -i 's/SystemdCgroup = true/SystemdCgroup = false/' /etc/containerd/config.toml
+on_edge systemctl restart containerd
+# is_driver <true|false>: what containerd has for SystemdCgroup.
+is_driver() {
+    drivers=$(on_edge containerd config dump | grep SystemdCgroup) || fail "containerd names no cgroup driver"
+    ! echo "$drivers" | grep -v "= $1\$" || fail "SystemdCgroup of containerd is not $1"
+}
+is_driver false
 has_token() { [ -n "$(kubectl -n kubeedge get secret tokensecret -o 'jsonpath={.data.tokendata}')" ]; }
 wait_for 60 has_token
 docker cp -q "$keadm" "$edge:/usr/local/bin/keadm"
@@ -51,7 +60,7 @@ docker cp -q "$keadm" "$edge:/usr/local/bin/keadm"
 on_edge sh -c 'printf "#!/bin/sh\nexec \"\$@\"\n" >/usr/local/bin/sudo && chmod 755 /usr/local/bin/sudo'
 on_edge keadm join --kubeedge-version="$keadm_version" --cloudcore-ipport="$gateway_ip:10000" --edgenode-name=edge-1 \
     --token="$(kubectl -n kubeedge get secret tokensecret -o 'jsonpath={.data.tokendata}' | base64 -d)" \
-    --cgroupdriver=systemd --labels=example.com/kept=yes \
+    --labels=example.com/kept=yes \
     --set modules.edged.tailoredKubeletConfig.cgroupRoot=/kubelet \
     --set modules.edged.tailoredKubeletConfig.imageGCHighThresholdPercent=100 \
     --set 'modules.edged.tailoredKubeletConfig.evictionHard={"imagefs.available":"0%","nodefs.available":"0%","nodefs.inodesFree":"0%"}'
@@ -63,6 +72,15 @@ docker exec -i "$edge" sh -c 'cat >/etc/cni/net.d/20-test.conflist.new && mv /et
   {"type": "ptp", "ipMasq": true, "ipam": {"type": "host-local", "ranges": [[{"subnet": "$(kubectl get node edge-1 -o 'jsonpath={.spec.podCIDR}')"}]], "routes": [{"dst": "0.0.0.0/0"}]}}]}
 END
 wait_for 180 kubectl wait --for=condition=Ready node/edge-1 --timeout=5s
+# With podCIDRs outside of its own range, kube-controller-manager would not start again.
+docker exec "$core" sh -c 'f=/etc/kubernetes/manifests/kube-controller-manager.yaml
+    sed s/--allocate-node-cidrs=true/--allocate-node-cidrs=false/ $f >/tmp/manager.yaml && cat /tmp/manager.yaml >$f'
+gives_no_cidrs() {
+    kubectl -n kube-system get pods -l component=kube-controller-manager -o 'jsonpath={.items[*].spec.containers[0].command}' |
+        grep -q -e --allocate-node-cidrs=false || return 1
+    kubectl -n kube-system wait --for=condition=Ready pods -l component=kube-controller-manager --timeout=5s
+}
+wait_for 180 gives_no_cidrs
 node_uid=$(node .metadata.uid)
 
 step "a NodeGroup becomes a site"
@@ -75,6 +93,8 @@ END
 in_site() { [ "$(node '.metadata.labels.topology\.2you\.io/site}/{.metadata.labels.topology\.kubernetes\.io/zone')" = site-1/site-1 ]; }
 kubectl apply -f dist/2k8s-edge-kubeedge.yaml # 2k8s-hub looks for KubeEdge once a minute
 wait_for 180 in_site
+wait_for 60 kubectl get site site-1
+kubectl patch site site-1 --type=merge -p '{"spec": {"podCIDR": "10.201.0.0/24"}}'
 count() { [ "$(kubectl -n 2k8s-edge get configmap kubeedge-nodes -o 'jsonpath={.data.count}')" = "$1" ]; }
 wait_for 60 count 1
 
@@ -93,7 +113,10 @@ is_node() {
     kubectl rollout status daemonset/agent --timeout=300s
     kubectl rollout status deployment/web --timeout=300s
 }
-is_kubeedge() { is_node '*-kubeedge-*' edgecore kubelet; }
+is_kubeedge() {
+    is_node '*-kubeedge-*' edgecore kubelet
+    is_driver false
+}
 is_kubeedge
 
 step "a conversion that fails"
@@ -109,7 +132,8 @@ sed '/  kubelet-/s/^......../00000000/' "$work/sums" >"$work/sums-broken"
 serve_releases "$edge"
 kubectl -n 2k8s-edge create configmap edge-artifacts --from-file=test="$work/sums" --from-file=broken="$work/sums-broken"
 kubectl -n 2k8s-edge create configmap convert-settings --from-literal=image=docker.io/library/2k8s-edge-convert:test \
-    --from-literal=hub-url="wss://$gateway:10443/tunnel" --from-literal=releases-url="$releases_url"
+    --from-literal=hub-url="wss://$gateway:10443/tunnel" --from-literal=releases-url="$releases_url" \
+    --from-literal=renew-pod-cidrs=true
 # convert <name> <build>
 convert() {
     kubectl apply -f - <<END
@@ -132,15 +156,22 @@ convert broken broken
 completes broken NodesFailed
 case $(failure_of broken) in *sha256*) ;; *) fail "broken failed for another reason: $(failure_of broken)" ;; esac
 [ "$(edgecore_pid)" = "$pid" ] || fail "edgecore was restarted"
+# A new Node under KubeEdge, the only one of this test: it needs a podCIDR of the site.
+[ "$(node .metadata.uid)" != "$node_uid" ] || fail "edge-1 still has its old Node"
+node_uid=$(node .metadata.uid)
+cidr=$(node .spec.podCIDR)
+case $cidr in 10.201.0.*/26) ;; *) fail "the podCIDR of edge-1 is $cidr" ;; esac
 is_kubeedge
 wait_for 60 count 1
 
 is_converted() {
     is_node "$kubelet_version" kubelet edgecore
+    is_driver true
     wait_for 60 kubectl wait --for=condition=EdgeConnected node/edge-1 --timeout=5s
     for ds in cni-edge kube-proxy-edge coredns-edge; do
         kubectl -n kube-system rollout status "daemonset/$ds" --timeout=180s
     done
+    case $(kubectl get pods -l app=web -o 'jsonpath={.items[*].status.podIP}') in *10.201.0.*) ;; *) fail "web has no address of the site" ;; esac
     wait_for 240 kubectl exec deployment/web -- true # the kubelet's serving certificate and its virtual address come a little later
     for pod in deployment/web daemonset/agent; do
         kubectl exec "$pod" -- echo hello | grep -q hello || fail "no exec in $pod"
