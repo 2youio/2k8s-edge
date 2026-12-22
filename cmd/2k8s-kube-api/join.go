@@ -137,7 +137,8 @@ func findNode(ctx context.Context, listen, caFile string, cert *tls.Certificate)
 	}
 	tr := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, Certificates: []tls.Certificate{*cert}}}
 	defer tr.CloseIdleConnections()
-	client, err := kubernetes.NewForConfig(&rest.Config{Host: "https://" + listen, Transport: tr, Timeout: 10 * time.Second})
+	// No rate limit: near the deadline its own error would hide the last answer.
+	client, err := kubernetes.NewForConfig(&rest.Config{Host: "https://" + listen, Transport: tr, Timeout: 10 * time.Second, QPS: -1})
 	if err != nil {
 		return err
 	}
