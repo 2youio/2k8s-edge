@@ -18,7 +18,7 @@ jobs:
     name: ${{ matrix.distribution }} ${{ matrix.kubernetes }}${{ matrix.conformance && ', conformance' || '' }}${{ matrix.sites && ', sites' || '' }}${{ matrix.with && format(', {0}', matrix.with) || '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 75
-    continue-on-error: ${{ matrix.distribution == 'microk8s' || matrix.with != '' }} # nobody has seen these pass yet
+    continue-on-error: ${{ matrix.distribution == 'microk8s' || matrix.with == 'kubeedge' }} # nobody has seen these pass yet
     strategy:
       fail-fast: false
       matrix:

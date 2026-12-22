@@ -141,7 +141,7 @@ is_converted() {
     for ds in cni-edge kube-proxy-edge coredns-edge; do
         kubectl -n kube-system rollout status "daemonset/$ds" --timeout=180s
     done
-    wait_for 120 kubectl exec deployment/web -- true # the kubelet's serving certificate comes a little later
+    wait_for 240 kubectl exec deployment/web -- true # the kubelet's serving certificate and its virtual address come a little later
     for pod in deployment/web daemonset/agent; do
         kubectl exec "$pod" -- echo hello | grep -q hello || fail "no exec in $pod"
         kubectl logs --tail=1 "$pod" | grep -q '^tick' || fail "no logs of $pod"

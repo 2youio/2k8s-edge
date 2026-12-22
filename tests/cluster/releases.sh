@@ -8,6 +8,7 @@ releases_url=https://$releases
 add_release() {
     mkdir -p "$work/releases/$1"
     cp "$3" "$work/releases/$1/$2-linux-$arch"
+    chmod 644 "$work/releases/$1/$2-linux-$arch" # nginx reads it as another user
     (cd "$work/releases/$1" && sha256sum "$2-linux-$arch")
 }
 
