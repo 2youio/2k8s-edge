@@ -297,7 +297,6 @@ func TestUntagged(t *testing.T) {
 }
 
 func TestProfiles(t *testing.T) {
-	count := map[string]int{}
 	dry, broken, err := parseJUnit(dryRun(t))
 	if err != nil || len(broken) > 0 {
 		t.Fatal(err, broken)
@@ -310,21 +309,24 @@ func TestProfiles(t *testing.T) {
 		}
 		chosen[name] = f
 	}
-	for _, name := range suites(t)["1.34"] {
-		for p, chosen := range chosen {
-			if chosen(name) {
-				count[p]++
+	for v, names := range suites(t) {
+		count := map[string]int{}
+		for _, name := range names {
+			for p, chosen := range chosen {
+				if chosen(name) {
+					count[p]++
+				}
+			}
+			if chosen["conformance"](name) == chosen["serial"](name) {
+				t.Errorf("%s: in both or neither: %s", v, name)
+			}
+			if res, ok := dry[name]; v == "1.34" && (!ok || (res.status == passed) != chosen["conformance"](name)) {
+				t.Errorf("ginkgo chose otherwise: %s", name)
 			}
 		}
-		if chosen["conformance"](name) == chosen["serial"](name) {
-			t.Errorf("in both or neither: %s", name)
+		if want := map[string]int{"quick": len(quickTests), "conformance": len(names) - 29, "serial": 29}; !maps.Equal(count, want) {
+			t.Errorf("%s: tests %v", v, count)
 		}
-		if res, ok := dry[name]; !ok || (res.status == passed) != chosen["conformance"](name) {
-			t.Errorf("ginkgo chose otherwise: %s", name)
-		}
-	}
-	if want := map[string]int{"quick": len(quickTests), "conformance": 395, "serial": 29}; !maps.Equal(count, want) {
-		t.Errorf("tests %v", count)
 	}
 }
 

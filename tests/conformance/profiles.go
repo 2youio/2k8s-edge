@@ -23,7 +23,8 @@ var profiles = map[string]profile{
 		images: []image{agnhost, busybox, httpd, httpdNew, nginx, pause}},
 	"conformance": {focus: `\[Conformance\]`, skip: serialTests, procs: 8, limit: 3 * time.Hour, minNodes: 2,
 		images: []image{agnhost, busybox, httpd, httpdNew, nginx, pause, nautilus, jessie, sampleAPIServer, etcd, nonewprivs}},
-	"serial": {focus: `(` + serialTests + `).*\[Conformance\]`, procs: 1, limit: 3 * time.Hour, minNodes: 2, disruptive: true,
+	"serial": {focus: `(?:` + serialTests + `).*\[Conformance\]|\[Conformance\].*(?:` + serialTests + `)`, // 1.37 has the tags the other way round
+		procs: 1, limit: 3 * time.Hour, minNodes: 2, disruptive: true,
 		images: []image{agnhost, busybox, httpd, nginx, pause}},
 }
 
