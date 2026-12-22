@@ -2,6 +2,7 @@ package cache
 
 import (
 	"bytes"
+	"context"
 	"crypto/tls"
 	"io"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -287,18 +289,18 @@ func TestStoreReplaceApplyAndReopen(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	got, found, err := s.meta("id", key)
-	if err != nil || !found || got.RV != 25 || got.gvk().Kind != "PodList" {
-		t.Fatalf("meta after reopen: %v %v %+v", err, found, got)
+	got, err := s.meta("id", key)
+	if err != nil || got.RV != 25 || got.gvk().Kind != "PodList" {
+		t.Fatalf("meta after reopen: %v %+v", err, got)
 	}
 	objs, err := s.objects("id", key)
-	if err != nil || len(objs) != 1 || objs[0].Key != "a/b" || objs[0].RV != "3" {
+	if err != nil || len(objs) != 1 || objs[0].Key != "a/b" || !bytes.Equal(objs[0].Data, stored(t, "b", "3").Data) {
 		t.Fatalf("objects after reopen: %v %+v", err, objs)
 	}
-	if _, found, _ := s.object("id", key, "a/c"); found {
+	if data, _ := s.object("id", key, "a/c"); data != nil {
 		t.Fatal("deleted object found")
 	}
-	if o, found, _ := s.object("id", key, "a/b"); !found || o.RV != "3" {
+	if data, _ := s.object("id", key, "a/b"); !bytes.Equal(data, stored(t, "b", "3").Data) {
 		t.Fatal("object a/b")
 	}
 	if rec, found, _ := s.token("h"); !found || rec.Identity != "x" {
@@ -316,7 +318,7 @@ func TestStoreReplaceApplyAndReopen(t *testing.T) {
 	if err := s.drop("id", key); err != nil {
 		t.Fatal(err)
 	}
-	if _, found, _ := s.meta("id", key); found {
+	if m, _ := s.meta("id", key); m.stored() {
 		t.Fatal("dropped selection found")
 	}
 	if err := s.drop("nobody", key); err != nil {
@@ -769,5 +771,79 @@ func TestApplyNeedsTheStoredSet(t *testing.T) {
 	}
 	if ms, err := s.metas("id"); err != nil || len(ms) != 0 {
 		t.Fatal(ms, err)
+	}
+}
+
+func TestTimedBodyStopsAtTheEnd(t *testing.T) {
+	var canceled atomic.Bool
+	b := &timedBody{ReadCloser: io.NopCloser(strings.NewReader("x")), patience: 20 * time.Millisecond, cancel: func() {}}
+	b.timer = time.AfterFunc(time.Hour, func() { canceled.Store(true) })
+	if _, err := io.ReadAll(b); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(60 * time.Millisecond) // decoding
+	if canceled.Load() {
+		t.Fatal("timed out after the last read")
+	}
+}
+
+func TestRefuseOnlyOwnWatch(t *testing.T) {
+	s := offlineSelection(newEnv(t))
+	next := false
+	s.cancel = func() { next = true }
+	old, cancel := context.WithCancel(context.Background())
+	cancel()
+	s.refuse(old, errHistoryReplaced)
+	if next || s.cancel == nil {
+		t.Fatal("stopped the next upstream watch")
+	}
+	s.refuse(context.Background(), errHistoryReplaced)
+	if !next || s.cancel != nil {
+		t.Fatal("own upstream watch not stopped")
+	}
+}
+
+func TestObsoleteTypeDroppedAtOpen(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "c.db")
+	s, err := OpenStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fill := func(kind string, o storedObject) string {
+		t.Helper()
+		m := newMeta(selector{Version: "v1", Resource: strings.ToLower(kind)}, schema.GroupVersionKind{Version: "v1", Kind: kind + "List"}, 10)
+		if _, err := s.replace("id", m.Selector.key(), m, []storedObject{o}, 0, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		return m.Selector.key()
+	}
+	proto := stored(t, "a", "1")
+	gone, custom, kept := fill("Gone", proto), fill("Custom", storedObject{Key: "a/a", Data: []byte("{}")}), fill("ConfigMap", proto)
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if s, err = OpenStore(path); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for key, want := range map[string]bool{gone: false, custom: true, kept: true} {
+		if m, err := s.meta("id", key); err != nil || m.stored() != want {
+			t.Errorf("%q stored: %v (%v), want %v", key, m.stored(), err, want)
+		}
+	}
+}
+
+func TestReplaceWithoutItemVersions(t *testing.T) {
+	s := openTestStore(t)
+	m := newMeta(selector{Version: "v1", Resource: "configmaps"}, configMapList, 10)
+	for i, tc := range []struct {
+		data    string
+		changes int
+	}{{"old", 1}, {"new", 1}, {"new", 0}} {
+		m.RV++
+		r, err := s.replace("id", m.Selector.key(), m, []storedObject{{Key: "a/a", Data: []byte(tc.data)}}, 0, time.Now())
+		if err != nil || len(r.changes) != tc.changes {
+			t.Fatalf("answer %d: %d changes (%v), want %d", i, len(r.changes), err, tc.changes)
+		}
 	}
 }

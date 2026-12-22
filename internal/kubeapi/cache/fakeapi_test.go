@@ -63,6 +63,7 @@ type fakeAPI struct {
 	compacted uint64
 	// goneAsEvent answers an expired watch with an ERROR event, else HTTP 410.
 	goneAsEvent bool
+	unversioned bool // watch events have no resourceVersion
 	users       map[string]string
 	deny        map[string]bool // user|verb|resource
 	writeStatus int
@@ -425,6 +426,11 @@ func (f *fakeAPI) serveWatch(w http.ResponseWriter, r *http.Request, fp fakePath
 	w.(http.Flusher).Flush()
 	fw := info.StreamSerializer.Framer.NewFrameWriter(w)
 	send := func(typ watch.EventType, obj runtime.Object) bool {
+		if f.unversioned {
+			obj = obj.DeepCopyObject()
+			acc, _ := meta.Accessor(obj)
+			acc.SetResourceVersion("")
+		}
 		raw, err := encode(obj, mt)
 		if err != nil {
 			panic(err)

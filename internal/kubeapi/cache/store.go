@@ -10,7 +10,6 @@ import (
 	"log"
 	"os"
 	"runtime/debug"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -93,7 +92,6 @@ func newMeta(s selector, gvk schema.GroupVersionKind, rv uint64) selMeta {
 
 type storedObject struct {
 	Key  string // namespace/name
-	RV   string
 	Data []byte
 }
 
@@ -129,7 +127,7 @@ func openSound(path string) (db *bolt.DB, err error) {
 					return err
 				}
 			}
-			return nil
+			return dropObsolete(tx)
 		})
 	}
 	if err != nil {
@@ -167,6 +165,19 @@ func check(tx *bolt.Tx, path string) error {
 		return fmt.Errorf("%w: %w", errDamaged, bad)
 	}
 	return nil
+}
+
+// dropObsolete drops the selections stored in protobuf whose type client-go
+// has no more: they cannot be decoded.
+func dropObsolete(tx *bolt.Tx) error {
+	_, err := dropWhere(tx, func(b *bolt.Bucket, m selMeta) bool {
+		if builtin(itemGVK(m.gvk())) {
+			return false
+		}
+		_, v := b.Bucket(bucketObjects).Cursor().First()
+		return bytes.HasPrefix(v, protoMagic)
+	})
+	return err
 }
 
 // OpenStore opens or creates the bbolt file at path. A damaged file is moved
@@ -230,7 +241,8 @@ func (s *Store) pruneTokens(now time.Time) ([]Identity, error) {
 	err := s.view(func(tx *bolt.Tx) error {
 		return tx.Bucket(bucketTokens).ForEach(func(k, v []byte) error {
 			var r tokenRecord
-			if json.Unmarshal(v, &r) == nil && (r.Expiry.IsZero() || !r.Expiry.Before(now)) {
+			mustDecode(v, &r)
+			if r.Expiry.IsZero() || !r.Expiry.Before(now) {
 				return nil
 			}
 			expired = append(expired, bytes.Clone(k))
@@ -284,15 +296,9 @@ func createSelBucket(tx *bolt.Tx, id, key string) (b, objects *bolt.Bucket, err 
 	return b, objects, err
 }
 
-// record is the stored form of an object: its resourceVersion, NUL, its encoding.
-func (o storedObject) record() []byte {
-	return slices.Concat([]byte(o.RV), []byte{0}, o.Data)
-}
-
-// readRecord copies a record out of the transaction.
-func readRecord(k, v []byte) storedObject {
-	rv, data, _ := bytes.Cut(v, []byte{0})
-	return storedObject{Key: string(k), RV: string(rv), Data: bytes.Clone(data)}
+// readObject copies an object out of the transaction.
+func readObject(k, v []byte) storedObject {
+	return storedObject{Key: string(k), Data: bytes.Clone(v)}
 }
 
 func readMeta(b *bolt.Bucket) selMeta {
@@ -316,18 +322,16 @@ func writeMeta(b *bolt.Bucket, m selMeta) error {
 	return b.Put(keyMeta, v)
 }
 
-func (s *Store) meta(id, key string) (selMeta, bool, error) {
+// meta returns a selection's meta, zero when it is not stored.
+func (s *Store) meta(id, key string) (selMeta, error) {
 	var m selMeta
-	var found bool
 	err := s.view(func(tx *bolt.Tx) error {
-		b := selBucket(tx, id, key)
-		if b == nil {
-			return nil
+		if b := selBucket(tx, id, key); b != nil {
+			m = readMeta(b)
 		}
-		m, found = readMeta(b), true
 		return nil
 	})
-	return m, found, err
+	return m, err
 }
 
 // metas lists the selections stored for id.
@@ -358,28 +362,23 @@ func (s *Store) objects(id, key string) ([]storedObject, error) {
 			return errSetGone
 		}
 		return b.Bucket(bucketObjects).ForEach(func(k, v []byte) error {
-			out = append(out, readRecord(k, v))
+			out = append(out, readObject(k, v))
 			return nil
 		})
 	})
 	return out, err
 }
 
-// object returns one stored object of a selection.
-func (s *Store) object(id, key, objKey string) (storedObject, bool, error) {
-	var o storedObject
-	var found bool
+// object returns one stored object of a selection as encoded, nil if it has none.
+func (s *Store) object(id, key, objKey string) ([]byte, error) {
+	var data []byte
 	err := s.view(func(tx *bolt.Tx) error {
-		b := selBucket(tx, id, key)
-		if b == nil {
-			return nil
-		}
-		if v := b.Bucket(bucketObjects).Get([]byte(objKey)); v != nil {
-			o, found = readRecord([]byte(objKey), v), true
+		if b := selBucket(tx, id, key); b != nil {
+			data = bytes.Clone(b.Bucket(bucketObjects).Get([]byte(objKey)))
 		}
 		return nil
 	})
-	return o, found, err
+	return data, err
 }
 
 // supersededBy reports whether an answer at rv replaces the set: a newer one,
@@ -402,7 +401,7 @@ type replacement struct {
 // back, what is stored of the resource from later goes too.
 func (s *Store) replace(id, key string, m selMeta, objs []storedObject, base uint64, now time.Time) (replacement, error) {
 	// Most answers change nothing: find out without the writer's lock.
-	if have, found, err := s.meta(id, key); err != nil || (found && !have.supersededBy(m.RV, base)) {
+	if have, err := s.meta(id, key); err != nil || (have.stored() && !have.supersededBy(m.RV, base)) {
 		return replacement{meta: have}, err
 	}
 	out := replacement{meta: m}
@@ -422,15 +421,6 @@ func (s *Store) replace(id, key string, m selMeta, objs []storedObject, base uin
 				out.meta = have
 				return nil
 			}
-			if m.RV < have.RV {
-				// Another history: equal resourceVersions mean nothing.
-				if err := b.DeleteBucket(bucketObjects); err != nil {
-					return err
-				}
-				if ob, err = b.CreateBucket(bucketObjects); err != nil {
-					return err
-				}
-			}
 		}
 		keep := make(map[string]struct{}, len(objs))
 		for _, o := range objs {
@@ -438,7 +428,8 @@ func (s *Store) replace(id, key string, m selMeta, objs []storedObject, base uin
 			old := ob.Get([]byte(o.Key))
 			typ := watch.Added
 			if old != nil {
-				if rv, _, _ := bytes.Cut(old, []byte{0}); string(rv) == o.RV {
+				// Not by resourceVersion: it may be missing, or of another history.
+				if bytes.Equal(old, o.Data) {
 					continue
 				}
 				typ = watch.Modified
@@ -447,7 +438,7 @@ func (s *Store) replace(id, key string, m selMeta, objs []storedObject, base uin
 		}
 		err = ob.ForEach(func(k, v []byte) error {
 			if _, ok := keep[string(k)]; !ok {
-				out.changes = append(out.changes, change{Type: watch.Deleted, Obj: readRecord(k, v)})
+				out.changes = append(out.changes, change{Type: watch.Deleted, Obj: readObject(k, v)})
 			}
 			return nil
 		})
@@ -479,25 +470,30 @@ func (s *Store) replace(id, key string, m selMeta, objs []storedObject, base uin
 
 // dropLater drops all identities' selections of gvr later than rv.
 func dropLater(tx *bolt.Tx, gvr schema.GroupVersionResource, rv uint64) ([]storedSelection, error) {
-	stale, err := selections(tx, func(_ *bolt.Bucket, m selMeta) bool {
+	return dropWhere(tx, func(_ *bolt.Bucket, m selMeta) bool {
 		return m.Selector.gvr() == gvr && m.RV > rv
 	})
+}
+
+// dropWhere drops the selections of all identities that cond holds for.
+func dropWhere(tx *bolt.Tx, cond func(*bolt.Bucket, selMeta) bool) ([]storedSelection, error) {
+	dropped, err := selections(tx, cond)
 	if err != nil {
 		return nil, err
 	}
-	for _, o := range stale {
+	for _, o := range dropped {
 		if err := dropBucket(tx, string(o.id), o.sel.key()); err != nil {
 			return nil, err
 		}
 	}
-	return stale, nil
+	return dropped, nil
 }
 
 func applyChange(ob *bolt.Bucket, ch change) error {
 	if ch.Type == watch.Deleted {
 		return ob.Delete([]byte(ch.Obj.Key))
 	}
-	return ob.Put([]byte(ch.Obj.Key), ch.Obj.record())
+	return ob.Put([]byte(ch.Obj.Key), ch.Obj.Data)
 }
 
 // apply stores the selection's new meta and the changes that lead to it, none
@@ -597,7 +593,6 @@ func (s *Store) touch(id, key string, now time.Time, margin time.Duration) error
 type storedSelection struct {
 	id  Identity
 	sel selector
-	rv  uint64
 }
 
 // unused lists the selections of all identities not used since cutoff.
@@ -618,7 +613,7 @@ func selections(tx *bolt.Tx, keep func(*bolt.Bucket, selMeta) bool) ([]storedSel
 		return idb.ForEachBucket(func(k []byte) error {
 			b := idb.Bucket(k)
 			if m := readMeta(b); keep(b, m) {
-				out = append(out, storedSelection{Identity(id), m.Selector, m.RV})
+				out = append(out, storedSelection{Identity(id), m.Selector})
 			}
 			return nil
 		})

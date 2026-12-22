@@ -27,6 +27,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/informers"
 	toolscache "k8s.io/client-go/tools/cache"
+	clocktesting "k8s.io/utils/clock/testing"
 )
 
 const (
@@ -904,8 +905,9 @@ func TestRestoredClusterReplacesNewerSet(t *testing.T) {
 }
 
 func TestPrune(t *testing.T) {
-	var ahead clock
-	e := newEnv(t, func(c *Config) { c.Retention, c.Now = 10*time.Hour, ahead.now })
+	start := time.Now()
+	clk := clocktesting.NewFakePassiveClock(start)
+	e := newEnv(t, func(c *Config) { c.Retention, c.Now = 10*time.Hour, clk.Now })
 	tok := jwt(map[string]any{"sub": userA})
 	e.accept(tok, userA)
 	for _, n := range []string{"one", "two"} {
@@ -917,13 +919,13 @@ func TestPrune(t *testing.T) {
 	e.expect(http.StatusOK, e.token("kube-system:b"), configMaps)
 	w := e.watch(tok, "/api/v1/namespaces/default/pods?watch=1")
 
-	ahead.set(6 * time.Hour)
+	clk.SetTime(start.Add(6 * time.Hour))
 	e.expect(http.StatusOK, tok, configMaps+"/two") // renewed
 	e.cache.prune(e.cache.ctx)
 	if ms, _ := e.store.metas(userA); len(ms) != 4 {
 		t.Fatalf("pruned early: %+v", ms)
 	}
-	ahead.set(12 * time.Hour)
+	clk.SetTime(start.Add(12 * time.Hour))
 	e.cache.prune(e.cache.ctx)
 	var left []string
 	ms, err := e.store.metas(userA)
@@ -1072,15 +1074,16 @@ func TestRefusedClientsLeaveNothing(t *testing.T) {
 }
 
 func TestExpiredOpaqueTokenTakesItsData(t *testing.T) {
-	var ahead clock
-	e := newEnv(t, func(c *Config) { c.Now = ahead.now })
+	start := time.Now()
+	clk := clocktesting.NewFakePassiveClock(start)
+	e := newEnv(t, func(c *Config) { c.Now = clk.Now })
 	tok := jwt(map[string]any{"iss": "oidc", "sub": "joe", "exp": time.Now().Add(time.Hour).Unix()})
 	e.accept(tok, "joe")
 	sa := jwt(map[string]any{"sub": userA, "exp": time.Now().Add(time.Hour).Unix()})
 	e.accept(sa, userA)
 	e.expect(http.StatusOK, tok, configMaps)
 	e.expect(http.StatusOK, sa, configMaps)
-	ahead.set(2 * time.Hour)
+	clk.SetTime(start.Add(2 * time.Hour))
 	e.cache.prune(e.cache.ctx)
 	left, err := e.store.unused(time.Now().Add(100 * time.Hour))
 	if err != nil || len(left) != 1 || left[0].id != userA {
@@ -1150,14 +1153,44 @@ func TestSilentUpstreamWatchIsRenewed(t *testing.T) {
 }
 
 func TestRepeatedRelistsBackOff(t *testing.T) {
-	e := newEnv(t, func(c *Config) { c.MaxBackoff = 10 * time.Second })
+	e := newEnv(t, func(c *Config) {
+		c.MaxBackoff = 10 * time.Second
+		next := c.Transport
+		c.Transport = roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+			if r.URL.Query().Get("watch") == "" {
+				time.Sleep(20 * time.Millisecond) // longer than MinBackoff
+			}
+			return next.RoundTrip(r)
+		})
+	})
 	e.api.mu.Lock()
 	e.api.compacted = 1 << 40
 	e.api.mu.Unlock()
 	e.watch(e.token("kube-system:a"), configMaps+"?watch=1")
 	time.Sleep(600 * time.Millisecond)
-	if n := e.api.lists(configMaps); n < 2 || n > 12 {
+	if n := e.api.lists(configMaps); n < 2 || n > 10 {
 		t.Fatalf("%d lists", n)
+	}
+}
+
+func TestOfflineRetriesLogOnce(t *testing.T) {
+	var logged atomic.Int64
+	var down atomic.Bool
+	e := newEnv(t, func(c *Config) {
+		c.Offline = down.Load
+		c.Logf = func(format string, _ ...any) {
+			if strings.HasPrefix(format, "cache: watch ") {
+				logged.Add(1)
+			}
+		}
+	})
+	e.watch(e.token("kube-system:a"), configMaps+"?watch=1")
+	e.waitWatches(1)
+	down.Store(true)
+	e.up.CloseClientConnections()
+	time.Sleep(500 * time.Millisecond)
+	if n := logged.Load(); n < 1 || n > 3 {
+		t.Fatalf("%d lines", n)
 	}
 }
 
@@ -1195,8 +1228,9 @@ func TestListWithoutUsableVersion(t *testing.T) {
 }
 
 func TestPruneFreesSelectionsInMemory(t *testing.T) {
-	var ahead clock
-	e := newEnv(t, func(c *Config) { c.Now = ahead.now })
+	start := time.Now()
+	clk := clocktesting.NewFakePassiveClock(start)
+	e := newEnv(t, func(c *Config) { c.Now = clk.Now })
 	tok := jwt(map[string]any{"sub": userA})
 	e.accept(tok, userA)
 	e.expect(http.StatusOK, tok, configMaps)
@@ -1204,7 +1238,7 @@ func TestPruneFreesSelectionsInMemory(t *testing.T) {
 	if e.selections() != 1 {
 		t.Fatal("selection in use freed")
 	}
-	ahead.set(100 * 24 * time.Hour)
+	clk.SetTime(start.Add(100 * 24 * time.Hour))
 	e.cache.prune(e.cache.ctx)
 	if e.selections() != 0 {
 		t.Fatal("dropped selection kept in memory")
@@ -1241,6 +1275,53 @@ func TestUpgradeOverHTTP1(t *testing.T) {
 		resp, _ := e.do(http.MethodGet, "t", path, "", nil, "Connection", "Upgrade", "Upgrade", proto)
 		if resp.StatusCode != http.StatusSwitchingProtocols {
 			t.Fatalf("%s: %s", proto, resp.Status)
+		}
+	}
+}
+
+func TestStoreCannotBeWritten(t *testing.T) {
+	e := newEnv(t)
+	tok := e.token("kube-system:a")
+	w := e.watch(tok, configMaps+"?watch=1")
+	e.waitWatches(1)
+	e.store.db.Close()
+	e.api.put(configMap("kube-system", "one", nil))
+	if ev := w.next(); ev.Type != "ERROR" {
+		t.Fatalf("%s %s, want the watch ended", ev.Type, ev.Object.Raw)
+	}
+	// The apiserver still answers: reads and watches pass through.
+	e.expect(http.StatusOK, tok, configMaps)
+	e.expect(http.StatusOK, tok, configMaps+"/one")
+	w = e.watch(tok, configMaps+"?watch=1&resourceVersion=0")
+	e.api.put(configMap("kube-system", "two", nil))
+	for eventMeta(t, w.next()).Name != "two" {
+	}
+}
+
+func TestOfflineWatchAfterFailedWrite(t *testing.T) {
+	e := newEnv(t)
+	tok := e.token("kube-system:a")
+	e.api.put(configMap("kube-system", "one", nil))
+	e.expect(http.StatusOK, tok, configMaps)
+	s := e.cache.loaded(userA, selector{Version: "v1", Resource: "configmaps", Namespace: "kube-system"})
+	s.mu.Lock()
+	_ = s.unstored(io.ErrShortWrite)
+	s.mu.Unlock()
+	e.tun.set(true)
+	if ev := e.watch(tok, configMaps+"?watch=1").next(); ev.Type != "ADDED" || eventMeta(t, ev).Name != "one" {
+		t.Fatalf("event: %+v", ev)
+	}
+}
+
+func TestEventsWithoutVersion(t *testing.T) {
+	e := newEnv(t)
+	e.api.unversioned = true
+	w := e.watch(e.token("kube-system:a"), "/apis/crd.projectcalico.org/v1/ippools?watch=1")
+	e.waitWatches(1)
+	for _, name := range []string{"one", "two"} {
+		e.api.put(unstructuredObj("crd.projectcalico.org/v1", "IPPool", "", name))
+		if ev := w.next(); ev.Type != "ADDED" || eventMeta(t, ev).Name != name {
+			t.Fatalf("event: %s %s", ev.Type, ev.Object.Raw)
 		}
 	}
 }

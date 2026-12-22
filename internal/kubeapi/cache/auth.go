@@ -63,7 +63,7 @@ func (c *Cache) authenticate(r *http.Request) (*client, error) {
 	if cl.known = c.remembered(cl); !cl.known {
 		rec, found, err := c.cfg.Store.token(cl.tokenHash)
 		if err != nil {
-			return nil, err
+			c.cfg.Logf("cache: reading token of %s: %v", cl.id, err)
 		}
 		cl.known = found && rec.Identity == string(cl.id)
 	}

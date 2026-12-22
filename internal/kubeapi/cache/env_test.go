@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -96,12 +95,6 @@ func (e *env) selections() int {
 	defer e.cache.mu.Unlock()
 	return len(e.cache.sels)
 }
-
-// clock is a Config.Now that runs ahead of the real one.
-type clock struct{ ahead atomic.Int64 }
-
-func (c *clock) now() time.Time          { return time.Now().Add(time.Duration(c.ahead.Load())) }
-func (c *clock) set(ahead time.Duration) { c.ahead.Store(int64(ahead)) }
 
 // token returns a ServiceAccount token the fake apiserver accepts.
 func (e *env) token(sa string) string {

@@ -2,7 +2,6 @@ package cache
 
 import (
 	"cmp"
-	"errors"
 	"net/http"
 	"slices"
 	"strconv"
@@ -31,19 +30,16 @@ func (c *Cache) serveRead(w http.ResponseWriter, r *http.Request, cl *client, re
 	}
 	var base uint64
 	if q.Get("resourceVersion") == "" {
-		m, _, err := c.cfg.Store.meta(string(cl.id), sel.key())
+		m, err := c.cfg.Store.meta(string(cl.id), sel.key())
 		if err != nil {
-			writeStatus(w, r, err)
-			return
+			c.cfg.Logf("cache: reading %s of %s: %v", sel.path(), cl.id, err)
 		}
 		base = m.RV
 	}
 	answer, err := c.fetch(r.Context(), cl, sel, q, false)
 	switch {
 	case err == nil:
-		if serr := c.storeRead(cl.id, sel, answer, base); serr != nil && !errors.Is(serr, errUncacheable) {
-			c.cfg.Logf("cache: storing %s for %s: %v", sel.path(), cl.id, serr)
-		}
+		_ = c.storeRead(cl.id, sel, answer, base) // the answer is good without
 		if req.verb == verbList {
 			var items []runtime.Object
 			var rv string
@@ -78,7 +74,7 @@ func (c *Cache) touch(id Identity, sel selector) {
 }
 
 // storeRead stores an online answer under the client's identity (see
-// supersededBy for base).
+// supersededBy for base). It logs failures to write.
 func (c *Cache) storeRead(id Identity, sel selector, obj runtime.Object, base uint64) error {
 	rv, err := objectRV(obj)
 	if err != nil {
@@ -89,7 +85,7 @@ func (c *Cache) storeRead(id Identity, sel selector, obj runtime.Object, base ui
 		if err != nil {
 			return err
 		}
-		return c.storeList(s, obj, base)
+		return c.storeList(s, obj, rv, base)
 	}
 	if rv == base {
 		return nil
@@ -100,6 +96,9 @@ func (c *Cache) storeRead(id Identity, sel selector, obj runtime.Object, base ui
 	}
 	m := newMeta(sel, obj.GetObjectKind().GroupVersionKind(), rv)
 	r, err := c.cfg.Store.replace(string(id), sel.key(), m, []storedObject{o}, base, c.now())
+	if err != nil {
+		c.cfg.Logf("cache: storing %s for %s: %v", sel.path(), id, err)
+	}
 	c.outdate(r.stale)
 	return err
 }
@@ -184,12 +183,12 @@ func (c *Cache) storedGet(cl *client, req *request) (runtime.Object, error) {
 		return nil, err
 	}
 	for _, m := range cands {
-		o, found, err := c.cfg.Store.object(string(cl.id), m.Selector.key(), objectKey(req.namespace, req.name))
+		data, err := c.cfg.Store.object(string(cl.id), m.Selector.key(), objectKey(req.namespace, req.name))
 		if err != nil {
 			return nil, err
 		}
-		if found {
-			obj, err := decode(o.Data)
+		if data != nil {
+			obj, err := decode(data)
 			if err != nil {
 				return nil, err
 			}
@@ -266,16 +265,17 @@ func (c *Cache) unavailable() error {
 // by the selection's upstream watch.
 func (c *Cache) serveWatch(w http.ResponseWriter, r *http.Request, cl *client, req *request) {
 	s, wch, first, err := c.openWatch(r, cl, req)
-	if apierrors.IsForbidden(err) || errors.Is(err, errUncacheable) {
-		// There is no list to watch from; the apiserver may still allow the watch.
-		c.passthrough(w, r, cl)
-		return
-	}
 	if err != nil {
-		if isOffline(err) {
-			err = c.unavailable()
+		switch {
+		case isOffline(err):
+			writeStatus(w, r, c.unavailable())
+		case apierrors.IsForbidden(err), !isStatus(err):
+			// No list to watch from, or it cannot be kept; the apiserver may
+			// still allow the watch.
+			c.passthrough(w, r, cl)
+		default:
+			writeStatus(w, r, err)
 		}
-		writeStatus(w, r, err)
 		return
 	}
 	defer s.unsubscribe(wch)
@@ -351,7 +351,9 @@ func (c *Cache) openWatch(r *http.Request, cl *client, req *request) (*selection
 	}
 	// The client is authorized by the answer it needs, before anything is kept
 	// for it. Without a resourceVersion it wants the most recent set.
-	if !m.stored() || from > m.RV || (!live && req.rv == "") {
+	loaded := c.loaded(cl.id, sel)
+	behind := loaded != nil && loaded.mustList()
+	if !m.stored() || behind || from > m.RV || (!live && req.rv == "") {
 		var list runtime.Object
 		if list, err = c.fetch(r.Context(), cl, sel, sel.query(), false); err == nil {
 			err = c.storeRead(cl.id, sel, list, m.RV)

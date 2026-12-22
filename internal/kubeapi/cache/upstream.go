@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math/rand/v2"
 	"mime"
 	"net/http"
 	"net/url"
@@ -30,6 +29,20 @@ func (e errOffline) Unwrap() error { return e.err }
 func isOffline(err error) bool {
 	var o errOffline
 	return errors.As(err, &o)
+}
+
+// isStatus reports whether err has an API status, as the apiserver's own do.
+func isStatus(err error) bool {
+	var st apierrors.APIStatus
+	return errors.As(err, &st)
+}
+
+// errorKind tells errors apart that are worth a log line each.
+func errorKind(err error) string {
+	if isOffline(err) {
+		return "offline"
+	}
+	return "reason " + string(apierrors.ReasonForError(err))
 }
 
 // path is the apiserver path of a selector.
@@ -136,7 +149,11 @@ func (b *timedBody) Read(p []byte) (int, error) {
 	if b.patience > 0 {
 		b.timer.Reset(b.patience)
 	}
-	return b.ReadCloser.Read(p)
+	n, err := b.ReadCloser.Read(p)
+	if err != nil {
+		b.timer.Stop()
+	}
+	return n, err
 }
 
 func (b *timedBody) Close() error {
@@ -145,17 +162,12 @@ func (b *timedBody) Close() error {
 	return b.ReadCloser.Close()
 }
 
-// refusedRead drops what is stored for sel when the apiserver's err says that
-// id may not read it any more, or that the object is gone.
-func (c *Cache) refusedRead(id Identity, sel selector, err error) {
-	if !apierrors.IsForbidden(err) && !(sel.Get && apierrors.IsNotFound(err)) {
+// refusedRead drops what is stored for sel, and ends its watches, when the
+// apiserver's err says that id may not read it any more, or the object is gone.
+func (c *Cache) refusedRead(id Identity, sel selector, cause error) {
+	if !apierrors.IsForbidden(cause) && !(sel.Get && apierrors.IsNotFound(cause)) {
 		return
 	}
-	c.discard(id, sel, err)
-}
-
-// discard drops what is stored for id's sel, ending its watches with cause.
-func (c *Cache) discard(id Identity, sel selector, cause error) {
 	err := func() error {
 		if sel.Get {
 			return c.cfg.Store.drop(string(id), sel.key())
@@ -177,11 +189,12 @@ func (c *Cache) discard(id Identity, sel selector, cause error) {
 // outdate ends what is in memory of selections the store dropped.
 func (c *Cache) outdate(stale []storedSelection) {
 	for _, o := range stale {
-		c.mu.Lock()
-		s := c.sels[selKey{o.id, o.sel.key()}]
-		c.mu.Unlock()
-		if s != nil {
-			s.outdate(o.rv)
+		s := c.loaded(o.id, o.sel)
+		if s == nil {
+			continue
+		}
+		if err := s.outdate(); err != nil {
+			c.cfg.Logf("cache: dropping %s of %s: %v", o.sel.path(), o.id, err)
 		}
 	}
 }
@@ -228,15 +241,15 @@ func (c *Cache) relist(ctx context.Context, cl *client, s *selection) error {
 	if err != nil {
 		return err
 	}
-	return c.storeList(s, obj, m.RV)
-}
-
-// storeList replaces s's set with a list answer (see supersededBy for base).
-func (c *Cache) storeList(s *selection, list runtime.Object, base uint64) error {
-	rv, err := objectRV(list)
+	rv, err := objectRV(obj)
 	if err != nil {
 		return err
 	}
+	return c.storeList(s, obj, rv, m.RV)
+}
+
+// storeList replaces s's set with a list answer at rv (see supersededBy for base).
+func (c *Cache) storeList(s *selection, list runtime.Object, rv, base uint64) error {
 	items, _, err := listItems(list)
 	if err != nil {
 		return err
@@ -250,69 +263,92 @@ func (c *Cache) storeList(s *selection, list runtime.Object, base uint64) error 
 // from the set's resourceVersion and re-lists only when that is refused.
 func (c *Cache) reflect(ctx context.Context, s *selection) {
 	backoff := c.cfg.MinBackoff
+	var logged string // the kind of error logged last
 	for {
-		start := time.Now()
-		err := c.reflectOnce(ctx, s)
+		held, err := c.reflectOnce(ctx, s)
 		if ctx.Err() != nil {
 			return
 		}
+		if held > backoff {
+			backoff, logged = c.cfg.MinBackoff, "" // not a failed attempt
+		}
 		if err != nil {
-			c.cfg.Logf("cache: watch %s for %s: %v", s.sel.path(), s.id, err)
+			if kind := errorKind(err); kind != logged {
+				c.cfg.Logf("cache: watch %s for %s: %v", s.sel.path(), s.id, err)
+				logged = kind
+			}
 			if apierrors.IsForbidden(err) || (apierrors.IsUnauthorized(err) && c.credential(s.id) == nil) {
-				s.refuse(err)
+				s.refuse(ctx, err)
 				return
 			}
-		}
-		// One that held was not a failed attempt; one that only re-listed was.
-		if time.Since(start) > backoff {
-			backoff = c.cfg.MinBackoff
 		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(backoff/2 + rand.N(backoff/2+1)):
+		case <-time.After(wait.Jitter(backoff/2, 1)):
 		}
 		backoff = min(2*backoff, c.cfg.MaxBackoff)
 	}
 }
 
-func (c *Cache) reflectOnce(ctx context.Context, s *selection) error {
+// reflectOnce watches until the watch ends, and re-lists if it must. It
+// returns how long the watch was open.
+func (c *Cache) reflectOnce(ctx context.Context, s *selection) (time.Duration, error) {
 	cl := c.credential(s.id)
 	if cl == nil {
-		return apierrors.NewUnauthorized("the apiserver no longer accepts the client's token")
+		return 0, apierrors.NewUnauthorized("the apiserver no longer accepts the client's token")
 	}
-	err := c.watchUpstream(ctx, cl, s)
-	// Too large: the apiserver's store went back, as after a restore.
-	if apierrors.IsGone(err) || apierrors.IsResourceExpired(err) ||
-		apierrors.HasStatusCause(err, metav1.CauseTypeResourceVersionTooLarge) {
-		c.cfg.Logf("cache: %s for %s: %v; re-listing", s.sel.path(), s.id, err)
-		return c.relist(ctx, cl, s)
+	var held time.Duration
+	timeout := wait.Jitter(c.cfg.WatchTimeout, 1)
+	// The apiserver ends the watch, or this does if the connection died silently.
+	wctx, cancel := context.WithTimeout(ctx, timeout+c.patience(true))
+	defer cancel()
+	resp, err := c.watchUpstream(wctx, cl, s, timeout)
+	if err == nil {
+		opened := time.Now()
+		err = s.follow(wctx, resp)
+		held = time.Since(opened)
 	}
-	if apierrors.IsForbidden(err) {
+	switch {
+	case apierrors.IsGone(err), apierrors.IsResourceExpired(err),
+		// The apiserver's store went back, as after a restore.
+		apierrors.HasStatusCause(err, metav1.CauseTypeResourceVersionTooLarge):
+		if lerr := c.relist(ctx, cl, s); lerr != nil {
+			return held, fmt.Errorf("re-listing after %v: %w", err, lerr)
+		}
+		return held, fmt.Errorf("re-listed after: %w", err)
+	case apierrors.IsForbidden(err):
 		// Of the watch only, or of the set too, which then goes.
 		_ = c.authorize(ctx, cl, s.sel, true)
 	}
-	return err
+	return held, err
 }
 
-// watchUpstream applies one upstream watch stream to s until it ends.
-func (c *Cache) watchUpstream(ctx context.Context, cl *client, s *selection) error {
+// watchUpstream opens an upstream watch from s's set on.
+func (c *Cache) watchUpstream(ctx context.Context, cl *client, s *selection, timeout time.Duration) (*http.Response, error) {
 	m, _ := s.state()
 	q := s.sel.query()
 	q.Set("watch", "true")
 	q.Set("allowWatchBookmarks", "true")
 	q.Set("resourceVersion", strconv.FormatUint(m.RV, 10))
-	timeout := wait.Jitter(c.cfg.WatchTimeout, 1)
 	q.Set("timeoutSeconds", strconv.Itoa(max(1, int(timeout.Seconds()))))
-	// The apiserver ends it, or this does if the connection died silently.
-	ctx, cancel := context.WithTimeout(ctx, timeout+c.patience(true))
-	defer cancel()
 	resp, err := c.upstream(ctx, cl, s.sel, q, true)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	defer resp.Body.Close()
 	resp.Body.(*timedBody).unlimit()
+	return resp, nil
+}
+
+// unusable is of an event that cannot be applied, as without a
+// resourceVersion: the history cannot go on past it.
+func unusable(err error) error {
+	return apierrors.NewResourceExpired("unusable watch event: " + err.Error())
+}
+
+// follow applies an upstream watch's events to s until it ends.
+func (s *selection) follow(ctx context.Context, resp *http.Response) error {
+	defer resp.Body.Close()
 	mt, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 	if err != nil {
 		return err
@@ -333,16 +369,17 @@ func (c *Cache) watchUpstream(ctx context.Context, cl *client, s *selection) err
 		}
 		obj, err := decode(we.Object.Raw)
 		if err != nil {
-			return err
+			return unusable(err)
 		}
 		switch typ := watch.EventType(we.Type); typ {
 		case watch.Added, watch.Modified, watch.Deleted:
 			err = s.apply(typ, obj)
 		case watch.Bookmark:
-			var rv uint64
-			if rv, err = objectRV(obj); err == nil {
-				err = s.bookmark(rv)
+			rv, rerr := objectRV(obj)
+			if rerr != nil {
+				return unusable(rerr)
 			}
+			err = s.bookmark(rv)
 		case watch.Error:
 			err = apierrors.FromObject(obj)
 		}
