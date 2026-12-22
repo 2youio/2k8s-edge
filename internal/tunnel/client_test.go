@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -42,10 +43,7 @@ func newFakeHub(t *testing.T) *fakeHub {
 		if err != nil {
 			return
 		}
-		s, err := ServerSession(conn)
-		if err != nil {
-			return
-		}
+		s := ServerSession(conn)
 		h.sessions <- s
 		<-s.CloseChan()
 	}))
@@ -71,14 +69,11 @@ func (h *fakeHub) next(t *testing.T) *yamux.Session {
 
 func TestDialWebSocket(t *testing.T) {
 	h := newFakeHub(t)
-	conn, err := DialWebSocket(context.Background(), DialOptions{URL: h.url(), TLSConfig: h.tlsCfg})
+	conn, err := DialWebSocket(context.Background(), DialOptions{URL: h.url(), TLSConfig: h.tlsCfg}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	c, err := ClientSession(conn)
-	if err != nil {
-		t.Fatal(err)
-	}
+	c := ClientSession(conn)
 	defer c.Close()
 	s := h.next(t)
 	go serveEcho(s)
@@ -96,7 +91,7 @@ func TestDialWebSocket(t *testing.T) {
 func TestDialWebSocketUntrustedHub(t *testing.T) {
 	h := newFakeHub(t)
 	other := tunneltest.NewCA(t, "other")
-	_, err := DialWebSocket(context.Background(), DialOptions{URL: h.url(), TLSConfig: &tls.Config{RootCAs: other.Pool()}})
+	_, err := DialWebSocket(context.Background(), DialOptions{URL: h.url(), TLSConfig: &tls.Config{RootCAs: other.Pool()}}, "")
 	if err == nil {
 		t.Fatal("dialled a hub of an untrusted CA")
 	}
@@ -110,7 +105,7 @@ func TestDialWebSocketHTTPError(t *testing.T) {
 	_, err := DialWebSocket(context.Background(), DialOptions{
 		URL:       "wss://" + srv.Listener.Addr().String() + Path,
 		TLSConfig: srv.Client().Transport.(*http.Transport).TLSClientConfig,
-	})
+	}, "")
 	if err == nil || !strings.Contains(err.Error(), "401") {
 		t.Fatalf("want 401, got %v", err)
 	}
@@ -168,7 +163,7 @@ func TestDialThroughHTTPProxy(t *testing.T) {
 	h := newFakeHub(t)
 	var used atomic.Bool
 	proxy := connectProxy(t, &used)
-	conn, err := DialWebSocket(context.Background(), DialOptions{URL: h.url(), TLSConfig: h.tlsCfg, Proxy: http.ProxyURL(proxy)})
+	conn, err := DialWebSocket(context.Background(), DialOptions{URL: h.url(), TLSConfig: h.tlsCfg, Proxy: http.ProxyURL(proxy)}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -396,5 +391,84 @@ func TestAcceptAllRetries(t *testing.T) {
 	cancel()
 	if err := <-done; err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Splice must see data and the end of a TCP conn that come before and after it idles.
+func TestSpliceTCPBothWays(t *testing.T) {
+	tcpPair := func() (net.Conn, net.Conn) {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ln.Close()
+		a, err := net.Dial("tcp", ln.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := ln.Accept()
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = a.SetDeadline(time.Now().Add(10 * time.Second))
+		return a, b
+	}
+	left, a := tcpPair()
+	right, b := tcpPair()
+	big := strings.Repeat("0123456789", 10_000)
+	_, _ = left.Write([]byte("early"))
+	done := make(chan struct{})
+	go func() { Splice(a, b, nil, nil); close(done) }()
+	expect := func(c net.Conn, want string) {
+		t.Helper()
+		buf := make([]byte, len(want))
+		if _, err := io.ReadFull(c, buf); err != nil || string(buf) != want {
+			t.Fatalf("want %d bytes, got others or %v", len(want), err)
+		}
+	}
+	expect(right, "early")
+	for range 3 {
+		time.Sleep(10 * time.Millisecond) // both directions idle
+		go func() { _, _ = right.Write([]byte(big)) }()
+		expect(left, big)
+	}
+	left.Close()
+	if _, err := right.Read(make([]byte, 1)); err == nil {
+		t.Fatal("other side still open")
+	}
+	<-done
+}
+
+// Idle spliced streams must not keep a copy buffer.
+func TestIdleSpliceHoldsNoBuffer(t *testing.T) {
+	var taken atomic.Int32
+	old := copyBuffers
+	copyBuffers = &sync.Pool{New: func() any { taken.Add(1); return old.New() }}
+	defer func() { copyBuffers = old }()
+	client, server := sessions(t)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	for range 20 {
+		tcp, err := net.Dial("tcp", ln.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := client.OpenStream(); err != nil {
+			t.Fatal(err)
+		}
+		st, err := server.AcceptStream()
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan struct{})
+		go func() { Splice(st, tcp, nil, nil); close(done) }()
+		defer func() { abort(st); abort(tcp); <-done }()
+	}
+	time.Sleep(50 * time.Millisecond)
+	if n := taken.Load(); n != 0 {
+		t.Fatalf("%d buffers held by idle streams", n)
 	}
 }

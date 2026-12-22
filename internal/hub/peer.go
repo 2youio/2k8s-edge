@@ -97,11 +97,7 @@ func (pc *peerClient) connect(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	sess, err := tunnel.ClientSession(conn)
-	if err != nil {
-		_ = conn.Close()
-		return err
-	}
+	sess := tunnel.ClientSession(conn)
 	defer sess.Close()
 	defer context.AfterFunc(ctx, func() { _ = sess.Close() })()
 	ctl, err := tunnel.Open(ctx, sess, tunnel.Header{Target: tunnel.TargetControl})
@@ -153,11 +149,7 @@ func (h *Hub) ServePeers(ln net.Listener) error {
 }
 
 func (h *Hub) servePeerConn(conn net.Conn) {
-	sess, err := tunnel.ServerSession(conn)
-	if err != nil {
-		_ = conn.Close()
-		return
-	}
+	sess := tunnel.ServerSession(conn)
 	defer sess.Close()
 	defer context.AfterFunc(h.ctx, func() { _ = sess.Close() })()
 	_ = tunnel.Serve(sess, func(hd tunnel.Header, st net.Conn) {

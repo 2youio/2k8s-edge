@@ -193,7 +193,7 @@ func TestNotFoundPath(t *testing.T) {
 	_, err := tunnel.DialWebSocket(context.Background(), tunnel.DialOptions{
 		URL:       strings.TrimSuffix(a.url(), tunnel.Path) + "/other",
 		TLSConfig: tlsClient(p, &c),
-	})
+	}, "")
 	if err == nil || !strings.Contains(err.Error(), "404") {
 		t.Fatalf("got %v", err)
 	}
@@ -279,10 +279,7 @@ func TestDeadTunnelDoesNotHoldUpItsReplacement(t *testing.T) {
 	defer far.Close()
 	gone := make(chan struct{})
 	defer close(gone)
-	sess, err := tunnel.ServerSession(deadConn{near, gone})
-	if err != nil {
-		t.Fatal(err)
-	}
+	sess := tunnel.ServerSession(deadConn{near, gone})
 	go a.serveTunnel(&tunnelConn{id: Identity{Name: "edge-1"}, sess: sess})
 	eventually(t, func() bool { return held(a, "edge-1") })
 

@@ -43,13 +43,7 @@ func TestFrameTooLarge(t *testing.T) {
 func sessions(t *testing.T) (client, server *yamux.Session) {
 	t.Helper()
 	a, b := net.Pipe()
-	var err error
-	if client, err = ClientSession(a); err != nil {
-		t.Fatal(err)
-	}
-	if server, err = ServerSession(b); err != nil {
-		t.Fatal(err)
-	}
+	client, server = ClientSession(a), ServerSession(b)
 	t.Cleanup(func() { client.Close(); server.Close() })
 	return client, server
 }
@@ -277,5 +271,21 @@ func TestRetry(t *testing.T) {
 	})
 	if tries != 4 || downs != 3 {
 		t.Fatalf("%d tries, %d downs", tries, downs)
+	}
+}
+
+func TestOpenBoundedOnStalledLink(t *testing.T) {
+	a, b := net.Pipe() // nobody reads b: every write stalls
+	defer b.Close()
+	s := ClientSession(a)
+	defer s.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	if _, err := Open(ctx, s, Header{Target: "echo"}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("got %v", err)
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("returned after %v", d)
 	}
 }

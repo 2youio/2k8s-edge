@@ -90,11 +90,11 @@ func TestRunServesAndDrains(t *testing.T) {
 		URL: "wss://" + tunnelAddr + tunnel.Path,
 		TLSConfig: &tls.Config{RootCAs: hubCA.Pool(),
 			GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) { return &node, nil }},
-	})
+	}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	s, _ := tunnel.ClientSession(conn)
+	s := tunnel.ClientSession(conn)
 	defer s.Close()
 	tunneltest.Eventually(t, func() bool {
 		_, body := get("/metrics")

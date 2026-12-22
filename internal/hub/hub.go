@@ -125,13 +125,8 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
-	sess, err := tunnel.ServerSession(conn)
-	if err != nil {
-		_ = conn.Close()
-		return
-	}
 	// Not served here: net/http would keep the request and its buffers alive.
-	go h.serveTunnel(&tunnelConn{id: id, sess: sess})
+	go h.serveTunnel(&tunnelConn{id: id, sess: tunnel.ServerSession(conn)})
 }
 
 func (h *Hub) serveTunnel(t *tunnelConn) {

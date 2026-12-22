@@ -168,10 +168,7 @@ func rawPeer(t *testing.T, h *testHub) (*json.Encoder, net.Conn) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s, err := tunnel.ClientSession(conn)
-	if err != nil {
-		t.Fatal(err)
-	}
+	s := tunnel.ClientSession(conn)
 	t.Cleanup(func() { s.Close() })
 	c, err := tunnel.Open(context.Background(), s, tunnel.Header{Target: tunnel.TargetControl})
 	if err != nil {

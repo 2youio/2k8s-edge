@@ -19,8 +19,8 @@ type StreamHandler func(h Header, conn net.Conn)
 // ClientConfig configures an edge's tunnel Client.
 type ClientConfig struct {
 	Dial DialOptions
-	// Token, if set, returns Dial.Token for each dial;
-	// "" sends none. Once it does so, a tunnel dialled with a token is redialled.
+	// Token, if set, returns the bearer token for each dial, "" for none.
+	// Once it returns none, a tunnel dialled with a token is redialled.
 	Token func() (string, error)
 	// Handlers serve hub-opened streams by target; others are refused.
 	Handlers map[string]StreamHandler
@@ -55,30 +55,26 @@ func (c *Client) Run(ctx context.Context) {
 }
 
 func (c *Client) connectAndServe(ctx context.Context) error {
-	opts := c.cfg.Dial
+	var token string
 	if c.cfg.Token != nil {
 		var err error
-		if opts.Token, err = c.cfg.Token(); err != nil {
+		if token, err = c.cfg.Token(); err != nil {
 			return err
 		}
 	}
 	dctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	conn, err := DialWebSocket(dctx, opts)
+	conn, err := DialWebSocket(dctx, c.cfg.Dial, token)
 	cancel()
 	if err != nil {
 		return err
 	}
-	sess, err := ClientSession(conn)
-	if err != nil {
-		_ = conn.Close()
-		return err
-	}
+	sess := ClientSession(conn)
 	defer sess.Close()
 	defer context.AfterFunc(ctx, func() { _ = sess.Close() })()
 	c.setSession(sess)
 	defer c.setSession(nil)
-	c.cfg.Logger.Info("tunnel up", "hub", opts.URL)
-	if opts.Token != "" {
+	c.cfg.Logger.Info("tunnel up", "hub", c.cfg.Dial.URL)
+	if token != "" {
 		go c.closeOnceTokenless(sess)
 	}
 	return Serve(sess, func(h Header, st net.Conn) {
@@ -122,9 +118,9 @@ func (c *Client) Open(ctx context.Context, target string) (net.Conn, error) {
 		c.mu.Lock()
 		s, ch := c.sess, c.changed
 		c.mu.Unlock()
-		if s != nil && !s.IsClosed() {
+		if s != nil {
 			conn, err := Open(ctx, s, Header{Target: target})
-			if err == nil || errors.Is(err, ErrRefused) || ctx.Err() != nil || !s.IsClosed() {
+			if err == nil || errors.Is(err, ErrRefused) || !s.IsClosed() {
 				return conn, err
 			}
 		}

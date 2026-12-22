@@ -106,38 +106,55 @@ func Refuse(c net.Conn, reason string) {
 	_ = c.Close()
 }
 
-// Open opens a stream on s, sends h and waits for the reply.
+// Open opens a stream on s, sends h and waits for the reply, at most
+// HandshakeTimeout.
 func Open(ctx context.Context, s *yamux.Session, h Header) (net.Conn, error) {
-	st, err := s.OpenStream()
+	ctx, cancel := context.WithTimeout(ctx, HandshakeTimeout)
+	defer cancel()
+	st, err := openStream(ctx, s)
 	if err != nil {
 		return nil, err
 	}
-	deadline := time.Now().Add(HandshakeTimeout)
-	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
-		deadline = d
-	}
-	_ = st.SetDeadline(deadline)
 	stop := context.AfterFunc(ctx, func() { abort(st) })
-	defer stop()
 	var rep Reply
 	if err = WriteFrame(st, h); err == nil {
 		err = ReadFrame(st, &rep)
 	}
-	if err != nil {
-		_ = st.Close()
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		return nil, err
-	}
-	if rep.Error != "" {
-		_ = st.Close()
-		return nil, fmt.Errorf("%w: %s", ErrRefused, rep.Error)
-	}
-	if !stop() {
-		_ = st.Close()
+	if !stop() { // aborted: the stream is of no use even if the reply came
 		return nil, ctx.Err()
 	}
-	_ = st.SetDeadline(time.Time{})
+	if err == nil && rep.Error != "" {
+		err = fmt.Errorf("%w: %s", ErrRefused, rep.Error)
+	}
+	if err != nil {
+		_ = st.Close()
+		return nil, err
+	}
 	return st, nil
+}
+
+// openStream is s.OpenStream, which can block on a stalled link, until ctx
+// ends. A stream opened too late is closed.
+func openStream(ctx context.Context, s *yamux.Session) (*yamux.Stream, error) {
+	type result struct {
+		st  *yamux.Stream
+		err error
+	}
+	opened := make(chan result)
+	go func() {
+		st, err := s.OpenStream()
+		select {
+		case opened <- result{st, err}:
+		case <-ctx.Done():
+			if err == nil {
+				_ = st.Close()
+			}
+		}
+	}()
+	select {
+	case r := <-opened:
+		return r.st, r.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }

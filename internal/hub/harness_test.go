@@ -136,14 +136,11 @@ func (th *testHub) peer() Peer { return Peer{Name: th.cfg.Name, Addr: th.peerAdd
 // dialEdge opens a raw tunnel (no reconnects) with cert or token.
 func dialEdge(t *testing.T, p *pki, th *testHub, cert *tls.Certificate, token string) (*yamux.Session, error) {
 	t.Helper()
-	conn, err := tunnel.DialWebSocket(context.Background(), tunnel.DialOptions{URL: th.url(), TLSConfig: tlsClient(p, cert), Token: token})
+	conn, err := tunnel.DialWebSocket(context.Background(), tunnel.DialOptions{URL: th.url(), TLSConfig: tlsClient(p, cert)}, token)
 	if err != nil {
 		return nil, err
 	}
-	s, err := tunnel.ClientSession(conn)
-	if err != nil {
-		return nil, err
-	}
+	s := tunnel.ClientSession(conn)
 	t.Cleanup(func() { s.Close() })
 	return s, nil
 }

@@ -20,13 +20,21 @@ var yamuxConfig = func() *yamux.Config {
 }()
 
 // ServerSession runs the accepting (hub) side of a yamux session over conn.
-func ServerSession(conn net.Conn) (*yamux.Session, error) {
-	return yamux.Server(conn, yamuxConfig)
+func ServerSession(conn net.Conn) *yamux.Session {
+	return must(yamux.Server(conn, yamuxConfig))
 }
 
 // ClientSession runs the dialling (edge or peer) side of a yamux session over conn.
-func ClientSession(conn net.Conn) (*yamux.Session, error) {
-	return yamux.Client(conn, yamuxConfig)
+func ClientSession(conn net.Conn) *yamux.Session {
+	return must(yamux.Client(conn, yamuxConfig))
+}
+
+// must panics on err: yamux returns one only for an invalid config, here a constant.
+func must(s *yamux.Session, err error) *yamux.Session {
+	if err != nil {
+		panic(err)
+	}
+	return s
 }
 
 // Serve hands every stream the other side opens on s, its header read, to

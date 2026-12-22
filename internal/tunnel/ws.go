@@ -34,18 +34,18 @@ func Upgrade(w http.ResponseWriter, r *http.Request) (net.Conn, error) {
 type DialOptions struct {
 	URL       string // wss://host:port/tunnel
 	TLSConfig *tls.Config
-	Token     string // bearer token, if any
 	// Proxy picks an HTTP proxy, as http.Transport.Proxy; nil means none.
 	Proxy func(*http.Request) (*url.URL, error)
 }
 
-// DialWebSocket opens the tunnel's byte stream to a hub.
-func DialWebSocket(ctx context.Context, o DialOptions) (net.Conn, error) {
+// DialWebSocket opens the tunnel's byte stream to a hub, sending the bearer
+// token unless it is empty.
+func DialWebSocket(ctx context.Context, o DialOptions, token string) (net.Conn, error) {
 	tr := &http.Transport{TLSClientConfig: o.TLSConfig, Proxy: o.Proxy}
 	defer tr.CloseIdleConnections()
 	hdr := http.Header{}
-	if o.Token != "" {
-		hdr.Set("Authorization", "Bearer "+o.Token)
+	if token != "" {
+		hdr.Set("Authorization", "Bearer "+token)
 	}
 	c, resp, err := websocket.Dial(ctx, o.URL, &websocket.DialOptions{
 		HTTPClient:   &http.Client{Transport: tr},

@@ -4,6 +4,7 @@ import (
 	"io"
 	"net"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/hashicorp/yamux"
@@ -14,7 +15,7 @@ type Counter interface{ Add(float64) }
 
 // copyBuffers are small: a hub holds thousands of mostly idle streams, and
 // yamux keeps a per-session buffer as large as the largest write.
-var copyBuffers = sync.Pool{New: func() any { return new([8 << 10]byte) }}
+var copyBuffers = &sync.Pool{New: func() any { return new([8 << 10]byte) }}
 
 // Splice copies bytes both ways between a and b until either side ends,
 // then closes both. ab and ba count bytes from a to b and back; either may be nil.
@@ -37,18 +38,34 @@ func abort(c net.Conn) {
 }
 
 func copyConn(dst, src net.Conn, c Counter) {
-	stream, isStream := src.(*yamux.Stream)
-	for {
-		// An empty read of a yamux stream waits for data: no buffer is held meanwhile.
-		if isStream {
-			if _, err := stream.Read(nil); err != nil {
-				return
-			}
-		}
-		if !copyOnce(dst, src, c) {
-			return
-		}
+	wait := waiter(src)
+	for wait() == nil && copyOnce(dst, src, c) {
 	}
+}
+
+// waiter returns a func that blocks until src has something to read, so that an
+// idle stream holds no buffer. For kinds of conn it does not know it does not wait.
+func waiter(src net.Conn) func() error {
+	switch s := src.(type) {
+	case *yamux.Stream:
+		return func() error {
+			s.Shrink() // yamux keeps the largest receive buffer otherwise
+			_, err := s.Read(nil)
+			return err
+		}
+	case *net.TCPConn:
+		rc, err := s.SyscallConn()
+		if err != nil {
+			break
+		}
+		b := make([]byte, 1)
+		ready := func(fd uintptr) bool {
+			_, _, err := syscall.Recvfrom(int(fd), b, syscall.MSG_PEEK)
+			return err != syscall.EAGAIN
+		}
+		return func() error { return rc.Read(ready) }
+	}
+	return func() error { return nil }
 }
 
 func copyOnce(dst io.Writer, src io.Reader, c Counter) bool {
