@@ -35,8 +35,12 @@ const (
 	KubeletConfig Component = "kubelet-config"
 )
 
-// RollbackCommand is the 2k8s-kube-api subcommand that must call Agent.RollbackSelf.
-const RollbackCommand = "rollback"
+// RollbackCommand is the 2k8s-kube-api subcommand that must call Agent.RollbackSelf, with
+// the Agent's Dir in the flag DirFlag.
+const (
+	RollbackCommand = "rollback"
+	DirFlag         = "agent-dir"
+)
 
 const rollbackTimer = "2k8s-kube-api-rollback"
 
@@ -51,6 +55,20 @@ type Fetcher interface {
 	// Digest returns the SHA-256 the build gives for the artifact, in hex.
 	Digest(ctx context.Context, build string, a Artifact) (string, error)
 	Fetch(ctx context.Context, build string, a Artifact) (io.ReadCloser, error)
+}
+
+// NoStore is the Fetcher when no artefact store is configured: versions that are there
+// already still install.
+type NoStore struct{}
+
+var errNoStore = errors.New("no artefact store is configured to fetch it from")
+
+// Digest implements Fetcher.
+func (NoStore) Digest(context.Context, string, Artifact) (string, error) { return "", errNoStore }
+
+// Fetch implements Fetcher.
+func (NoStore) Fetch(context.Context, string, Artifact) (io.ReadCloser, error) {
+	return nil, errNoStore
 }
 
 // Systemd is what the agent needs of systemd.
@@ -313,7 +331,7 @@ func (a *Agent) switchSelf(ctx context.Context, st *state, to string) error {
 	if err := a.saveState(st); err != nil {
 		return err
 	}
-	if err := a.Systemd.RunAfter(ctx, rollbackTimer, a.HealthTimeout, a.path(KubeAPI, a.Version), RollbackCommand); err != nil {
+	if err := a.Systemd.RunAfter(ctx, rollbackTimer, a.HealthTimeout, a.path(KubeAPI, a.Version), RollbackCommand, "-"+DirFlag, a.Dir); err != nil {
 		return err // the next pass finds the switch interrupted and starts again
 	}
 	if err := a.link(KubeAPI, to); err != nil {

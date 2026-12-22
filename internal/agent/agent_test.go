@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -376,6 +377,28 @@ func TestSelfRollbackByTheNewAgent(t *testing.T) {
 	}
 }
 
+func TestNoStore(t *testing.T) {
+	h := newHost(t, &newTarget, configMap("10.0.0.10", "maxPods: 50\n"))
+	reconcile := func() {
+		t.Helper()
+		a := h.agent()
+		a.Fetcher = NoStore{}
+		if err := a.Reconcile(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reconcile()
+	h.want(oldVersions, corev1.ConditionFalse, edgev1.ReasonFetchFailed, "kubelet v1.34.2: no artefact store is configured")
+	if !strings.Contains(h.config, "maxPods: 50") {
+		t.Fatalf("kubelet config not applied: %q", h.config)
+	}
+	if err := os.WriteFile(h.agent().path(Kubelet, newVersions.Kubelet), nil, 0o755); err != nil { // by hand
+		t.Fatal(err)
+	}
+	reconcile()
+	h.want(oldVersions, corev1.ConditionFalse, edgev1.ReasonFetchFailed, "2k8s-kube-api 0.9.0: no artefact store is configured")
+}
+
 func TestSelfRollbackByTheTimer(t *testing.T) {
 	h := newHost(t, &newTarget)
 	old := h.agent()
@@ -388,8 +411,8 @@ func TestSelfRollbackByTheTimer(t *testing.T) {
 	if err := old.Reconcile(t.Context()); err != nil || h.linked(KubeAPI) != newVersions.KubeAPI {
 		t.Fatal("the old process undid its own restart")
 	}
-	if len(h.timer) != 2 || h.timer[0] != filepath.Join(h.dir, "bin", "2k8s-kube-api-0.8.0") || h.timer[1] != RollbackCommand ||
-		h.timerAt.Sub(h.clk.Now()) != 5*time.Minute {
+	argv := []string{filepath.Join(h.dir, "bin", "2k8s-kube-api-0.8.0"), RollbackCommand, "-" + DirFlag, h.dir}
+	if !slices.Equal(h.timer, argv) || h.timerAt.Sub(h.clk.Now()) != 5*time.Minute {
 		t.Fatalf("timer %v at %v", h.timer, h.timerAt)
 	}
 	// The new binary crashes at its start; the timer runs the old one's rollback.
