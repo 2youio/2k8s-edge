@@ -27,7 +27,7 @@ jobs:
       - run: test -z "$(gofmt -l . | tee /dev/stderr)"
       - run: go vet ./...
       - run: go test -race -count=1 ./...
-      - run: shellcheck hack/*.sh
+      - run: shellcheck hack/*.sh deploy/node/*.sh tests/cluster/*.sh
       - run: hack/publish_test.sh
       - name: Build the release's files and the image
         run: |
