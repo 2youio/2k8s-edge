@@ -27,7 +27,7 @@
 
 ## 5. On a cluster
 
-- [x] 5.1 CI (kind 1.32, KubeEdge v1.23.1), one node: a conversion that fails with edgecore untouched, a conversion, a revert, another conversion; labels, site and DaemonSets after each, `exec` and `logs` after the conversions. The job may still fail without failing the run
+- [x] 5.1 CI (kind 1.32, KubeEdge v1.23.1), one node: a conversion that fails with edgecore untouched, a conversion, a revert, another conversion; labels, site and DaemonSets after each, `exec` and `logs` after the conversions.
 - [ ] 5.2 A site with nodes of both kinds: both see the same endpoints before and after a conversion and a revert
 - [ ] 5.3 A reboot of the host in the middle of a switch (`TestPowerCuts` cuts the script at each step)
-- [ ] 5.4 The CI job becomes a required one
+- [x] 5.4 The CI job is a required one
