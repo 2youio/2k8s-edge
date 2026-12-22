@@ -1,5 +1,5 @@
 # The edge DaemonSets' own API priority level (S4): a reconnect storm of edges
-# queues here and never starves core controllers. Applied by the core install.
+# queues here and never starves core controllers.
 apiVersion: flowcontrol.apiserver.k8s.io/v1
 kind: PriorityLevelConfiguration
 metadata:
@@ -34,6 +34,8 @@ spec:
           serviceAccount: {namespace: kube-system, name: kube-proxy-edge}
         - kind: ServiceAccount
           serviceAccount: {namespace: kube-system, name: coredns-edge}
+        - kind: ServiceAccount
+          serviceAccount: {namespace: kube-system, name: cni-edge}
         - kind: ServiceAccount
           serviceAccount: {namespace: kube-system, name: calico-node-edge}
       resourceRules:

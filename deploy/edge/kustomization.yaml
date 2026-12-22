@@ -1,0 +1,40 @@
+# What an edge node needs beside the kubelet, for clusters whose own CNI, kube-proxy and DNS do not
+# run on edge nodes: see docs/install.md. Nothing here knows more than its own node and Services.
+resources:
+  - ../apf
+  - cni.yaml
+  - kube-proxy.yaml
+  - coredns.yaml
+patches:
+  # In-cluster clients find 2k8s-kube-api on their node, which answers without the core too.
+  - target: {kind: DaemonSet}
+    patch: |
+      - op: add
+        path: /spec/template/spec/volumes/-
+        value:
+          name: api
+          projected:
+            sources:
+              # With this lifetime the apiserver takes a token for a year: a node may be offline.
+              - serviceAccountToken: {path: token, expirationSeconds: 3607}
+              - configMap: {name: 2k8s-kube-api-ca, items: [{key: ca.crt, path: ca.crt}]}
+              - downwardAPI: {items: [{path: namespace, fieldRef: {fieldPath: metadata.namespace}}]}
+      # With 1, one node that is offline would stop an update.
+      - op: add
+        path: /spec/updateStrategy
+        value: {rollingUpdate: {maxUnavailable: 10%}}
+      - op: add
+        path: /spec/template/spec/automountServiceAccountToken
+        value: false
+      - op: add
+        path: /spec/template/spec/hostNetwork
+        value: true
+      - op: add
+        path: /spec/template/spec/priorityClassName
+        value: system-node-critical
+      - op: add
+        path: /spec/template/spec/nodeSelector
+        value: {capability.2you.io/edge-agent: 2k8s-edge}
+      - op: add
+        path: /spec/template/spec/tolerations
+        value: [{operator: Exists}]

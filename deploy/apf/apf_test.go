@@ -35,7 +35,7 @@ func TestFlowSchemaManifest(t *testing.T) {
 	if q := pl.Spec.Limited.LimitResponse.Queuing; q.HandSize*q.QueueLengthLimit < 2000 {
 		t.Fatalf("one ServiceAccount queues only %d requests", q.HandSize*q.QueueLengthLimit)
 	}
-	want := map[string]bool{"kube-proxy-edge": true, "coredns-edge": true, "calico-node-edge": true}
+	want := map[string]bool{"kube-proxy-edge": true, "coredns-edge": true, "cni-edge": true, "calico-node-edge": true}
 	for _, rule := range fs.Spec.Rules {
 		for _, s := range rule.Subjects {
 			if s.Kind != flowcontrolv1.SubjectKindServiceAccount || s.ServiceAccount.Namespace != "kube-system" {
