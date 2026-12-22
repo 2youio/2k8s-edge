@@ -22,6 +22,7 @@ import (
 
 	"github.com/2youio/2k8s-edge/internal/agent"
 	"github.com/2youio/2k8s-edge/internal/kubeapi/cache"
+	"github.com/2youio/2k8s-edge/internal/kubeapi/discovery"
 	"github.com/2youio/2k8s-edge/internal/kubeapi/upstream"
 	"github.com/2youio/2k8s-edge/internal/logs"
 	"github.com/2youio/2k8s-edge/internal/tunnel"
@@ -129,6 +130,7 @@ func serve(ctx context.Context, args []string) error {
 	apiserver := &url.URL{Scheme: "https", Host: *apiserverName}
 	transport := upstream.Transport(tun, &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: apiserverPool, ServerName: *apiserverName})
 	kubeletTransport := cache.KubeletTransport(kubelet, transport)
+	docs := discovery.New(discovery.Config{Store: store, Tunnel: tun.State})
 	c, err := cache.New(cache.Config{
 		Server:           apiserver,
 		Transport:        transport,
@@ -136,6 +138,7 @@ func serve(ctx context.Context, args []string) error {
 		KubeletName:      cache.CommonName(kubelet),
 		Store:            store,
 		Offline:          func() bool { return tun.DownFor() > offlineAfter },
+		NonResource:      docs.Serve,
 	})
 	if err != nil {
 		return err
@@ -150,9 +153,10 @@ func serve(ctx context.Context, args []string) error {
 			health: healthChecks(*kubeletHealth, ln.Addr().String(), kubelet), releases: releases,
 		})
 	})
+	wg.Go(func() { docs.Run(agentCtx, c) })
 	defer wg.Wait()
 	defer stopAgent()
-	srv := &http.Server{Handler: c, TLSConfig: servingTLS, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
+	srv := &http.Server{Handler: withHealth(c, store, tun), TLSConfig: servingTLS, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
 	srv.RegisterOnShutdown(c.EndWatches)
 	return serveHTTP(ctx, ln, srv)
 }

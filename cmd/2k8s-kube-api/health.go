@@ -1,0 +1,56 @@
+package main
+
+import (
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/2youio/2k8s-edge/internal/kubeapi/cache"
+	"github.com/2youio/2k8s-edge/internal/tunnel"
+)
+
+// withHealth answers /healthz, /livez and /readyz, in the apiserver's format and to
+// anyone, and leaves all else to next. The tunnel is shown but fails nothing: the node
+// works without it.
+func withHealth(next http.Handler, store *cache.Store, tun *tunnel.Client) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/healthz", "/livez", "/readyz":
+		default:
+			next.ServeHTTP(w, r)
+			return
+		}
+		var out strings.Builder
+		result, code := "passed", http.StatusOK
+		if err := store.Ping(); err != nil {
+			fmt.Fprintf(&out, "[-]cache failed: %v\n", err)
+			result, code = "failed", http.StatusInternalServerError
+		} else {
+			out.WriteString("[+]cache ok\n")
+		}
+		if d := tun.DownFor(); d > 0 {
+			fmt.Fprintf(&out, "[-]tunnel down for %s (does not fail the check)\n", d.Round(time.Second))
+		} else {
+			out.WriteString("[+]tunnel ok\n")
+		}
+		fmt.Fprintf(&out, "%s check %s\n", r.URL.Path[1:], result)
+		body := out.String()
+		if code == http.StatusOK && !r.URL.Query().Has("verbose") {
+			body = "ok"
+		}
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.WriteHeader(code)
+		_, _ = w.Write([]byte(body))
+	})
+}
+
+// noCache asks the local listener for the apiserver's own answer, not a stored one.
+type noCache struct{ http.RoundTripper }
+
+func (t noCache) RoundTrip(r *http.Request) (*http.Response, error) {
+	r = r.Clone(r.Context())
+	r.Header.Set("Cache-Control", "no-cache")
+	return t.RoundTripper.RoundTrip(r)
+}

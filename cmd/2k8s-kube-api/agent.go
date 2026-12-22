@@ -111,10 +111,10 @@ func awaitNode(ctx context.Context, cert certLoader) (node string, err error) {
 }
 
 // healthChecks tells the agent how the kubelet and this process are: for the latter, whether
-// a request of the kubelet's gets through to the apiserver and back.
+// a request of the kubelet's gets through to the apiserver and back, and is not answered here.
 func healthChecks(kubeletURL, listen string, cert certLoader) agent.Health {
 	return agent.HTTPHealth{
-		Client: &http.Client{Transport: &http.Transport{
+		Client: &http.Client{Transport: noCache{&http.Transport{
 			DisableKeepAlives: true,
 			TLSClientConfig: &tls.Config{
 				InsecureSkipVerify: true, // it is this process, on loopback
@@ -122,7 +122,7 @@ func healthChecks(kubeletURL, listen string, cert certLoader) agent.Health {
 					return cert()
 				},
 			},
-		}},
+		}}},
 		URLs: map[agent.Component]string{
 			agent.Kubelet: kubeletURL,
 			agent.KubeAPI: "https://" + listen + "/version",

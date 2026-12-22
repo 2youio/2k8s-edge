@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -399,9 +400,65 @@ func TestHealthChecks(t *testing.T) {
 	if err := h.Healthy(t.Context(), agent.Kubelet); err != nil {
 		t.Fatal(err)
 	}
+	// Offline the cache answers /version, but an upgrade needs a way to the apiserver.
+	kubeletCert, err := tunnel.KeyPairLoader(e.kubeletCert(), e.kubeletCert())()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dc := e.client("", kubeletCert).Discovery()
+	if _, err := dc.ServerVersion(); err != nil {
+		t.Fatal(err)
+	}
+	e.stopHub()
+	time.Sleep(offlineAfter + time.Second)
+	if _, err := dc.ServerVersion(); err != nil {
+		t.Errorf("/version offline: %v", err)
+	}
+	if h.Healthy(t.Context(), agent.KubeAPI) == nil {
+		t.Error("healthy without a tunnel")
+	}
 	stop()
 	if h.Healthy(t.Context(), agent.KubeAPI) == nil {
 		t.Fatal("healthy when stopped")
+	}
+}
+
+func TestDiscoveryAndHealthOffline(t *testing.T) {
+	e := newEdge(t)
+	stop := e.start()
+	dc := e.client(saToken, nil).Discovery()
+	_, want, err := dc.ServerGroupsAndResources()
+	if err != nil || len(want) == 0 {
+		t.Fatalf("%v %v", want, err)
+	}
+	get := func(path string) string { // with no credentials
+		t.Helper()
+		c := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: e.edgeCA.Pool()}, DisableKeepAlives: true}}
+		resp, err := c.Get("https://" + e.addr + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.Status + " " + string(b)
+	}
+	if got := get("/readyz?verbose"); !strings.Contains(got, "[+]cache ok\n[+]tunnel ok\n") {
+		t.Errorf("online: %s", got)
+	}
+	e.stopHub()
+	stop()
+	e.start()
+	time.Sleep(offlineAfter + time.Second)
+	if _, got, err := dc.ServerGroupsAndResources(); err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("after a restart offline: %v %v", got, err)
+	}
+	for _, p := range []string{"/healthz", "/livez", "/readyz"} {
+		if got := get(p); got != "200 OK ok" {
+			t.Errorf("%s offline: %s", p, got)
+		}
+	}
+	if got := get("/readyz?verbose"); !strings.HasPrefix(got, "200 OK") || !strings.Contains(got, "[-]tunnel down for ") {
+		t.Errorf("offline: %s", got)
 	}
 }
 
