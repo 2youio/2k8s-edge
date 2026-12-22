@@ -90,10 +90,15 @@ the last 10 minutes nobody counts. From a count of 0 on, `2k8s-hub` leaves the `
 
 ## Limits
 
-- The host needs systemd and containerd with the systemd cgroup driver, for both kubelets.
-- `/var/lib/2k8s-edge-convert` on the host keeps `edgecore`'s binary, unit, config and certificates for a revert.
-  Files that its config names elsewhere are not saved. When no revert is wanted any more, delete `saved` in it, and
-  nothing else: the rest says which kubelet may start.
+- The host needs systemd, and containerd as `containerd.service`.
+- With `cgroupDriver` in the kubelet's config, containerd must have the same. If it has not, the switch changes
+  `SystemdCgroup` in its config and restarts it, and a revert or a failure gives the old config back. A host is
+  refused, before anything is changed there, when containerd has containers of others too, such as Docker's, or when
+  the setting is in an imported file or in a config of version 1. What you change in the config later stays
+  after a revert.
+- `/var/lib/2k8s-edge-convert` on the host keeps `edgecore`'s binary, unit, config and certificates for a revert, and
+  containerd's config. Files that its config names elsewhere are not saved. When no revert is wanted any more,
+  delete `saved` in it, and nothing else: the rest says which kubelet may start.
 - A revert works as long as the certificate of `edgecore` is valid; nothing renews it meanwhile.
 - After a reboot in the middle of a conversion, parts of the new node stay on the host until the next switch. If
   2k8s-edge's own DaemonSets had started, one is `/etc/cni/net.d/10-2k8s-edge.conflist`, which containerd would use:

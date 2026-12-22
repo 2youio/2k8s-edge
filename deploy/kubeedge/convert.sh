@@ -3,6 +3,7 @@
 #
 #   convert.sh convert|revert     in the pod of the Job that 2k8s-hub makes
 #   convert.sh switch|settle ...  on the host, in a unit of its own that outlives the pod
+#   convert.sh recover            on the host, at the first start after a reboot half way
 #
 # The file "converted" says which of the two the host runs. It changes in one step, at the end:
 # before it, everything that ends the switch, a reboot too, leaves the host with what it had.
@@ -26,6 +27,7 @@ converted=$ROOT$dir/converted
 cni=$ROOT/etc/cni/net.d/10-2k8s-edge.conflist
 own=$ROOT$dir/own
 unsettled=$ROOT$dir/unsettled # guards are there, and settle has not ended
+ctr=$ROOT$dir/containerd      # with "path" if containerd's config is another for each side
 settle_time=300
 prepared=
 
@@ -148,7 +150,7 @@ END
 
 # put_guards lets only one side start: the one that "converted" names, or during a switch the
 # one in $run. Of the conditions with a "|", one is enough. The first start after a reboot
-# half way does what settle could not: forget, and drop the token.
+# half way does what settle could not.
 put_guards() {
     : >"$unsettled"
     put_guard edgecore.service to-2k8s-edge "!$dir/converted" to-kubeedge
@@ -168,8 +170,14 @@ ConditionPathExists=|$3
 ConditionPathExists=|$run/$4
 
 [Service]
-ExecStartPre=-/bin/sh -c '[ -e $ROOT$run ] || [ ! -e $unsettled ] || rm -f $kubelet_dir/cpu_manager_state $kubelet_dir/memory_manager_state $files/token $ROOT/etc/2k8s-kube-api/bootstrap-token $unsettled'
+ExecStartPre=-/bin/sh -c '[ -e $ROOT$run ] || [ ! -e $unsettled ] || sh $files/convert.sh recover'
 END
+}
+
+recover() {
+    if [ -e "$converted" ]; then (use_containerd new) || :; else old_containerd; fi
+    forget
+    rm -f "$files/token" "$ROOT/etc/2k8s-kube-api/bootstrap-token" "$unsettled"
 }
 
 drop_guards() {
@@ -202,15 +210,159 @@ forget() { rm -f "${kubelet_dir:?}/cpu_manager_state" "${kubelet_dir:?}/memory_m
 
 clean_new() { sh "$files/join.sh" reset --keep-pods; }
 
-show() { systemctl show -p "$1" edgecore.service | sed "s/^$1=//"; }
+show() { systemctl show -p "$1" "${2:-edgecore.service}" | sed "s/^$1=//"; }
+
+binary_of() { show ExecStart "$1" | sed -n 's/^{ path=\([^ ;]*\) .*/\1/p'; }
+config_of() { show ExecStart "$1" | sed -n 's/.* -\{1,2\}c\(onfig\)\{0,1\}[= ]\([^ ;]*\).*/\2/p'; }
+why() { [ ! -s "$files/err" ] || printf ': %s' "$(tail -n 1 "$files/err")"; }
+
+# --- containerd's cgroup driver, which must be that of the kubelet ---
+
+# drivers prints "<runtime> <driver>" for each runtime of a config that runs runc, by what
+# containerd itself makes of the config, its defaults and its imports.
+drivers() {
+    "$containerd" --config "$1" config dump 2>"$files/err" | awk '
+        /^[ \t]*\[/ {
+            gsub(/["\047 \t]/, ""); name = ""
+            if (sub(/^.*\.containerd\.runtimes\./, "") && sub(/\].*$/, "")) name = $0
+            options = sub(/\.options$/, "", name)
+            next
+        }
+        name == "" { next }
+        !options && $1 == "runtime_type" && $3 ~ /io\.containerd\.runc\.v[12]/ { runc[name] = 1 }
+        options && $1 == "SystemdCgroup" && $3 == "true" { systemd[name] = 1 }
+        END { for (n in runc) print n, (n in systemd ? "systemd" : "cgroupfs") }'
+}
+
+# with_driver prints a config with another driver for its runtimes; drivers says whether it took.
+with_driver() { # <config> <driver> <runtimes>
+    version=$(sed -n 's/^version *= *\([0-9]*\).*/\1/p' "$1")
+    awk -v names="$3" -v on="$([ "$2" = systemd ] && echo true || echo false)" -v version="$version" '
+        function set(header) { print header; print "  SystemdCgroup = " on }
+        BEGIN {
+            split(names, list); for (i in list) wanted[list[i]] = 1
+            q = "\""; plugin = version == 3 ? "io.containerd.cri.v1.runtime" : "io.containerd.grpc.v1.cri"
+        }
+        /^[ \t]*\[/ {
+            tables = 1; options = 0; header = $0; sub(/[ \t]*#.*$/, "", header)
+            name = header; gsub(/["\047 \t]/, "", name)
+            if (sub(/^.*\.containerd\.runtimes\./, "", name) && sub(/\]$/, "", name)) {
+                if (sub(/\.options$/, "", name)) {
+                    if (name in wanted) { options = 1; done[name] = 1; set($0); next }
+                } else if (name in wanted) table[name] = header
+            }
+        }
+        options && /^[ \t]*SystemdCgroup[ \t]*=/ { next }
+        { print }
+        END {
+            if (version == "" && !tables) print "version = 2" # else it is 1, and drivers will tell
+            for (n in wanted) if (!(n in done)) {
+                if (!(n in table)) {
+                    table[n] = "[plugins." q plugin q ".containerd.runtimes." q n q "]"
+                    print table[n]; print "  runtime_type = " q "io.containerd.runc.v2" q
+                }
+                sub(/\]$/, ".options]", table[n]); set(table[n])
+            }
+        }' "$1"
+}
+
+# containerd_unit finds containerd and its config.
+containerd_unit() {
+    containerd=$ROOT$(binary_of containerd.service)
+    [ -n "${containerd#"$ROOT"}" ] || die "cannot tell the cgroup driver of containerd: the host has no containerd.service"
+    config=$(config_of containerd.service)
+    config=$ROOT${config:-/etc/containerd/config.toml}
+    [ ! -L "$config" ] || config=$(readlink -f "$config")
+}
+
+# other_driver makes $ctr/<to> of $ctr/<from>, for another driver. Next to the config, as this may
+# import files by names that start there.
+other_driver() { # <from> <to> <driver> <drivers of from>
+    mkdir -p "$(dirname "$config")"
+    trial=$config.2k8s-edge
+    if [ -e "$ctr/$1" ]; then cp -p "$ctr/$1" "$trial"; else : >"$trial"; fi
+    names=$(echo "$4" | awk -v d="$3" 'NF && $2 != d { printf "%s ", $1 }')
+    cp -p "$trial" "$ctr/$2.new"
+    with_driver "$trial" "$3" "$names" >"$ctr/$2.new"
+    cat "$ctr/$2.new" >"$trial"
+    got=$(drivers "$trial")
+    rm -f "$trial"
+    if [ -z "$got" ] || echo "$got" | grep -qv " $3\$"; then
+        rm -f "$ctr/$2.new"
+        die "cannot give containerd the cgroup driver $3 in ${config#"$ROOT"}: set SystemdCgroup for all runtimes there, or in what it imports$(why)"
+    fi
+    mv -f "$ctr/$2.new" "$ctr/$2"
+}
+
+ask_ctr() { ctr "$@" || die "cannot tell what uses containerd: ctr fails"; }
+
+# plan_containerd prepares the config for the kubelet, if edgecore's has another driver. It
+# changes nothing, and refuses when containerd is not this node's alone: it must be restarted.
+plan_containerd() {
+    driver=$(sed -n 's/^cgroupDriver: *"\{0,1\}\([a-z]*\).*/\1/p' "$files/kubelet-config.yaml")
+    old_containerd # what a failure has left
+    [ ! -e "$ctr" ] || die "containerd still has the config of another try"
+    [ -n "$driver" ] || return 0 # the kubelet's own choice
+    containerd_unit
+    trial=$config
+    [ -e "$config" ] || { trial=$files/none.toml && : >"$trial"; }
+    now=$(drivers "$trial")
+    [ -n "$now" ] || die "cannot tell the cgroup driver of containerd$(why)"
+    echo "$now" | grep -qv " $driver\$" || return 0
+    log "containerd's cgroup driver is not $driver"
+    PATH=$PATH:$(dirname "$containerd")
+    namespaces=$(ask_ctr namespaces list -q)
+    for ns in $namespaces; do
+        [ "$ns" != k8s.io ] || continue
+        others=$(ask_ctr -n "$ns" containers list -q)
+        [ -z "$others" ] || die "containerd needs a restart for the cgroup driver $driver, but has containers of others, in the namespace $ns"
+    done
+    mkdir "$ctr"
+    [ ! -e "$config" ] || cp -p "$config" "$ctr/old"
+    echo "$config" >"$ctr/path" # after "old": without that, there was no config
+    other_driver old new "$driver" "$now"
+}
+
+# plan_containerd_back keeps what was changed in the config since the conversion.
+plan_containerd_back() {
+    [ -e "$ctr/path" ] || return 0
+    containerd_unit
+    [ "$config" = "$(cat "$ctr/path")" ] || die "containerd has another config now: ${config#"$ROOT"}"
+    ! cmp -s "$config" "$ctr/new" || return 0
+    [ -e "$config" ] || die "containerd's config ${config#"$ROOT"} is gone"
+    now=$(drivers "$config")
+    driver=cgroupfs
+    ! echo "$now" | grep -q ' cgroupfs$' || driver=systemd
+    cp -p "$config" "$ctr/now"
+    other_driver now old "$driver" "$now"
+    mv -f "$ctr/now" "$ctr/new"
+}
+
+# use_containerd gives containerd the config of a side; its containers run on.
+use_containerd() { # old|new
+    [ -e "$ctr/path" ] || return 0
+    config=$(cat "$ctr/path")
+    rm -f "${config:?}.2k8s-edge"
+    if [ -e "$ctr/$1" ]; then
+        ! cmp -s "$ctr/$1" "$config" || return 0
+        { cp -p "$ctr/$1" "$config.2k8s-edge" && sync && mv -f "$config.2k8s-edge" "$config"; } || die "cannot write ${config#"$ROOT"}"
+    else
+        [ -e "$config" ] || return 0
+        rm -f "${config:?}"
+    fi
+    sync
+    systemctl restart containerd.service || die "containerd does not start with the cgroup driver of the $1 kubelet"
+}
+
+# ---
 
 # save copies what edgecore needs to start: KubeEdge's files may be cleaned up later.
 save() {
     fragment=$(show FragmentPath)
     [ -n "$fragment" ] || die "edgecore.service has no unit file"
-    binary=$(show ExecStart | sed -n 's/^{ path=\([^ ;]*\) .*/\1/p')
+    binary=$(binary_of edgecore.service)
     [ -n "$binary" ] || die "edgecore.service does not tell its binary"
-    config=$(show ExecStart | sed -n 's/.*--config[= ]\([^ ;]*\).*/\1/p')
+    config=$(config_of edgecore.service)
     config=${config:-/etc/kubeedge/config/edgecore.yaml}
     [ -r "$ROOT$config" ] || die "edgecore has no config $config"
     db=$(sed -n 's/^ *dataSource: *"\{0,1\}\([^" ]*\).*/\1/p' "$ROOT$config" | head -n 1)
@@ -260,7 +412,7 @@ try() { # <what fails> <file> <command> ...
     shift 2
     HTTPS_PROXY=$(value HTTPS_PROXY "$values") NO_PROXY=$(value NO_PROXY "$values") "$@" 2>"$files/err" || {
         cat "$files/err" >&2
-        die "$what: $(tail -n 1 "$files/err")"
+        die "$what$(why)"
     }
     cat "$files/err" >&2
 }
@@ -272,6 +424,7 @@ convert() { # <until> <kubelet version>
     # With edgecore still at work.
     try "this host cannot join" "$files/values" "$kube_api" check --hub-url="$hub_url" --hub-ca="$files/hub-ca.crt" \
         --cert=/nonexistent --key=/nonexistent --bootstrap-token-file="$files/token"
+    plan_containerd
     save
     clean_new # what a switch that a reboot ended has left
     rm -f "$converted"
@@ -282,6 +435,7 @@ convert() { # <until> <kubelet version>
     put_guards
     stop_edgecore
     forget
+    use_containerd new
     JOIN_TIMEOUT=$(seconds_left "$1")
     export JOIN_TIMEOUT
     try "join" "$files/values" sh "$files/join.sh" -f "$files/values"
@@ -297,6 +451,7 @@ revert() { # <until>
     if ! [ -e "$converted" ] || ! [ -s "$saved/paths" ]; then
         die "this host was not converted from KubeEdge"
     fi
+    plan_containerd_back
     env=$ROOT/opt/2k8s-edge/etc/node.env
     : >"$ROOT$run/to-kubeedge"
     restore
@@ -304,6 +459,7 @@ revert() { # <until>
     systemctl enable --quiet edgecore.service || die "cannot enable edgecore"
     stop_new
     forget
+    use_containerd old
     systemctl start edgecore.service || die "edgecore does not start"
     left=$(seconds_left "$1")
     # Not through edgecore's own API: that needs a token.
@@ -332,7 +488,9 @@ settle() {
         else
             settle_edgecore
         fi
-    fi # else nothing was changed
+    elif [ ! -e "$converted" ]; then
+        old_containerd # nothing was changed but the plan for it
+    fi
     printf '%s\n' "$result" >"$ROOT$dir/result"
     rm -rf "${ROOT}${run:?}" "${files:?}"
     rm -f "$ROOT$dir/reason"
@@ -351,6 +509,7 @@ settle_new() {
         (stop_edgecore) || :
         rm -f "$ROOT$run/to-kubeedge"
         forget
+        (use_containerd new) || :
     fi
     # shellcheck disable=SC2086
     start_steady $new_units || unsteady "kubelet or 2k8s-kube-api"
@@ -360,6 +519,10 @@ settle_new() {
     drop_guards $new_units
 }
 
+old_containerd() {
+    if (use_containerd old); then rm -rf "${ctr:?}"; fi
+}
+
 settle_edgecore() {
     if [ -e "$ROOT$run/to-2k8s-edge" ]; then
         log "going back to edgecore"
@@ -367,6 +530,7 @@ settle_edgecore() {
         rm -f "$ROOT$run/to-2k8s-edge"
         forget
     fi
+    old_containerd
     # Of the DaemonSets that had started; containerd would go on with this network.
     [ ! -e "$own-cni" ] || rm -f "$cni" "$own-cni"
     [ ! -e "$own-dns" ] || {
@@ -382,7 +546,7 @@ settle_edgecore() {
 src=$(cd -- "$(dirname -- "$0")" && pwd)
 case ${1:-} in
 convert | revert) pod "$1" ;;
-switch | settle)
+switch | settle | recover)
     exec 2>>"$ROOT$dir/log" >&2
     "$@"
     ;;

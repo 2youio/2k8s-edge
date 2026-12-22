@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -43,6 +44,7 @@ may_start() {
 	[ -z "$any" ] || [ -n "$one" ]
 }
 start() {
+	[ $1 != containerd.service ] || { driver >$s/driver; : >$s/active-$1; return; }
 	case $1 in edgecore.service) f=$(cat $s/fragment) ;; *) f=/etc/systemd/system/$1 ;; esac
 	[ -e "$R$f" ] || [ -e "$R/etc/systemd/system/$1" ] || exit 5
 	may_start $1 || return 0
@@ -50,6 +52,9 @@ start() {
 		[ ! -e "$f" ] || eval "$(sed -n 's/^ExecStartPre=-//p' "$f")"
 	done
 	[ ! -e $s/broken-$1 ] || return 0
+	case $1 in edgecore.service) [ "$(cat $s/driver)" = "$(cat $s/edgecore-driver)" ] || return 0 ;;
+	kubelet.service) [ "$(cat $s/driver)" = systemd ] || return 0 ;;
+	esac
 	case $1 in edgecore.service | kubelet.service) # each refuses the state of the other
 		f=$R/var/lib/kubelet/cpu_manager_state
 		[ ! -e $f ] || [ "$(cat $f)" = $1 ] || return 0
@@ -64,6 +69,9 @@ start() {
 	if [ -e $s/active-edgecore.service ] && { [ -e $s/active-kubelet.service ] || [ -e $s/active-2k8s-kube-api.service ]; }; then
 		echo "both run" >>$R/calls
 	fi
+}
+driver() {
+	$R/usr/bin/containerd --config $R/etc/containerd/config.toml config dump | grep -q 'SystemdCgroup = false' && echo cgroupfs || echo systemd
 }
 cmd=$1; shift
 case $* in *--wait*) echo "Failed to connect to bus: No such file or directory" >&2; exit 1 ;; esac # there is no D-Bus
@@ -83,6 +91,10 @@ restart | start)
 	esac
 	for u in $units; do start $u; done ;;
 show)
+	case $* in *containerd.service*)
+		[ ! -e $R/usr/bin/containerd ] || echo "ExecStart={ path=/usr/bin/containerd ; argv[]=/usr/bin/containerd ; ignore_errors=no ; pid=1 }"
+		exit 0 ;;
+	esac
 	[ -e "$R$(cat $s/fragment)" ] && f=$(cat $s/fragment) || f=
 	[ -n "$f" ] || [ ! -e $R/etc/systemd/system/edgecore.service ] || f=/etc/systemd/system/edgecore.service
 	case $* in
@@ -121,6 +133,34 @@ l=$CONVERT_TEST_ROOT/state/link-$3
 case $2 in show) [ -e "$l" ] ;; delete) rm "$l" ;; esac
 `
 
+// containerd prints what it makes of a config: its defaults, unless that has runtimes.
+const containerd = `#!/bin/sh
+[ ! -e "$2.broken" ] || { echo "bad TOML" >&2; exit 1; }
+imports=$(dirname $2)/import.toml
+if [ -e $imports ]; then cat $imports
+elif grep -q '\.runtimes\.' "$2"; then cat "$2"
+else cat <<END
+version = 3
+[plugins.'io.containerd.cri.v1.runtime'.containerd]
+  default_runtime_name = 'runc'
+  [plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes]
+    [plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.runc]
+      runtime_type = 'io.containerd.runc.v2'
+      [plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.runc.options]
+        SystemdCgroup = false
+END
+fi
+`
+
+// ctr knows the containers of moby from a file.
+const ctr = `#!/bin/sh
+case $* in
+namespaces*) echo k8s.io; echo moby ;;
+"-n moby containers list -q") cat $CONVERT_TEST_ROOT/moby 2>/dev/null || : ;;
+*) exit 1 ;;
+esac
+`
+
 type host struct {
 	t         *testing.T
 	base      string
@@ -136,7 +176,7 @@ func newHost(t *testing.T) *host {
 	h := &host{t: t, base: t.TempDir()}
 	h.root, h.bin = filepath.Join(h.base, "root"), filepath.Join(h.base, "bin")
 	for name, script := range map[string]string{"systemctl": systemctl, "crash": crash, "nsenter": "#!/bin/sh\nshift 4\nexec \"$@\"\n",
-		"crictl": "#!/bin/sh\necho crictl >>$CONVERT_TEST_ROOT/calls\n", "sync": "#!/bin/sh\ncrash\n", "ip": ip} {
+		"crictl": "#!/bin/sh\necho crictl >>$CONVERT_TEST_ROOT/calls\n", "sync": "#!/bin/sh\ncrash\n", "ip": ip, "ctr": ctr} {
 		h.write("bin/"+name, script)
 	}
 	h.write("image/2k8s-kube-api", kubeAPI)
@@ -151,6 +191,7 @@ func newHost(t *testing.T) *host {
 		"inputs/token": token, "inputs/hub-ca.crt": pem + "hub", "inputs/cluster-ca.crt": pem + "cluster", "inputs/sums": "sums",
 		"etc/kubeedge/edgecore.service": "[Service]\n", "etc/kubeedge/certs/server.crt": "cert", "usr/local/bin/edgecore": "edgecore",
 		"etc/kubeedge/config/edgecore.yaml": "database:\n  dataSource: /var/lib/kubeedge/db/edge.db\n", "var/lib/kubeedge/db/edge.db": "pods",
+		"usr/bin/containerd": containerd, "state/driver": "cgroupfs", "state/edgecore-driver": "cgroupfs", "state/enabled-containerd.service": "",
 		"var/lib/kubelet/cpu_manager_state": "edgecore.service", "var/lib/kubelet/pods/a/etc-hosts": "", "dev/termination-log": "",
 		"state/fragment": "/etc/kubeedge/edgecore.service", "state/args": "", "state/active-edgecore.service": "", "state/enabled-edgecore.service": "",
 	} {
@@ -253,6 +294,9 @@ func (h *host) settled(side string) {
 	} else if h.exists("etc/systemd/system/kubelet.service.d") || h.exists("state/enabled-edgecore.service") {
 		h.t.Error("the kubelet still has a guard, or edgecore would start")
 	}
+	if h.exists("etc/containerd/config.toml.2k8s-edge") || side == "edgecore" && h.exists(work+"/containerd") {
+		h.t.Error("the other config of containerd is left")
+	}
 	if !h.exists("var/lib/kubelet/pods/a/etc-hosts") || strings.Contains(h.read("calls"), "crictl") {
 		h.t.Error("the pods were touched")
 	}
@@ -267,6 +311,7 @@ func (h *host) reboot() {
 		h.remove(strings.TrimPrefix(f, h.root+"/"))
 	}
 	enabled, _ := filepath.Glob(h.path("state/enabled-*"))
+	slices.Sort(enabled) // containerd first
 	for _, f := range enabled {
 		cmd := exec.Command(filepath.Join(h.bin, "systemctl"), "start", strings.TrimPrefix(filepath.Base(f), "enabled-"))
 		cmd.Env = append(os.Environ(), "PATH="+h.bin+":"+os.Getenv("PATH"), "CONVERT_TEST_ROOT="+h.root)
@@ -298,6 +343,104 @@ func TestConvertAndRevert(t *testing.T) {
 	}
 	h.must("convert")
 	h.settled("2k8s-edge")
+}
+
+const runtimes = `# ours
+version = 2
+[plugins."io.containerd.grpc.v1.cri".registry]
+  config_path = "/etc/containerd/certs.d"
+[plugins."io.containerd.grpc.v1.cri".containerd.runtimes.runc] # the default
+  runtime_type = "io.containerd.runc.v2"
+  [plugins."io.containerd.grpc.v1.cri".containerd.runtimes.runc.options]
+    BinaryName = "/usr/sbin/runc"
+    SystemdCgroup = false
+[plugins."io.containerd.grpc.v1.cri".containerd.runtimes.nvidia]
+  runtime_type = "io.containerd.runc.v2"
+[plugins."io.containerd.grpc.v1.cri".containerd.runtimes.kata]
+  runtime_type = "io.containerd.kata.v2"
+[proxy_plugins]
+`
+
+func TestCgroupDriver(t *testing.T) {
+	const config = "etc/containerd/config.toml"
+	for name, before := range map[string]string{"no config": "", "comments": "# nothing\n", "runtimes": runtimes} {
+		t.Run(name, func(t *testing.T) {
+			head, _, _ := strings.Cut(before, "[")
+			h := newHost(t)
+			if before != "" {
+				h.write("root/"+config, before)
+			}
+			h.must("convert")
+			h.settled("2k8s-edge")
+			got := h.read(config)
+			if strings.Contains(got, "= false") || !strings.HasPrefix(got, head) {
+				t.Errorf("config:\n%s", got)
+			}
+			if name == "runtimes" && (strings.Count(got, "SystemdCgroup = true") != 2 || !strings.Contains(got, "/usr/sbin/runc") || !strings.Contains(got, "certs.d")) {
+				t.Errorf("config:\n%s", got)
+			}
+			h.must("revert")
+			h.settled("edgecore")
+			if h.read(config) != before || h.exists(config) != (before != "") {
+				t.Errorf("not the config of before:\n%s", h.read(config))
+			}
+			h.must("convert")
+			// A change since then outlives the way back.
+			h.write("root/"+config, h.read(config)+"[debug]\n")
+			h.write("root/not-ready", "")
+			h.run("revert")
+			h.remove("not-ready")
+			h.settled("2k8s-edge")
+			h.must("revert")
+			h.settled("edgecore")
+			if got := h.read(config); !strings.Contains(got, "[debug]\n") || strings.Contains(got, "= true") {
+				t.Errorf("config:\n%s", got)
+			}
+		})
+	}
+}
+
+func TestCgroupDriverIsRight(t *testing.T) {
+	h := newHost(t)
+	h.write("root/etc/containerd/config.toml", `version = 2
+[plugins."io.containerd.grpc.v1.cri".containerd.runtimes.runc]
+  runtime_type = "io.containerd.runc.v2"
+  [plugins."io.containerd.grpc.v1.cri".containerd.runtimes.runc.options]
+    SystemdCgroup = true
+`)
+	h.write("root/state/driver", "systemd")
+	h.write("root/state/edgecore-driver", "systemd")
+	h.write("root/moby", "a")
+	h.must("convert")
+	if strings.Contains(h.read("calls"), "restart containerd") {
+		t.Error("containerd was restarted for nothing")
+	}
+	h.settled("2k8s-edge")
+	h.must("revert")
+	h.settled("edgecore")
+}
+
+func TestCgroupDriverRefused(t *testing.T) {
+	for want, prepare := range map[string]func(*host){
+		"containers of others, in the namespace moby": func(h *host) { h.write("root/moby", "a") },
+		"cannot give containerd the cgroup driver systemd in /etc/containerd/config.toml": func(h *host) {
+			h.write("root/etc/containerd/import.toml", runtimes)
+		},
+		"cannot tell the cgroup driver of containerd: bad TOML": func(h *host) { h.write("root/etc/containerd/config.toml.broken", "") },
+		"no containerd.service":                                 func(h *host) { h.remove("usr/bin/containerd") },
+	} {
+		t.Run(want, func(t *testing.T) {
+			h := newHost(t)
+			h.write("root/etc/containerd/config.toml", runtimes)
+			prepare(h)
+			if msg := h.run("convert"); !strings.Contains(msg, want) || strings.Contains(h.read("calls"), "systemctl stop") || h.read("etc/containerd/config.toml") != runtimes {
+				t.Errorf("%q", msg)
+			}
+			if h.side() != "edgecore" || h.exists("etc/containerd/config.toml.2k8s-edge") {
+				t.Error("something was changed")
+			}
+		})
+	}
 }
 
 func TestSwitchDoesNotStart(t *testing.T) {
