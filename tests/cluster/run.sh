@@ -425,10 +425,9 @@ step "pods reach their node's API as kubernetes.default"
 in_cluster_user() {
     [ "$(kubectl exec in-cluster -- kubectl auth whoami -o 'jsonpath={.status.userInfo.username}')" = system:serviceaccount:default:in-cluster ]
 }
-wait_for 60 in_cluster_user
-if kubectl -n default get configmap kube-root-ca.crt -o yaml | grep -q "$(on_edge sed -n 2p /var/lib/2k8s-kube-api/pki/pods-ca.crt)"; then
-    fail "the edge node's CA is in the cluster"
-fi
+wait_for 120 in_cluster_user # once the cluster has signed the node's certificate for it
+[ "$(kubectl exec client -- cat /var/run/secrets/kubernetes.io/serviceaccount/ca.crt)" = \
+    "$(kubectl -n default get configmap kube-root-ca.crt -o 'jsonpath={.data.ca\.crt}')" ] || fail "a pod's ca.crt is not the cluster's"
 # A neighbour that sends to the address through the edge's host is cut off before TLS begins (curl's 35 or 56).
 docker run --rm --network "$edge_net" --cap-add NET_ADMIN --user 0 --entrypoint sh "$curl_image" -c "
     ip route add 169.254.20.11 via $edge_ip || exit
@@ -451,7 +450,7 @@ kill "$forward"
 forward=
 
 step "what 2k8s-hub says of the cluster"
-for check in KubeletAccess NodeCertificates Authorization; do
+for check in KubeletAccess NodeCertificates PodCertificates Authorization; do
     wait_for 180 kubectl -n 2k8s-edge wait --for="condition=edge.2you.io/$check" pod -l app.kubernetes.io/name=2k8s-hub --timeout=5s
 done
 
