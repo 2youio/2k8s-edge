@@ -102,7 +102,7 @@ func (h *Handler) refresh(ctx context.Context, c *cache.Cache) error {
 	}
 	h.passes++
 	p := &pass{Handler: h, name: "pass " + strconv.Itoa(h.passes), failed: map[string]bool{}}
-	now := h.cfg.Now()
+	now := h.store.Online(h.cfg.Now())
 	var errs []error
 	for _, id := range ids {
 		err := errRefused

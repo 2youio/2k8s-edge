@@ -73,7 +73,7 @@ func (c *Cache) storedAnswer(cl *client, req *request) (runtime.Object, error) {
 
 // touch keeps sel from being pruned.
 func (c *Cache) touch(id Identity, sel selector) {
-	if err := c.cfg.Store.touch(string(id), sel.key(), c.now(), c.cfg.Retention/10); err != nil {
+	if err := c.cfg.Store.touch(string(id), sel.key(), c.usedNow(), c.cfg.Retention/10); err != nil {
 		c.cfg.Logf("cache: %s of %s: %v", sel.path(), id, err)
 	}
 }
@@ -100,7 +100,7 @@ func (c *Cache) storeRead(id Identity, sel selector, obj runtime.Object, base ui
 		return err
 	}
 	m := newMeta(sel, obj.GetObjectKind().GroupVersionKind(), rv)
-	r, err := c.cfg.Store.replace(string(id), sel.key(), m, []storedObject{o}, base, c.now())
+	r, err := c.cfg.Store.replace(string(id), sel.key(), m, []storedObject{o}, base, c.usedNow())
 	if err != nil {
 		c.cfg.Logf("cache: storing %s for %s: %v", sel.path(), id, err)
 	}

@@ -41,7 +41,8 @@ type Config struct {
 	// Retry is how long after a failed refresh the next one comes at first; it doubles
 	// up to Interval.
 	Retry time.Duration
-	// Retention is how long the documents of an identity that is gone stay stored.
+	// Retention is how long the documents of an identity that is gone stay stored, not counting
+	// the time offline.
 	Retention time.Duration
 	Logf      func(format string, args ...any)
 	Now       func() time.Time
@@ -201,7 +202,7 @@ func (h *Handler) fetch(ctx context.Context, cl cache.Caller, want record, backg
 	}
 	// Empty is how OpenAPI v3 fails. An older record of the same is stored again, to be the newest.
 	if doc.Size > 0 && (!doc.same(own) || own.Fetched < newest.Fetched) {
-		h.logStore(cl, want, h.store.put(cl.Identity(), doc, h.cfg.Now()))
+		h.logStore(cl, want, h.store.put(cl.Identity(), doc, h.store.Online(h.cfg.Now())))
 	}
 	return doc, nil, nil
 }

@@ -715,8 +715,15 @@ func TestRunRefreshes(t *testing.T) {
 func TestStoreBounds(t *testing.T) {
 	e := newEnv(t)
 	now := time.Now()
-	e.cfg.Now = func() time.Time { return now }
+	e.cfg.Now, e.cfg.Retention = func() time.Time { return now }, 3*time.Hour
 	e.restart()
+	pass := func(d time.Duration) {
+		t.Helper()
+		now = now.Add(d)
+		if err := e.h.store.SeenOnline(now); err != nil { // as the cache does
+			t.Fatal(err)
+		}
+	}
 	tok, id := token("a", "1"), cache.Identity(identityA)
 	for i := range maxVariants + 2 {
 		now = now.Add(time.Second)
@@ -728,19 +735,24 @@ func TestStoreBounds(t *testing.T) {
 	}
 
 	e.expect(http.StatusOK, token("b", "1"), apisPath)
-	now = now.Add(20 * 24 * time.Hour)
+	pass(2 * time.Hour)
 	e.refresh() // both are still there
-	now = now.Add(20 * 24 * time.Hour)
+	pass(2 * time.Hour)
 	e.restart()
 	e.get(tok, "/metrics")
 	e.refresh() // only a is
-	now = now.Add(20 * 24 * time.Hour)
+	pass(2 * time.Hour)
 	e.refresh()
 	if ids, err := e.h.store.identities(); err != nil || !slices.Equal(ids, []cache.Identity{id}) {
 		t.Errorf("after b's retention: %v %v", ids, err)
 	}
 	e.restart()
-	now = now.Add(40 * 24 * time.Hour)
+	pass(60 * 24 * time.Hour) // offline
+	e.refresh()
+	if ids, err := e.h.store.identities(); err != nil || len(ids) != 1 {
+		t.Errorf("after 60 days offline: %v %v", ids, err)
+	}
+	pass(2 * time.Hour)
 	e.refresh()
 	if ids, err := e.h.store.identities(); err != nil || len(ids) > 0 {
 		t.Errorf("identities left: %v %v", ids, err)

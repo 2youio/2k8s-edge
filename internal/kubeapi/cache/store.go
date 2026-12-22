@@ -13,6 +13,7 @@ import (
 	"runtime/debug"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	bolt "go.etcd.io/bbolt"
@@ -38,7 +39,8 @@ var (
 type Store struct {
 	db *bolt.DB
 	// crash ends the process on damage met while the file is in use.
-	crash func(any)
+	crash  func(any)
+	online atomic.Pointer[onlineTime]
 }
 
 // crash moves the file at path aside, for an empty start, and panics where no
@@ -215,7 +217,11 @@ func OpenStore(path string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Store{db: db, crash: crash(path)}, nil
+	s := &Store{db: db, crash: crash(path)}
+	if err := s.loadOnline(); err != nil {
+		return nil, errors.Join(err, s.Close())
+	}
+	return s, nil
 }
 
 // Close closes the file, marked as closed cleanly.

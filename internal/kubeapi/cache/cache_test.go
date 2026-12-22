@@ -932,9 +932,19 @@ func TestRestoredClusterReplacesNewerSet(t *testing.T) {
 	}
 }
 
+// passOnline lets d pass with the tunnel up.
+func (e *env) passOnline(clk *clocktesting.FakePassiveClock, d time.Duration) {
+	e.t.Helper()
+	for end := clk.Now().Add(d); clk.Now().Before(end); {
+		clk.SetTime(clk.Now().Add(pruneEvery))
+		if err := e.store.SeenOnline(clk.Now()); err != nil {
+			e.t.Fatal(err)
+		}
+	}
+}
+
 func TestPrune(t *testing.T) {
-	start := time.Now()
-	clk := clocktesting.NewFakePassiveClock(start)
+	clk := clocktesting.NewFakePassiveClock(time.Now())
 	e := newEnv(t, func(c *Config) { c.Retention, c.Now = 10*time.Hour, clk.Now })
 	tok := jwt(map[string]any{"sub": userA})
 	e.accept(tok, userA)
@@ -947,13 +957,13 @@ func TestPrune(t *testing.T) {
 	e.expect(http.StatusOK, e.token("kube-system:b"), configMaps)
 	w := e.watch(tok, "/api/v1/namespaces/default/pods?watch=1")
 
-	clk.SetTime(start.Add(6 * time.Hour))
+	e.passOnline(clk, 6*time.Hour)
 	e.expect(http.StatusOK, tok, configMaps+"/two") // renewed
 	e.cache.prune(e.cache.ctx)
 	if ms, _ := e.store.metas(userA); len(ms) != 4 {
 		t.Fatalf("pruned early: %+v", ms)
 	}
-	clk.SetTime(start.Add(12 * time.Hour))
+	e.passOnline(clk, 6*time.Hour)
 	e.cache.prune(e.cache.ctx)
 	var left []string
 	ms, err := e.store.metas(userA)
@@ -1290,9 +1300,8 @@ func TestListWithoutUsableVersion(t *testing.T) {
 }
 
 func TestPruneFreesSelectionsInMemory(t *testing.T) {
-	start := time.Now()
-	clk := clocktesting.NewFakePassiveClock(start)
-	e := newEnv(t, func(c *Config) { c.Now = clk.Now })
+	clk := clocktesting.NewFakePassiveClock(time.Now())
+	e := newEnv(t, func(c *Config) { c.Retention, c.Now = 10*time.Hour, clk.Now })
 	tok := jwt(map[string]any{"sub": userA})
 	e.accept(tok, userA)
 	e.expect(http.StatusOK, tok, configMaps)
@@ -1300,7 +1309,7 @@ func TestPruneFreesSelectionsInMemory(t *testing.T) {
 	if e.selections() != 1 {
 		t.Fatal("selection in use freed")
 	}
-	clk.SetTime(start.Add(100 * 24 * time.Hour))
+	e.passOnline(clk, 12*time.Hour)
 	e.cache.prune(e.cache.ctx)
 	if e.selections() != 0 {
 		t.Fatal("dropped selection kept in memory")

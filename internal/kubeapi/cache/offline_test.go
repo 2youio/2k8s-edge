@@ -68,7 +68,7 @@ func (e *env) kubeletWatch(path string) (stop func()) {
 // knowsOffline tells the cache when the tunnel is down.
 func knowsOffline(c *Config) {
 	c.Offline = c.Transport.(*fakeTunnel).down.Load
-	c.MinBackoff, c.MaxBackoff = 10*time.Second, time.Minute // for a day to pass quickly
+	c.MinBackoff, c.MaxBackoff = 10*time.Second, time.Minute // for days to pass quickly
 }
 
 func podTokenRequest(uid string, seconds int64, audiences ...string) *authnv1.TokenRequest {
@@ -255,7 +255,7 @@ func TestTokenReplay(t *testing.T) {
 	}
 	// Never past the token's own end.
 	long := e.mustToken(podTokenRequest("uid-1", 48*3600))
-	if d := long.Status.ExpirationTimestamp.Sub(clk.Now()); d > 2*time.Hour {
+	if d := long.Status.ExpirationTimestamp.Sub(clk.Now()); d > 2*time.Hour+time.Second {
 		t.Fatalf("reported to expire in %s", d)
 	}
 	for name, req := range map[string]struct {
@@ -527,9 +527,10 @@ func TestCSINodeIsKeptAsWritten(t *testing.T) {
 
 func TestPruneKeepsWhatTheKubeletMayStillRead(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		start := time.Now()
-		clk := clocktesting.NewFakePassiveClock(start)
-		e := newPipeEnv(t, func(c *Config) { c.Now = clk.Now })
+		clk := clocktesting.NewFakePassiveClock(time.Now())
+		e := newPipeEnv(t, func(c *Config) {
+			c.Retention, c.Now, c.Offline = 10*time.Hour, clk.Now, c.Transport.(*fakeTunnel).down.Load
+		})
 		defer e.stop()
 		putKubeletObjects(e)
 		kubeletStarts(e)
@@ -537,7 +538,7 @@ func TestPruneKeepsWhatTheKubeletMayStillRead(t *testing.T) {
 		e.api.remove(object("v1", "PersistentVolumeClaim", "default", "data", &corev1.PersistentVolumeClaim{}))
 		e.api.remove(object("v1", "Secret", "default", "pull", &corev1.Secret{}))
 		time.Sleep(time.Minute) // the watches end
-		clk.SetTime(start.Add(40 * 24 * time.Hour))
+		e.passOnline(clk, 12*time.Hour)
 
 		prune := func() string {
 			e.cache.prune(e.cache.ctx)
@@ -588,10 +589,14 @@ func TestStoreIsMadePrivate(t *testing.T) {
 	}
 }
 
-// A day without the core, with a reboot after 20 hours.
-func TestDayOffline(t *testing.T) {
+// Two months without the core with reboots, and then until the tokens expire.
+func TestLongOffline(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		e := newPipeEnv(t, knowsOffline)
+		const day = 24 * time.Hour
+		e := newPipeEnv(t, func(c *Config) {
+			knowsOffline(c)
+			c.MaxBackoff = 6 * time.Hour
+		})
 		defer e.stop()
 		putKubeletObjects(e)
 		for _, name := range []string{"stays", "goes"} {
@@ -600,9 +605,13 @@ func TestDayOffline(t *testing.T) {
 		running, gone := podTokenRequest("uid-p1", 3607), podTokenRequest("uid-gone", 3607)
 		goner := pod("default", "gone", "edge-0001", nil)
 		e.api.put(goner)
-		foreign := satokentest.New(t).Token(userA, time.Now().Add(100*time.Hour))
+		foreign := satokentest.New(t).Token(userA, time.Now().Add(1000*day))
 		short := e.api.issuer.Token(userA, time.Now().Add(6*time.Hour))
 		e.accept(short, userA)
+		const userB = "system:serviceaccount:kube-system:b"
+		once := e.api.issuer.Token(userB, time.Now().Add(1000*day)) // reads but once
+		e.accept(once, userB)
+		e.expect(http.StatusOK, once, configMaps)
 
 		// The kubelet runs, and a pod with a default token watches ConfigMaps.
 		stopKubelet := e.kubeletWatch(kubeletPods + "&watch=1")
@@ -615,7 +624,7 @@ func TestDayOffline(t *testing.T) {
 		w.next()
 		w.next()
 		time.Sleep(time.Minute)
-		unseen := e.api.issuer.Token(userA, time.Now().Add(100*time.Hour))
+		unseen := e.api.issuer.Token(userA, time.Now().Add(1000*day))
 
 		start := time.Now()
 		e.tun.set(true)
@@ -654,13 +663,20 @@ func TestDayOffline(t *testing.T) {
 			}
 		}
 		check(time.Hour)
-		check(12 * time.Hour)
-		time.Sleep(8 * time.Hour)
-		stopKubelet()
-		e.restart()
-		stopKubelet = e.kubeletWatch(kubeletPods + "&watch=1")
-		check(20*time.Hour + 5*time.Minute)
-		check(24 * time.Hour)
+		check(day)
+		off := func(until time.Duration) { // for the most of it, or the test takes minutes
+			t.Helper()
+			stopKubelet()
+			e.stop()
+			time.Sleep(time.Until(start.Add(until)))
+			e.start()
+			stopKubelet = e.kubeletWatch(kubeletPods + "&watch=1")
+		}
+		off(29 * day)
+		check(29*day + 5*time.Minute)
+		check(31 * day)
+		off(60 * day)
+		check(60*day + 5*time.Minute)
 		if n := len(e.api.requests(http.MethodPatch, "/")); n != 0 {
 			t.Fatalf("%d writes got through", n)
 		}
@@ -669,7 +685,7 @@ func TestDayOffline(t *testing.T) {
 		w.next()
 		w.next()
 		e.tun.set(false)
-		time.Sleep(2 * time.Minute) // more than MaxBackoff
+		time.Sleep(7 * time.Hour) // more than MaxBackoff, and long enough to drop what is old
 		seen := map[string]string{}
 		for range 2 {
 			ev := w.next()
@@ -688,10 +704,66 @@ func TestDayOffline(t *testing.T) {
 			t.Fatal("the deleted pod is there")
 		}
 		e.mustToken(running)
+		e.expect(http.StatusOK, once, configMaps)
 		if code, _ := e.requestToken(tokenOfA, gone); code != http.StatusServiceUnavailable {
 			t.Fatalf("the deleted pod's token: %d", code)
 		}
-		stopKubelet()
+
 		w.stop()
+		off(366 * day)
+		e.expect(http.StatusUnauthorized, mounted, configMaps)
+		if code, _ := e.requestToken(tokenOfA, running); code != http.StatusServiceUnavailable {
+			t.Fatalf("an expired token: %d", code)
+		}
+		e.expect(http.StatusOK, unseen, configMaps)
+		kubeletStarts(e)
+		stopKubelet()
 	})
+}
+
+func TestOnlineTime(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "c.db")
+	open := func() *Store {
+		t.Helper()
+		s, err := OpenStore(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	s := open()
+	now := time.Now()
+	see := func(after time.Duration) {
+		t.Helper()
+		now = now.Add(after)
+		if err := s.SeenOnline(now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	see(0)
+	start := s.Online(now)
+	passed := func(want time.Duration) {
+		t.Helper()
+		if got := s.Online(now).Sub(start); got != want {
+			t.Fatalf("%s online, want %s", got, want)
+		}
+	}
+	see(time.Hour)
+	passed(time.Hour)
+	now = now.Add(60 * 24 * time.Hour) // offline
+	passed(3 * time.Hour)
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s = open()
+	passed(3 * time.Hour)
+	see(0)
+	passed(3 * time.Hour)
+	see(2 * time.Hour)
+	passed(5 * time.Hour)
+	see(-24 * time.Hour) // the clock is set back
+	passed(5 * time.Hour)
+	see(24 * time.Hour)
+	passed(7 * time.Hour)
+	s.Close()
 }

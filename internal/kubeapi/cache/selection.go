@@ -158,7 +158,7 @@ func (s *selection) replace(gvk schema.GroupVersionKind, items []runtime.Object,
 	m := newMeta(s.sel, gvk, rv)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	r, err := s.c.cfg.Store.replace(string(s.id), s.key, m, objs, base, s.c.now())
+	r, err := s.c.cfg.Store.replace(string(s.id), s.key, m, objs, base, s.c.usedNow())
 	if err != nil {
 		return nil, s.unstored(err)
 	}

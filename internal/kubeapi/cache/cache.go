@@ -60,7 +60,8 @@ type Config struct {
 	UpstreamTimeout time.Duration
 	// WatchTimeout is the least time an upstream watch runs before it is renewed.
 	WatchTimeout time.Duration
-	// Retention is how long a get, list or watch nobody repeats stays stored.
+	// Retention is how long a get, list or watch nobody repeats stays stored, not counting the
+	// time offline.
 	Retention time.Duration
 	// KeyRefresh is how often the keys of ServiceAccount tokens are read again.
 	KeyRefresh time.Duration
@@ -88,7 +89,7 @@ type Cache struct {
 	keys keyring
 
 	mu    sync.Mutex
-	creds map[Identity][]*client // accepted, last used first
+	creds map[Identity][]*client // accepted or vouched, last used first
 	sels  map[selKey]*selection
 	// viewed changes under mu.
 	viewed atomic.Pointer[viewed]
@@ -128,7 +129,13 @@ func New(cfg Config) (*Cache, error) {
 	c.ctx, c.stop = context.WithCancel(context.Background())
 	c.viewed.Store(newViewed(cfg.View))
 	c.proxy, c.upgrade = c.newProxy(), http1Only(cfg.Transport)
-	c.wg.Go(func() { wait.UntilWithContext(c.ctx, c.prune, time.Hour) })
+	c.wg.Go(func() {
+		select {
+		case <-c.ctx.Done():
+		case <-time.After(time.Minute): // by then offline tells the truth
+			wait.UntilWithContext(c.ctx, c.prune, pruneEvery)
+		}
+	})
 	if cfg.KubeletTransport != nil {
 		c.wg.Go(func() { c.keepKeys(c.ctx) })
 		c.wg.Go(func() { wait.UntilWithContext(c.ctx, c.dropGoneTokens, time.Minute) })
@@ -136,9 +143,16 @@ func New(cfg Config) (*Cache, error) {
 	return c, nil
 }
 
-// prune drops expired tokens and what nobody asked for within Retention.
+// prune drops expired tokens and what nobody asked for within Retention. Offline it drops
+// nothing: it could not be fetched again, and this clock may be wrong.
 func (c *Cache) prune(ctx context.Context) {
+	if c.offline() {
+		return
+	}
 	now := c.now()
+	if err := c.cfg.Store.SeenOnline(now); err != nil {
+		c.cfg.Logf("cache: recording the time online: %v", err)
+	}
 	gone, err := c.cfg.Store.pruneTokens(now)
 	if err != nil {
 		c.cfg.Logf("cache: pruning tokens: %v", err)
@@ -149,10 +163,7 @@ func (c *Cache) prune(ctx context.Context) {
 	if err = errors.Join(err, c.cfg.Store.dropIssued(maps.Keys(tokens))); err != nil {
 		c.cfg.Logf("cache: pruning issued tokens: %v", err)
 	}
-	if c.offline() {
-		return // it could not be fetched again
-	}
-	cutoff := now.Add(-c.cfg.Retention)
+	cutoff := c.usedNow().Add(-c.cfg.Retention)
 	unused, err := c.cfg.Store.unused(cutoff)
 	for _, u := range unused {
 		if !c.renewed(ctx, u) {
@@ -205,6 +216,9 @@ func (c *Cache) Close() {
 }
 
 func (c *Cache) now() time.Time { return c.cfg.Now() }
+
+// usedNow is the time that Retention counts from.
+func (c *Cache) usedNow() time.Time { return c.cfg.Store.Online(c.now()) }
 
 func (c *Cache) offline() bool { return c.cfg.Offline != nil && c.cfg.Offline() }
 
