@@ -139,8 +139,12 @@ identity (D14). Its own rights are listed per stage: `tokenreviews`
 tolerations (S7), cordon, drain, Node annotations, `spec.podCIDR` and the two CRDs (S8).
 
 Transport: WebSocket over TLS on one NLB port, with yamux streams inside, so an edge behind an
-HTTP proxy that allows only `CONNECT` to 443 can still dial (`HTTPS_PROXY` honoured). Port 443 vs
-a new port is Q3.
+HTTP proxy that allows only `CONNECT` to 443 can still dial (`HTTPS_PROXY` honoured).
+
+The hub always listens on 10443. The NLB listener that edges dial is 443 by default, which passes
+strict firewalls, and 10443 where 443 is needed for something else. A standalone cluster has no NLB:
+its edges dial the core node on 10443. The setting belongs to the cluster; changing it on a cluster
+with edge nodes needs both listeners until every node uses the new one.
 
 ### D3 — Edge backend: stock kubelet + containerd, installed by our installer, no kubeadm
 
@@ -451,8 +455,7 @@ Why this order:
 
 - **Q1** Answered 2026-12-20: the core-side component, which also keeps node status (D13).
 - **Q2** A YurtHub spike against MicroK8s before S4 (D1)?
-- **Q3** The tunnel on 443 of the NLB, or a new port beside 10000-10004 (D2)? 443 passes more
-  corporate firewalls; whether the NLB's 443 is free [?].
+- **Q3** Answered 2026-12-22: 443 by default, 10443 as the alternative, a setting of the cluster (D2).
 - **Q4** Do tenant pods on edge nodes need the API through in-cluster config (`kubernetes.default`)?
   If so, `2k8s-kube-api` needs the `masterservice` rewrite and a serving certificate the pods'
   `ca.crt` trusts — a certificate valid as the apiserver on every edge node. Today only platform
