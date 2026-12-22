@@ -12,6 +12,7 @@ k3s; MicroK8s too, but that test may still fail.
 | `--authorization-mode=Node,RBAC` and `NodeRestriction` | whoever takes an edge node over can do anything in the cluster | default | default | **to be set** |
 | `--enable-bootstrap-token-auth` | nodes cannot join | default | default | **to be set** |
 | A signer of `kube-apiserver-client-kubelet` and `kubelet-serving` requests: kube-controller-manager with the cluster's CA key | nodes cannot join; no `exec` and `logs` | default | default | default |
+| A signer for `kubernetes.default` on edge nodes, whose CA is in `kube-root-ca.crt`, [see below](#pods-that-use-the-api) | pods on edge nodes cannot use the API with in-cluster configuration | default | default | default |
 | A way to the kubelets, see below | no `exec`, `logs`, `port-forward` and metrics of edge nodes | nothing to set | `egress-selector-mode: disabled` | nothing to set |
 | `--node-monitor-grace-period=180s` (kube-controller-manager) | short breaks of a link make a node `NotReady` | to be set, optional | to be set, optional | to be set, optional |
 | podCIDRs for edge nodes | their pods do not start | kube-controller-manager gives them, if the cluster has a pod subnet | the same | `--default-pod-cidr` or a `Site` |
@@ -37,6 +38,7 @@ kubectl -n 2k8s-edge describe pods -l app.kubernetes.io/name=2k8s-hub
 |---|---|
 | `edge.2you.io/KubeletAccess` | what this host dials at the kubelet port of the edge nodes does not arrive at the hub |
 | `edge.2you.io/NodeCertificates` | requests for kubelet certificates stay unapproved or unsigned; `Unknown` while no new edge node has asked lately |
+| `edge.2you.io/PodCertificates` | certificates for `kubernetes.default` on edge nodes are refused, stay unsigned, or are signed by a CA that pods do not trust; `Unknown` while no node has asked lately |
 | `edge.2you.io/Authorization` | the apiserver allows the hub what no role gives it |
 
 ## The way to the kubelets
@@ -132,17 +134,40 @@ A pod with in-cluster configuration needs no change. The Service `default/kubern
 and on an edge node its only endpoint is the node's `2k8s-kube-api`, whether the node is in a site or not. The pod
 sends its own token, and reads what it has read before when the node is offline.
 
-- Each node has a CA of its own for this, whose key does not leave it. The node's kubelet adds it to the `ca.crt` of
-  the pods it starts; the ConfigMap `kube-root-ca.crt` in the cluster has the cluster's CA alone.
-- **A program that has the cluster's CA from elsewhere** does not trust the node. It must read `ca.crt`, or use an address
-  of the apiserver that it can reach.
-- **Do not copy an edge pod's `ca.crt` to other machines:** they would trust that node as if it were the apiserver.
-  In a ConfigMap `2k8s-kube-api` refuses it; in a Secret or elsewhere it cannot tell.
-- **After an upgrade from a version without this**, the kubelet corrects `ca.crt` in running pods within a few minutes.
-  client-go 0.36 and newer reads it again by itself; other programs that run since before must be restarted before
-  they can open new connections to the API.
-- **To replace a node's CA**, delete `pods-ca.crt` and `pods-ca.key` in `/var/lib/2k8s-kube-api/pki` and restart
-  `2k8s-kube-api`; running programs are affected as above. It is good for 30 years, and renewed with the same key.
+Nothing in the pod differs from other nodes: its `ca.crt` is the cluster's. The node has a certificate for the
+Service's names and address, which the cluster signs. The key is made on the node and does not leave it.
+
+- **The signer** is `kubernetes.io/kubelet-serving` by default. With kubeadm, k3s and MicroK8s it signs with the CA in
+  `kube-root-ca.crt`. If another signer does that in your cluster, name it in `--pod-signer` of `2k8s-hub` and in `POD_SIGNER` of
+  each node, and give `2k8s-hub` the right to approve for it:
+
+  ```yaml
+  - apiGroups: [certificates.k8s.io]
+    resources: [signers]
+    resourceNames: [beta.eks.amazonaws.com/app-serving]
+    verbs: [approve]
+  ```
+
+  That one is for EKS, whose `kubernetes.io/kubelet-serving` signs only for EC2 instances. It has signed for the address
+  169.254.20.11 there, on EKS 1.35, with the CA of `kube-root-ca.crt`; names were not tried. A signer must
+  keep the subject and all names of the request. Look at the condition `PodCertificates` after the first node has joined: a node
+  whose request is refused asks again every half minute, and one whose certificate is of a CA that pods do not trust about every hour. `--pod-listen=` turns all of it off.
+- **`2k8s-hub` approves** only what the node itself asks for, and only for exactly the names of
+  `default/kubernetes`, the Service's address and 169.254.20.11. The name with the cluster's domain must be in the apiserver's own
+  certificate too, as is the default; else set `clusterDomain` in the kubelets' config right.
+- **Without a certificate** connections of pods fail in the TLS handshake: before the cluster has signed the first one, also when a
+  node starts offline then, and once it has expired. `2k8s-kube-api` logs why, and
+  `https://127.0.0.1:10550/healthz?verbose` on the node shows it.
+- **It is renewed** after 70 to 90% of its life, which is a year by default (`--cluster-signing-duration`). A node offline for longer
+  than what is left gets a new one when it is back.
+- **A node that was taken over.** Its certificate passes for `kubernetes.default` with every pod of the cluster, on the core too, until it
+  expires. It is of use only to someone who can also redirect those pods' traffic, and who then gets their tokens.
+  Kubernetes cannot revoke a certificate, and deleting the Node does not end it. You can:
+  - delete the Node: the host gets no further certificate through the hub. Where it can reach the apiserver directly, its kubelet's
+    certificate still lets it register again, until that expires too;
+  - set a shorter `--cluster-signing-duration` beforehand. It also shortens
+    [the time a node can be offline](../README.md#how-long-a-node-can-stay-disconnected);
+  - replace the cluster's CA, if the certificate must not count any more.
 - A NetworkPolicy that allows egress to the apiserver by address must allow 169.254.20.11 on edge nodes.
 - Requests without a token get `401`, also those that the apiserver answers to anyone, such as `/version`;
   `/healthz`, `/livez` and `/readyz` are those of `2k8s-kube-api`.

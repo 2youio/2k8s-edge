@@ -77,7 +77,7 @@ prepare_convert() {
         --dir="$files" --timeout="${left}s" ${RELEASES_URL:+"--releases-url=$RELEASES_URL"} 2>"$host/files/err" ||
         fail "download: $(tail -n 1 "$host/files/err")"
     {
-        for key in NODE_NAME HUB_URL NODE_LABELS NODE_TAINTS RESOLV_CONF HTTPS_PROXY NO_PROXY; do
+        for key in NODE_NAME HUB_URL NODE_LABELS NODE_TAINTS RESOLV_CONF POD_SIGNER HTTPS_PROXY NO_PROXY; do
             eval "printf '%s=%s\n' $key \"\${$key:-}\""
         done
         echo "HUB_CA=$ROOT$dir/files/hub-ca.crt"

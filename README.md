@@ -18,7 +18,8 @@ what is described here are still being built, and flags, formats and APIs still 
    real watches. The measure is the upstream `[Conformance]` tests, run on edge nodes. Every
    exception is listed with its reason.
 3. **Security.** An edge node stands where others can touch it, so taking one over must not give more
-   than that node had.
+   than that node had. One exception so far: its certificate for its own pods is good for
+   `kubernetes.default` anywhere in the cluster, [until it expires](docs/requirements.md#pods-that-use-the-api).
    - The apiserver authenticates and authorizes every client, kubelets included, as itself. Nothing
      on the core acts for the edge with rights of its own.
    - TLS runs from end to end. The tunnel carries it and cannot read it.
@@ -59,6 +60,7 @@ As long as what it holds is valid. Counted from the moment the connection is los
 | What expires | Lasts, with Kubernetes' defaults | Then |
 |---|---|---|
 | The kubelet's client certificate | 5 weeks at the least, up to a year: it is valid for a year and renewed after 70 to 90% of that | the node cannot reconnect by itself: it needs a new bootstrap token |
+| The certificate for `kubernetes.default`, which the cluster signs for each node | the same | pods cannot open connections to the API, until the node has reconnected and got a new one |
 | Default ServiceAccount tokens | about a year: the apiserver makes them valid for that long, and they are renewed every hour while online | the pod's API reads get `401` |
 | Tokens with a lifetime or audience of their own | their own lifetime | as above, and the pod may not restart |
 | Certificates and passwords your applications get from the cluster | their own lifetime | up to the application |

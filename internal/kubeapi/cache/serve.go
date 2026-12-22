@@ -291,9 +291,6 @@ func answerTarget(r *http.Request) target {
 	return t
 }
 
-// WriteStatus is writeStatus for handlers in front of the cache.
-func WriteStatus(w http.ResponseWriter, r *http.Request, err error) { writeStatus(w, r, err) }
-
 // writeStatus answers err as a Status in the client's encoding.
 func writeStatus(w http.ResponseWriter, r *http.Request, err error) {
 	if secs, ok := apierrors.SuggestsClientDelay(err); ok {

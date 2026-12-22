@@ -9,17 +9,20 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"errors"
+	"fmt"
 	"io/fs"
 	"log/slog"
 	"net"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
+	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/util/certificate"
+	"k8s.io/utils/ptr"
 
 	edgev1 "github.com/2youio/2k8s-edge/api/edge/v1alpha1"
 	"github.com/2youio/2k8s-edge/internal/atomicfile"
@@ -29,6 +32,7 @@ import (
 const (
 	// LocalCAFile is the certificate the kubelet's kubeconfig trusts.
 	LocalCAFile = "local-ca.crt"
+	localCAKey  = "local-ca.key"
 	// storeName starts the names of the files with the edge CA's certificates.
 	storeName = "serving"
 )
@@ -48,7 +52,10 @@ type Certs struct {
 // New loads from dir the node's CA, which it makes if there is none, and the certificate
 // issued last. Run gets the next ones with client.
 func New(dir string, client kubernetes.Interface) (*Certs, error) {
-	local, err := LoadCA(dir, LocalCAFile, "2k8s-kube-api local CA", pki.LoopbackOnly)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	local, err := localCA(dir)
 	if err != nil {
 		return nil, err
 	}
@@ -57,28 +64,107 @@ func New(dir string, client kubernetes.Interface) (*Certs, error) {
 	if err != nil {
 		return nil, err
 	}
-	store, err := certificate.NewFileStore(storeName, dir, dir, "", "")
+	c := &Certs{local: local, first: first}
+	c.manager, err = NewManager(dir, storeName, nil, &certificate.Config{
+		ClientsetFn: func(*tls.Certificate) (kubernetes.Interface, error) { return client, nil },
+		SignerName:  edgev1.SignerKubeAPIServing,
+		GetTemplate: c.request.Load,
+	})
 	if err != nil {
 		return nil, err
 	}
-	c := &Certs{local: local, first: first}
-	cfg := &certificate.Config{
-		ClientsetFn:      func(*tls.Certificate) (kubernetes.Interface, error) { return client, nil },
-		SignerName:       edgev1.SignerKubeAPIServing,
-		GetTemplate:      c.request.Load,
-		GetUsages:        certificate.DefaultKubeletServingGetUsages,
-		CertificateStore: store,
-	}
-	if c.manager, err = certificate.NewManager(cfg); err != nil {
-		slog.Warn("the last serving certificate is of no use, requesting another", "err", err)
-		if err := os.Remove(store.CurrentPath()); err != nil {
-			return nil, err
-		}
-		if c.manager, err = certificate.NewManager(cfg); err != nil {
-			return nil, err
-		}
-	}
 	return c, nil
+}
+
+// NewManager completes cfg for a server's certificates, which are kept in dir in files that begin
+// with name. A damaged file is dropped; one that cannot be read is an error. good may be nil.
+func NewManager(dir, name string, good *Good, cfg *certificate.Config) (certificate.Manager, error) {
+	files, err := certificate.NewFileStore(name, dir, dir, "", "")
+	if err != nil {
+		return nil, err
+	}
+	cfg.GetUsages, cfg.CertificateStore = certificate.DefaultKubeletServingGetUsages, files
+	if good != nil {
+		cfg.CertificateStore = checkedStore{files, good}
+		client := cfg.ClientsetFn
+		cfg.ClientsetFn = func(cur *tls.Certificate) (kubernetes.Interface, error) { // asked before each request
+			if err := good.hold(); err != nil {
+				return nil, err
+			}
+			return client(cur)
+		}
+	}
+	m, err := certificate.NewManager(cfg)
+	if err == nil {
+		return m, nil
+	}
+	// A disk's error may pass, and an offline node gets no other certificate.
+	if b, rerr := os.ReadFile(files.CurrentPath()); rerr != nil {
+		return nil, err
+	} else if _, bad := tls.X509KeyPair(b, b); bad == nil {
+		return nil, err
+	}
+	slog.Warn("the last serving certificate is of no use, requesting another", "name", name, "err", err)
+	if err := os.Remove(files.CurrentPath()); err != nil {
+		return nil, err
+	}
+	return certificate.NewManager(cfg)
+}
+
+// refusedHold is how long no other certificate is asked for after one that was refused: its signer
+// would hardly give a better one, and the requests of many nodes stay in the cluster for an hour.
+const refusedHold = time.Hour
+
+// Good tells which certificates may be used. A new one that Check refuses does not take the place of
+// the last one, and the manager asks for another after refusedHold.
+type Good struct {
+	Check func(*tls.Certificate) error
+	last  atomic.Pointer[tls.Certificate]
+	until atomic.Pointer[time.Time] // no request before
+}
+
+func (g *Good) hold() error {
+	if t := g.until.Load(); t != nil && time.Now().Before(*t) {
+		return fmt.Errorf("the last one was refused: no other is asked for until %s, or a restart", t.Format(time.RFC3339))
+	}
+	return nil
+}
+
+// Last returns the certificate stored last, also if it has expired, nil if there is none.
+func (g *Good) Last() *tls.Certificate { return g.last.Load() }
+
+type checkedStore struct {
+	certificate.Store
+	good *Good
+}
+
+func (s checkedStore) Current() (*tls.Certificate, error) {
+	cert, err := s.Store.Current()
+	if err != nil {
+		return nil, err
+	}
+	if err := s.good.Check(cert); err != nil {
+		none := certificate.NoCertKeyError(err.Error())
+		return nil, &none
+	}
+	s.good.last.Store(cert)
+	return cert, nil
+}
+
+func (s checkedStore) Update(cert, key []byte) (*tls.Certificate, error) {
+	c, err := tls.X509KeyPair(cert, key)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.good.Check(&c); err != nil {
+		s.good.until.Store(ptr.To(time.Now().Add(wait.Jitter(refusedHold, 0.2))))
+		return nil, err
+	}
+	stored, err := s.Store.Update(cert, key)
+	if err == nil {
+		s.good.last.Store(stored)
+	}
+	return stored, err
 }
 
 // Run requests certificates for a node, and renews them, until ctx ends.
@@ -126,17 +212,12 @@ func (c *Certs) withLocalCA(cert *tls.Certificate) (*tls.Certificate, error) {
 	return &out, nil
 }
 
-// LoadCA returns the node's own CA in file, a .crt with a .key beside it, which it makes if there is
-// none. It renews the CA only here: clients keep the one they read, and both are good.
-func LoadCA(dir, file, name string, c pki.Constraint) (*pki.CA, error) {
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, err
-	}
-	certFile := filepath.Join(dir, file)
-	keyFile := strings.TrimSuffix(certFile, ".crt") + ".key"
+// localCA renews the CA only here: a kubelet keeps the one it read, and both are good.
+func localCA(dir string) (*pki.CA, error) {
+	certFile, keyFile := filepath.Join(dir, LocalCAFile), filepath.Join(dir, localCAKey)
 	cert, err := os.ReadFile(certFile)
 	if errors.Is(err, fs.ErrNotExist) {
-		ca, err := pki.NewCA(name, c)
+		ca, err := pki.NewCA("2k8s-kube-api local CA", pki.LoopbackOnly)
 		if err != nil {
 			return nil, err
 		}

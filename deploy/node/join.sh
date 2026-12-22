@@ -36,7 +36,7 @@ set_value() {
     value=${1#*=}
     case $key in
     NODE_NAME | HUB_URL | HUB_CA | CLUSTER_CA | CLIENT_CA | TOKEN_FILE | KUBELET | KUBE_API | KUBELET_CONFIG) ;;
-    NODE_LABELS | NODE_TAINTS | RESOLV_CONF | HTTPS_PROXY | NO_PROXY) ;;
+    NODE_LABELS | NODE_TAINTS | RESOLV_CONF | POD_SIGNER | HTTPS_PROXY | NO_PROXY) ;;
     *) die "unknown key '$key'" ;;
     esac
     case $value in *[!][A-Za-z0-9._:/,=@%+~-]*) die "$key has a character that is not allowed" ;; esac
@@ -131,7 +131,7 @@ check() {
 join() {
     NODE_NAME='' HUB_URL='' HUB_CA='' CLUSTER_CA='' CLIENT_CA='' TOKEN_FILE='' KUBELET='' KUBE_API=''
     NODE_LABELS='' NODE_TAINTS='node-role.kubernetes.io/edge:NoSchedule'
-    KUBELET_CONFIG=$src/kubelet-config.yaml RESOLV_CONF='' HTTPS_PROXY='' NO_PROXY=''
+    KUBELET_CONFIG=$src/kubelet-config.yaml RESOLV_CONF='' POD_SIGNER='' HTTPS_PROXY='' NO_PROXY=''
     unset https_proxy no_proxy # the service will not have them
     while [ $# -gt 0 ]; do
         if [ "$1" = -f ]; then
@@ -196,6 +196,7 @@ NODE_LABELS=capability.2you.io/edge-agent=2k8s-edge${NODE_LABELS:+,$NODE_LABELS}
 NODE_TAINTS=edge.2you.io/pod-cidr-pending:NoSchedule${NODE_TAINTS:+,$NODE_TAINTS}
 RESOLV_CONF=$RESOLV_CONF
 HUB_URL=$HUB_URL
+POD_SIGNER=$POD_SIGNER
 HTTPS_PROXY=$HTTPS_PROXY
 NO_PROXY=$NO_PROXY
 END

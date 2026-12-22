@@ -35,13 +35,6 @@ type View interface {
 	Same(a, b runtime.Object) bool
 }
 
-// ByClient is a View that depends on the client.
-type ByClient interface {
-	View
-	// For is the View of gvr that id has, nil if its objects look as they are.
-	For(id Identity, gvr schema.GroupVersionResource) View
-}
-
 // viewed is what clients see objects by at present, and a context that ends with it.
 type viewed struct {
 	base  View          // nil for none
@@ -60,15 +53,11 @@ func newViewed(base View, shown *shownReports) *viewed {
 
 // of is how client id sees gvr's objects, nil for as they are.
 func (v *viewed) of(id Identity, gvr schema.GroupVersionResource) View {
-	base := v.base
-	if by, ok := base.(ByClient); ok {
-		base = by.For(id, gvr)
-	}
 	if v.shown != nil && mayBeReported(id, gvr) {
-		return reportedView{base, v.shown}
+		return reportedView{v.base, v.shown}
 	}
-	if base != nil && base.Covers(gvr) {
-		return base
+	if v.base != nil && v.base.Covers(gvr) {
+		return v.base
 	}
 	return nil
 }

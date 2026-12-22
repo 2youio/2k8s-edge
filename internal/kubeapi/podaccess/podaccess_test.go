@@ -1,12 +1,8 @@
 package podaccess
 
 import (
-	"bytes"
 	"context"
 	"crypto/tls"
-	"crypto/x509"
-	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -19,31 +15,32 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
-	"testing/iotest"
 	"testing/synctest"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/util/certificate"
+	"k8s.io/client-go/util/keyutil"
 	"k8s.io/utils/ptr"
 
+	edgev1 "github.com/2youio/2k8s-edge/api/edge/v1alpha1"
 	"github.com/2youio/2k8s-edge/internal/kubeapi/cache"
 	"github.com/2youio/2k8s-edge/internal/kubeapi/sitelocal"
 	"github.com/2youio/2k8s-edge/internal/pki"
 )
 
-const (
-	clusterCA = "-----BEGIN CERTIFICATE-----\nY2x1c3Rlcg==\n-----END CERTIFICATE-----"
-	kubeletID = "system:node:edge-1"
-	podID     = "system:serviceaccount:default:default"
+var (
+	slicesGVR    = discoveryv1.SchemeGroupVersion.WithResource("endpointslices")
+	endpointsGVR = corev1.SchemeGroupVersion.WithResource("endpoints")
 )
+
+const kubeletID = "system:node:edge-1"
 
 func node(site string) *corev1.Node {
 	return &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "edge-1", Labels: map[string]string{"topology.2you.io/site": site}},
@@ -55,24 +52,24 @@ func bases() map[string]cache.View {
 	return map[string]cache.View{"in a site": sitelocal.Of(node("a")), "in none": sitelocal.Of(node("")), "unknown": sitelocal.View{}}
 }
 
+func testCA(t *testing.T) *pki.CA {
+	t.Helper()
+	ca, err := pki.NewCA("cluster", pki.AnyName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ca
+}
+
 func access(t *testing.T, listen string) *Access {
 	t.Helper()
-	a, err := New(Config{Listen: listen, PKIDir: filepath.Join(t.TempDir(), "pki"), KubeletConfig: "none",
+	a, err := New(Config{Listen: listen, PKIDir: filepath.Join(t.TempDir(), "pki"), KubeletConfig: "none", Signer: "x", Roots: testCA(t).Pool(),
 		Node: func() (string, error) { return "edge-1", nil }})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return a
 }
-
-func seenBy(v cache.View, id cache.Identity, gvr schema.GroupVersionResource) cache.View {
-	return v.(cache.ByClient).For(id, gvr)
-}
-
-var (
-	slicesGVR    = discoveryv1.SchemeGroupVersion.WithResource("endpointslices")
-	endpointsGVR = corev1.SchemeGroupVersion.WithResource("endpoints")
-)
 
 func apiSlice(namespace, service string, typ discoveryv1.AddressType, addrs ...string) *discoveryv1.EndpointSlice {
 	s := &discoveryv1.EndpointSlice{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: service, ResourceVersion: "7",
@@ -97,157 +94,170 @@ func TestEndpointsOfTheAPI(t *testing.T) {
 		return e
 	}
 	for name, base := range bases() {
-		for _, id := range []cache.Identity{podID, kubeletID} {
-			v := seenBy(a.View(base), id, slicesGVR)
-			if seenBy(a.View(base), id, endpointsGVR) != v {
-				t.Error("not the same for Endpoints")
+		v := a.View(base)
+		if !v.Covers(slicesGVR) || !v.Covers(endpointsGVR) || v.Covers(corev1.SchemeGroupVersion.WithResource("configmaps")) {
+			t.Error("covers something else")
+		}
+		for _, addrs := range [][]string{{"192.0.2.1"}, {"192.0.2.1", "192.0.2.2"}, nil} {
+			in := apiSlice("default", "kubernetes", discoveryv1.AddressTypeIPv4, addrs...)
+			if got := v.Apply(in); !equality.Semantic.DeepEqual(got, want) {
+				t.Errorf("%s: %+v", name, got)
 			}
-			for _, addrs := range [][]string{{"192.0.2.1"}, {"192.0.2.1", "192.0.2.2"}, nil} {
-				in := apiSlice("default", "kubernetes", discoveryv1.AddressTypeIPv4, addrs...)
-				if got := v.Apply(in); !equality.Semantic.DeepEqual(got, want) {
-					t.Errorf("%s, %s: %+v", name, id, got)
-				}
-				if in.Ports[0].Port == want.Ports[0].Port || len(in.Endpoints) != len(addrs) {
-					t.Error("the stored object was changed")
-				}
-			}
-			if got := v.Apply(eps(6443, "192.0.2.1", "192.0.2.2")); !equality.Semantic.DeepEqual(got, eps(10550, "169.254.20.11")) {
-				t.Errorf("%s, %s: %+v", name, id, got)
-			}
-			// All else is as the site filter has it.
-			for _, other := range []*discoveryv1.EndpointSlice{
-				apiSlice("apps", "kubernetes", discoveryv1.AddressTypeIPv4, "192.0.2.1"),
-				apiSlice("default", "web", discoveryv1.AddressTypeIPv4, "192.0.2.1"),
-				apiSlice("default", "kubernetes", discoveryv1.AddressTypeIPv6, "2001:db8::1"),
-			} {
-				if got := v.Apply(other); !equality.Semantic.DeepEqual(got, base.Apply(other)) {
-					t.Errorf("%s, %s: %s/%s became %+v", name, id, other.Namespace, other.Name, got)
-				}
-			}
-			moved := apiSlice("default", "kubernetes", discoveryv1.AddressTypeIPv4, "192.0.2.9")
-			moved.ResourceVersion = "8"
-			if !v.Same(v.Apply(moved), want) {
-				t.Errorf("%s: another apiserver is news to clients", name)
+			if in.Ports[0].Port == want.Ports[0].Port || len(in.Endpoints) != len(addrs) {
+				t.Error("the stored object was changed")
 			}
 		}
-	}
-	if e := seenBy(a.View(bases()["in none"]), podID, endpointsGVR).Apply(eps(6443, "2001:db8::1")); !equality.Semantic.DeepEqual(e, eps(6443, "2001:db8::1")) {
-		t.Errorf("IPv6: %+v", e)
-	}
-	if e := seenBy(a.View(sitelocal.View{}), podID, endpointsGVR).Apply(&corev1.Endpoints{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "kubernetes"}}); len(e.(*corev1.Endpoints).Subsets) != 0 {
-		t.Errorf("made of nothing: %+v", e)
-	}
-}
-
-func TestOnlyTheKubeletSeesTheCA(t *testing.T) {
-	a := access(t, DefaultListen)
-	v := a.View(sitelocal.View{})
-	cm := func(name string, data map[string]string) *corev1.ConfigMap {
-		return &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "apps", Name: name}, Data: data}
-	}
-	root := cm("kube-root-ca.crt", map[string]string{"ca.crt": clusterCA})
-	got := seenBy(v, kubeletID, configMaps).Apply(root).(*corev1.ConfigMap).Data["ca.crt"]
-	own := string(pki.EncodeCerts(a.ca.Cert))
-	if got != clusterCA+"\n"+own {
-		t.Errorf("ca.crt %q", got)
-	}
-	if root.Data["ca.crt"] != clusterCA {
-		t.Error("the stored object was changed")
-	}
-	if !seenBy(v, kubeletID, configMaps).Covers(configMaps) || seenBy(v, podID, configMaps) != nil || seenBy(v, kubeletID, corev1.SchemeGroupVersion.WithResource("pods")) != nil {
-		t.Error("ConfigMaps must be covered for the kubelet alone")
-	}
-	for _, same := range []*corev1.ConfigMap{cm("app", map[string]string{"ca.crt": clusterCA}), cm("kube-root-ca.crt", map[string]string{"other": "x"})} {
-		if got := seenBy(v, kubeletID, configMaps).Apply(same); got != runtime.Object(same) {
-			t.Errorf("%s became %+v", same.Name, got)
+		if got := v.Apply(eps(6443, "192.0.2.1", "192.0.2.2")); !equality.Semantic.DeepEqual(got, eps(10550, "169.254.20.11")) {
+			t.Errorf("%s: %+v", name, got)
+		}
+		// All else is as the site filter has it.
+		for _, other := range []runtime.Object{
+			apiSlice("apps", "kubernetes", discoveryv1.AddressTypeIPv4, "192.0.2.1"),
+			apiSlice("default", "web", discoveryv1.AddressTypeIPv4, "192.0.2.1"),
+			apiSlice("default", "kubernetes", discoveryv1.AddressTypeIPv6, "2001:db8::1"),
+			eps(6443, "2001:db8::1"),
+		} {
+			if got := v.Apply(other); !equality.Semantic.DeepEqual(got, base.Apply(other)) {
+				t.Errorf("%s: %+v became %+v", name, other, got)
+			}
+		}
+		moved := apiSlice("default", "kubernetes", discoveryv1.AddressTypeIPv4, "192.0.2.9")
+		moved.ResourceVersion = "8"
+		if !v.Same(v.Apply(moved), want) {
+			t.Errorf("%s: another apiserver is news to clients", name)
 		}
 	}
-	if seenBy(a.View(sitelocal.Of(node("a"))), kubeletID, configMaps) != seenBy(v, kubeletID, configMaps) {
-		t.Error("another site changes the kubelet's ConfigMaps")
+	none := a.View(sitelocal.View{}).Apply(&corev1.Endpoints{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "kubernetes"}})
+	if len(none.(*corev1.Endpoints).Subsets) != 0 {
+		t.Errorf("made of nothing: %+v", none)
 	}
 	if access(t, "").View(sitelocal.View{}) != cache.View(sitelocal.View{}) {
 		t.Error("turned off, something is changed")
 	}
 }
 
-func TestCAStaysOnTheNode(t *testing.T) {
-	a := access(t, DefaultListen)
-	again, err := New(a.cfg)
-	if err != nil || !again.ca.Cert.Equal(a.ca.Cert) {
-		t.Fatalf("another CA after a restart: %v", err)
+func TestTemplate(t *testing.T) {
+	node := func() (string, error) { return "edge-1", nil }
+	addr := netip.MustParseAddr(edgev1.PodAPIAddress)
+	f := facts{serviceIPs: []net.IP{net.ParseIP("10.96.0.1")}, domain: "cluster.local", configRead: true}
+	cr := template(node, addr, f)
+	if cr.Subject.String() != "CN=system:node:edge-1,O=system:nodes" ||
+		!slices.Equal(cr.DNSNames, []string{"kubernetes", "kubernetes.default", "kubernetes.default.svc", "kubernetes.default.svc.cluster.local"}) ||
+		fmt.Sprint(cr.IPAddresses) != "[10.96.0.1 169.254.20.11]" || len(f.serviceIPs) != 1 {
+		t.Errorf("%+v", cr)
 	}
-	if st, err := os.Stat(filepath.Join(a.cfg.PKIDir, "pods-ca.key")); err != nil || st.Mode() != 0o600 {
-		t.Errorf("the key: %v %v", st, err)
+	f.domain = ""
+	if cr := template(node, netip.MustParseAddr("169.254.1.1"), f); len(cr.DNSNames) != 3 || len(cr.IPAddresses) != 1 {
+		t.Errorf("no domain and another address: %+v", cr)
 	}
-	// A CA of no use is replaced.
-	damaged := access(t, DefaultListen)
-	first := damaged.ca.Cert
-	if err := os.Remove(filepath.Join(damaged.cfg.PKIDir, "pods-ca.key")); err != nil {
-		t.Fatal(err)
+	if len(edgev1.APIServiceNames) != 3 {
+		t.Error("the names were changed")
 	}
-	if damaged, err = New(damaged.cfg); err != nil || damaged.ca.Cert.Equal(first) {
-		t.Errorf("without its key: %v", err)
-	}
-	// One that cannot be read now stays.
-	key := filepath.Join(damaged.cfg.PKIDir, "pods-ca.key")
-	if err := errors.Join(os.Remove(key), os.Mkdir(key, 0o700)); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := New(damaged.cfg); err == nil {
-		t.Error("with a key that cannot be read")
-	}
-	if _, err := os.Stat(filepath.Join(damaged.cfg.PKIDir, "pods-ca.crt")); err != nil {
-		t.Errorf("the certificate is gone: %v", err)
-	}
-	other := access(t, DefaultListen)
-	cs := &certs{ca: a.ca, facts: func() facts { return facts{} }}
-	cert, err := cs.get()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for whose, pool := range map[string]*x509.CertPool{"its own": a.ca.Pool(), "another node's": other.ca.Pool()} {
-		_, err := cert.Leaf.Verify(x509.VerifyOptions{Roots: pool, DNSName: "kubernetes.default.svc"})
-		if (err == nil) != (whose == "its own") {
-			t.Errorf("to %s pods: %v", whose, err)
+	for name, f := range map[string]facts{"no Service": {configRead: true}, "no config": {serviceIPs: f.serviceIPs}} {
+		if template(node, addr, f) != nil {
+			t.Errorf("%s: asks for less than all", name)
 		}
+	}
+	if template(func() (string, error) { return "", errors.New("no certificate") }, addr, f) != nil {
+		t.Error("asks without a name")
 	}
 }
 
-func TestCertificate(t *testing.T) {
-	a := access(t, DefaultListen)
-	f := facts{}
-	cs := &certs{ca: a.ca, facts: func() facts { return f }}
-	get := func() *tls.Certificate {
+// fixed is a certificate manager with the certificate it is given.
+type fixed struct {
+	certificate.Manager
+	cert *tls.Certificate
+}
+
+func (f *fixed) Current() *tls.Certificate { return f.cert }
+func (*fixed) Start()                      {}
+func (*fixed) Stop()                       {}
+
+func issue(t *testing.T, ca *pki.CA) *tls.Certificate {
+	t.Helper()
+	cert, err := ca.NewLeaf(pki.Leaf{DNSNames: edgev1.APIServiceNames, IPs: []net.IP{net.ParseIP("10.96.0.1")}}, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cert
+}
+
+// Without a certificate that pods trust there is none, not another one.
+func TestOnlyWhatPodsTrust(t *testing.T) {
+	ca := testCA(t)
+	cfg := Config{Listen: DefaultListen, PKIDir: t.TempDir(), Signer: "x", Roots: ca.Pool()}
+	start := func() *Access {
 		t.Helper()
-		c, err := cs.get()
+		a, err := New(cfg)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return c
+		return a
 	}
-	first := get()
-	if first.Leaf.VerifyHostname("kubernetes.default.svc") != nil || get() != first {
-		t.Error("before the Service is known")
+	update := func(s certificate.Store, cert *tls.Certificate) error {
+		t.Helper()
+		key, err := keyutil.MarshalPrivateKeyToPEM(cert.PrivateKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = s.Update(pki.EncodeCerts(cert.Leaf), key)
+		return err
 	}
-	f = facts{serviceIPs: []net.IP{net.ParseIP("10.96.0.1")}, domain: "cluster.local"}
-	full := get()
-	for _, name := range []string{"kubernetes", "kubernetes.default", "kubernetes.default.svc", "kubernetes.default.svc.cluster.local", "10.96.0.1"} {
-		if err := full.Leaf.VerifyHostname(name); err != nil {
-			t.Error(err)
+	none := func(when string) {
+		t.Helper()
+		if cert, err := start().certs.get(); cert != nil || !errors.Is(err, errNoCertificate) {
+			t.Errorf("%s: %v %v", when, cert, err)
 		}
 	}
-	f = facts{serviceIPs: []net.IP{net.IPv4(10, 96, 0, 1)}, domain: "cluster.local"}
-	if get() != full {
-		t.Error("made anew for the same names")
+	none("at first")
+	files, err := certificate.NewFileStore(storeName, cfg.PKIDir, cfg.PKIDir, "", "")
+	if err != nil {
+		t.Fatal(err)
 	}
-	full.Leaf.NotBefore = time.Now().Add(time.Hour)
-	if get() == full {
-		t.Error("the clock went back to before the certificate")
+	if err := update(files, issue(t, testCA(t))); err != nil {
+		t.Fatal(err)
 	}
-	cs.cur.Leaf.NotBefore, cs.cur.Leaf.NotAfter = time.Now().Add(-pki.LeafTTL), time.Now().Add(pki.LeafTTL/4)
-	if c := cs.cur; get() == c {
-		t.Error("not renewed")
+	none("stored, of another CA")
+
+	good := issue(t, ca)
+	if err := update(files, good); err != nil {
+		t.Fatal(err)
 	}
+	if cert, err := start().certs.get(); err != nil || !cert.Leaf.Equal(good.Leaf) {
+		t.Errorf("the good one: %v", err)
+	}
+
+	// Expired, it is not served, but shown to whoever looks after the node.
+	expired, err := ca.NewLeaf(pki.Leaf{DNSNames: edgev1.APIServiceNames}, -time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := update(files, expired); err != nil {
+		t.Fatal(err)
+	}
+	none("expired")
+	if cert, err := start().Certificate(); err != nil || !cert.Leaf.Equal(expired.Leaf) {
+		t.Errorf("the expired one: %v", err)
+	}
+}
+
+// Turned off, a start takes away what an earlier one left; failing, it tries again.
+func TestRun(t *testing.T) {
+	off := access(t, "")
+	var ran []string
+	off.link.run = func(_ context.Context, args ...string) error { ran = append(ran, strings.Join(args, " ")); return nil }
+	off.Run(t.Context(), nil, nil, nil, nil)
+	if !slices.Equal(ran, []string{"link del dummy-edge-api"}) || off.On() {
+		t.Errorf("%q", ran)
+	}
+
+	a := access(t, DefaultListen)
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	a.certs.manager = &fixed{}
+	a.link.run = func(context.Context, ...string) error { stop(); return errors.New("no such module") }
+	a.link.has = func(netip.Addr) bool { return false }
+	a.Run(ctx, nil, nil, nil, nil) // returns with ctx
 }
 
 func TestFacts(t *testing.T) { synctest.Test(t, testFacts) }
@@ -273,7 +283,7 @@ func testFacts(t *testing.T) {
 		t.Fatal(err)
 	}
 	full := func(f facts) bool {
-		return len(f.serviceIPs) == 1 && len(f.podCIDRs) == 1 && f.podCIDRs[0] == netip.MustParsePrefix("10.1.0.0/24") && f.domain == "cluster.local"
+		return len(f.serviceIPs) == 1 && len(f.podCIDRs) == 1 && f.podCIDRs[0] == netip.MustParsePrefix("10.1.0.0/24") && f.domain == "cluster.local" && f.configRead
 	}
 	if s.get(); full(s.last) {
 		t.Error("asked for again at once")
@@ -406,135 +416,6 @@ func TestLink(t *testing.T) {
 	}
 }
 
-// Turned off, a start takes away what an earlier one left; failing, it tries again.
-func TestRun(t *testing.T) {
-	off := access(t, "")
-	var ran []string
-	off.link.run = func(_ context.Context, args ...string) error { ran = append(ran, strings.Join(args, " ")); return nil }
-	off.Run(t.Context(), nil, nil, nil)
-	if !slices.Equal(ran, []string{"link del dummy-edge-api"}) {
-		t.Errorf("%q", ran)
-	}
-
-	a := access(t, "127.0.0.1:1")
-	ctx, stop := context.WithCancel(t.Context())
-	defer stop()
-	a.link.run = func(context.Context, ...string) error { stop(); return errors.New("no such module") }
-	a.link.has = func(netip.Addr) bool { return false }
-	a.listen = netip.MustParseAddrPort(DefaultListen)
-	a.Run(ctx, nil, nil, nil) // returns with ctx
-}
-
-func TestKeepCA(t *testing.T) {
-	a := access(t, DefaultListen)
-	own := string(pki.EncodeCerts(a.ca.Cert))
-	var got []byte
-	h := a.KeepCA(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { got, _ = io.ReadAll(r.Body) }))
-	cm := &corev1.ConfigMap{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "ConfigMap"}, Data: map[string]string{"ca.crt": clusterCA + "\n" + own}}
-	protobuf, err := cm.Marshal()
-	if err != nil {
-		t.Fatal(err)
-	}
-	asJSON, err := json.Marshal(cm)
-	if err != nil {
-		t.Fatal(err)
-	}
-	const path = "/api/v1/namespaces/apps/configmaps/kube-root-ca.crt"
-	request := func(method, path string, body io.Reader) *http.Request {
-		r := httptest.NewRequest(method, path, body)
-		r.Header.Set("Authorization", "Bearer t")
-		return r
-	}
-	send := func(method, path string, body []byte) int {
-		got = nil
-		w := httptest.NewRecorder()
-		r := request(method, path, bytes.NewReader(body))
-		if bytes.HasPrefix(body, []byte("data:")) {
-			r.Header.Set("Content-Type", "application/apply-patch+yaml")
-		}
-		h.ServeHTTP(w, r)
-		return w.Code
-	}
-	escape := strings.NewReplacer("+", `\u002B`, "/", `\/`, "M", `\u004d`)
-	var folded strings.Builder // in YAML's double quotes a line may go on in the next
-	for _, line := range strings.Split(strings.TrimSpace(own), "\n") {
-		folded.WriteString(line[:len(line)/2] + "\\\n    " + line[len(line)/2:] + "\\n")
-	}
-	for _, body := range [][]byte{protobuf, asJSON,
-		[]byte(`{"data":{"ca.crt":"` + escape.Replace(strings.ReplaceAll(own, "\n", `\n`)) + `"}}`),
-		[]byte(`[{"op":"add","path":"/binaryData","value":{"x":"` + base64.StdEncoding.EncodeToString([]byte(own)) + `"}}]`),
-		[]byte("data:\n  ca.crt: \"" + folded.String() + "\"\n"),
-	} {
-		for _, method := range []string{http.MethodPut, http.MethodPost, http.MethodPatch} {
-			if code := send(method, path, body); code != http.StatusForbidden || got != nil {
-				t.Errorf("%s: %d, passed on %d bytes", method, code, len(got))
-			}
-		}
-	}
-	if code := send(http.MethodPut, path, bytes.Repeat([]byte("x"), maxBody+1)); code != http.StatusRequestEntityTooLarge || got != nil {
-		t.Errorf("a body over the limit: %d", code)
-	}
-	for _, body := range [][]byte{[]byte(clusterCA), []byte(`{"data":{"a":"b"},"n":1}`)} {
-		if code := send(http.MethodPut, path, body); code != http.StatusOK || !bytes.Equal(got, body) {
-			t.Errorf("%d, passed on %d of %d bytes", code, len(got), len(body))
-		}
-	}
-	for path, own := range map[string]bool{
-		"/api/v1/namespaces/apps/configmaps": true, "/api/v1//namespaces/apps//configmaps/a/": true, "/api/v1/configmaps": true,
-		"/api/v1/namespaces/apps/secrets": false, "/api/v1/namespaces/configmaps/pods/p/exec": false, "/api/v1/namespaces/configmaps": false,
-	} {
-		if code := send(http.MethodPost, path, asJSON); (code == http.StatusForbidden) != own {
-			t.Errorf("%s: %d", path, code)
-		}
-	}
-	w := httptest.NewRecorder()
-	h.ServeHTTP(w, request(http.MethodPut, path, io.MultiReader(strings.NewReader("x"), iotest.ErrReader(io.ErrUnexpectedEOF))))
-	if w.Code != http.StatusBadRequest {
-		t.Errorf("a broken body: %d", w.Code)
-	}
-
-	// Bodies wait for each other, and one without credentials is not even read.
-	synctest.Test(t, func(t *testing.T) {
-		var passed atomic.Int32
-		h := a.KeepCA(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
-			passed.Add(1)
-			time.Sleep(time.Second)
-		}))
-		post := func(from, n int) {
-			for range n {
-				r := request(http.MethodPost, path, strings.NewReader("{}"))
-				r.RemoteAddr = fmt.Sprintf("10.1.0.%d:1234", from)
-				go h.ServeHTTP(httptest.NewRecorder(), r)
-			}
-			synctest.Wait()
-		}
-		post(1, maxWritesOfOne+1)
-		if n := passed.Load(); n != maxWritesOfOne {
-			t.Errorf("%d at a time of one pod", n)
-		}
-		time.Sleep(3 * time.Second)
-		passed.Store(0)
-		for from := range maxWrites/maxWritesOfOne + 1 {
-			post(from, maxWritesOfOne)
-		}
-		if n := passed.Load(); n != maxWrites {
-			t.Errorf("%d at a time", n)
-		}
-		ctx, cancel := context.WithCancel(t.Context())
-		cancel()
-		w := httptest.NewRecorder()
-		h.ServeHTTP(w, request(http.MethodPost, path, iotest.ErrReader(io.ErrUnexpectedEOF)).WithContext(ctx))
-		if w.Code != http.StatusServiceUnavailable {
-			t.Errorf("one that did not get its turn: %d", w.Code)
-		}
-		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, path, iotest.ErrReader(io.ErrUnexpectedEOF)))
-		time.Sleep(3 * time.Second)
-		if n := passed.Load(); n != maxWrites+maxWritesOfOne+1 {
-			t.Errorf("%d in the end", n)
-		}
-	})
-}
-
 func TestLocalKeys(t *testing.T) {
 	for _, c := range []struct{ doc, want string }{
 		{`{"issuer":"https://x","jwks_uri":"https://192.0.2.1:6443/openid/v1/jwks"}`, `{"issuer":"https://x","jwks_uri":"https://kubernetes.default.svc/openid/v1/jwks"}`},
@@ -568,12 +449,10 @@ func TestLocalKeys(t *testing.T) {
 			t.Errorf("another path: %s", got)
 		}
 	}
-	h := localKeys(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		cache.WriteStatus(w, r, apierrors.NewUnauthorized("no"))
-	}))
+	h := localKeys(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "no", http.StatusUnauthorized) }))
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/.well-known/openid-configuration", nil))
-	if w.Code != http.StatusUnauthorized || !strings.Contains(w.Body.String(), `"kind":"Status"`) {
+	if w.Code != http.StatusUnauthorized || w.Body.String() != "no\n" {
 		t.Errorf("a refusal: %d %s", w.Code, w.Body)
 	}
 }

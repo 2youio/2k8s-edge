@@ -13,9 +13,9 @@ import (
 )
 
 // withHealth answers /healthz, /livez and /readyz, in the apiserver's format and to
-// anyone, and leaves all else to next. The tunnel and the kubelet's
-// certificate are shown but fail nothing: the node works without them.
-func withHealth(next http.Handler, store *cache.Store, tun *tunnel.Client, kubelet certLoader) http.Handler {
+// anyone, and leaves all else to next. The tunnel and the certificates
+// are shown but fail nothing: the node works without them.
+func withHealth(next http.Handler, store *cache.Store, tun *tunnel.Client, certs []expiring) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/healthz", "/livez", "/readyz":
@@ -36,7 +36,9 @@ func withHealth(next http.Handler, store *cache.Store, tun *tunnel.Client, kubel
 		} else {
 			out.WriteString("[+]tunnel ok\n")
 		}
-		out.WriteString(certHealth(kubelet))
+		for _, c := range certs {
+			out.WriteString(certHealth(c.name, c.load))
+		}
 		fmt.Fprintf(&out, "%s check %s\n", r.URL.Path[1:], result)
 		body := out.String()
 		if code == http.StatusOK && !r.URL.Query().Has("verbose") {
@@ -49,20 +51,20 @@ func withHealth(next http.Handler, store *cache.Store, tun *tunnel.Client, kubel
 	})
 }
 
-// certHealth is the line on the kubelet's certificate, whose end is that of a node's time offline.
-func certHealth(load certLoader) string {
+// certHealth is the line on a certificate whose end ends something offline.
+func certHealth(name string, load certLoader) string {
 	c, err := load()
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		return "[-]kubelet certificate missing (does not fail the check)\n"
+		return "[-]" + name + " missing (does not fail the check)\n"
 	case err != nil:
-		return "[-]kubelet certificate unreadable (does not fail the check)\n"
+		return "[-]" + name + " unusable (does not fail the check)\n"
 	}
 	end := c.Leaf.NotAfter.UTC().Format(time.RFC3339)
 	if time.Now().After(c.Leaf.NotAfter) {
-		return "[-]kubelet certificate expired at " + end + " (does not fail the check)\n"
+		return "[-]" + name + " expired at " + end + " (does not fail the check)\n"
 	}
-	return "[+]kubelet certificate ok until " + end + "\n"
+	return "[+]" + name + " ok until " + end + "\n"
 }
 
 // noCache asks the local listener for the apiserver's own answer, not a stored one.

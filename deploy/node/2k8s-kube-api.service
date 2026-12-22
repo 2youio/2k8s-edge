@@ -11,6 +11,7 @@ OnFailure=2k8s-kube-api-failed.service
 EnvironmentFile=/opt/2k8s-edge/etc/node.env
 ExecStart=/opt/2k8s-edge/bin/2k8s-kube-api \
     --hub-url=${HUB_URL} \
+    --pod-signer=${POD_SIGNER} \
     --bootstrap-token-file=/etc/2k8s-kube-api/bootstrap-token
 Restart=always
 RestartSec=5

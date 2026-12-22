@@ -54,7 +54,7 @@ func made(t *testing.T, mode edgev1.UpgradeMode, settings *corev1.ConfigMap) (*b
 func fullSettings() *corev1.ConfigMap {
 	return &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: edgev1.Namespace, Name: convert.SettingsName}, Data: map[string]string{
 		"image": "ghcr.io/2youio/2k8s-edge-convert:1@sha256:0", "hub-url": "wss://[2001:db8::1]:443/tunnel", "node-labels": "example.com/a=b,c=d",
-		"node-taints": "a=b:NoSchedule", "resolv-conf": "/run/resolv.conf", "https-proxy": "http://user:p%40ss@proxy:3128",
+		"node-taints": "a=b:NoSchedule", "resolv-conf": "/run/resolv.conf", "pod-signer": "example.com/serving", "https-proxy": "http://user:p%40ss@proxy:3128",
 		"no-proxy": "10.0.0.0/8,~x", "releases-url": "https://mirror.example/x", "client-ca.crt": "x"}}
 }
 

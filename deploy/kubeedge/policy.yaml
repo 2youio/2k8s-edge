@@ -40,7 +40,7 @@ spec:
     - message: a value of the container is not one of a conversion
       expression: >-
         !has(variables.main.envFrom) && has(variables.main.env) && variables.main.env.all(e,
-        e.name in ['NODE_NAME', 'DEADLINE', 'HUB_URL', 'NODE_LABELS', 'NODE_TAINTS', 'RESOLV_CONF', 'HTTPS_PROXY',
+        e.name in ['NODE_NAME', 'DEADLINE', 'HUB_URL', 'NODE_LABELS', 'NODE_TAINTS', 'RESOLV_CONF', 'POD_SIGNER', 'HTTPS_PROXY',
         'NO_PROXY', 'RELEASES_URL', 'KUBELET_VERSION', 'KUBE_API_VERSION']
         && !has(e.valueFrom) && (!has(e.value) || e.value.matches('^[]\\[A-Za-z0-9._:/,=@%+~-]*$')))
     - message: only the volumes of a conversion may be mounted

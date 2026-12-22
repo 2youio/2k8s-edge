@@ -37,6 +37,7 @@ it to their namespaces, where the hub needs the ClusterRole `2k8s-hub-ca-publish
 | `NODE_TAINTS` | taints beside `edge.2you.io/pod-cidr-pending`; default `node-role.kubernetes.io/edge:NoSchedule` |
 | `KUBELET_CONFIG` | the first config; default `kubelet-config.yaml` |
 | `RESOLV_CONF` | the pods' upstream resolvers; default: the host's |
+| `POD_SIGNER` | the signer of the certificate that pods get for `kubernetes.default`, if `--pod-signer` of `2k8s-hub` is set |
 | `HTTPS_PROXY`, `NO_PROXY` | for the tunnel |
 
 It checks that the hub accepts the token before it starts anything, and deletes the token once the

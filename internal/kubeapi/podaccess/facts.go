@@ -28,6 +28,7 @@ type facts struct {
 	serviceIPs []net.IP       // of kubernetes.default
 	podCIDRs   []netip.Prefix // of the node
 	domain     string         // the cluster's
+	configRead bool           // whether domain is what the kubelet has, if only that it has none
 }
 
 // source reads the facts from what the kubelet has had from the cache, so that they are there offline.
@@ -51,7 +52,7 @@ func (s *source) get() facts {
 	}
 	s.read()
 	s.next = now.Add(factsTTL)
-	if len(s.last.serviceIPs) == 0 || len(s.last.podCIDRs) == 0 {
+	if len(s.last.serviceIPs) == 0 || len(s.last.podCIDRs) == 0 || !s.last.configRead {
 		s.next = now.Add(factsRetry)
 	}
 	return s.last
@@ -66,7 +67,7 @@ func (s *source) read() {
 			ClusterDomain string `json:"clusterDomain"`
 		}
 		if yaml.Unmarshal(b, &c) == nil {
-			s.last.domain = c.ClusterDomain
+			s.last.domain, s.last.configRead = c.ClusterDomain, true
 		}
 	}
 }

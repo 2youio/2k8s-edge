@@ -6,23 +6,24 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	authnv1 "k8s.io/api/authentication/v1"
+	certv1 "k8s.io/api/certificates/v1"
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/watch"
+	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/kubernetes"
+	typedcertv1 "k8s.io/client-go/kubernetes/typed/certificates/v1"
 	"k8s.io/client-go/rest"
 	"k8s.io/utils/ptr"
 
 	"github.com/2youio/2k8s-edge/internal/agent"
-	"github.com/2youio/2k8s-edge/internal/apitest"
 	"github.com/2youio/2k8s-edge/internal/kubeapi/serving"
 	"github.com/2youio/2k8s-edge/internal/tunnel/tunneltest"
 )
@@ -55,10 +56,10 @@ func (e *edge) rootCA(namespace string) *corev1.ConfigMap {
 		Data: map[string]string{"ca.crt": string(e.clusterCA.PEM)}}
 }
 
-// kubelet is a client as the kubelet, in an encoding.
-func (e *edge) kubelet(contentType string) *kubernetes.Clientset {
+// kubelet is a client as the kubelet.
+func (e *edge) kubelet() *kubernetes.Clientset {
 	e.t.Helper()
-	cs, err := kubernetes.NewForConfig(&rest.Config{Host: "https://" + e.addr, ContentConfig: rest.ContentConfig{ContentType: contentType},
+	cs, err := kubernetes.NewForConfig(&rest.Config{Host: "https://" + e.addr, ContentConfig: rest.ContentConfig{ContentType: runtime.ContentTypeProtobuf},
 		TLSClientConfig: rest.TLSClientConfig{CAFile: filepath.Join(e.pkiDir(), serving.LocalCAFile), CertFile: e.kubeletCert(), KeyFile: e.kubeletCert()}})
 	if err != nil {
 		e.t.Fatal(err)
@@ -69,7 +70,7 @@ func (e *edge) kubelet(contentType string) *kubernetes.Clientset {
 // mount reads what the kubelet reads for a pod, and returns the file with the pod's ca.crt.
 func (e *edge) mount() string {
 	e.t.Helper()
-	k := e.kubelet(runtime.ContentTypeProtobuf).CoreV1()
+	k := e.kubelet().CoreV1()
 	if _, err := k.Services("").List(e.t.Context(), metav1.ListOptions{FieldSelector: "spec.clusterIP!=None"}); err != nil {
 		e.t.Fatal(err)
 	}
@@ -100,6 +101,36 @@ func (e *edge) inCluster(cfg *rest.Config) *kubernetes.Clientset {
 	return cs
 }
 
+// signs approves what nodes ask for, as 2k8s-hub does, and signs it with ca, as the cluster does.
+// It returns the requests.
+func (e *edge) signs(ca *tunneltest.CA) typedcertv1.CertificateSigningRequestInterface {
+	e.t.Helper()
+	const token = "approver"
+	e.api.Change(func() { e.api.Users[token] = authnv1.UserInfo{Username: "approver"} })
+	client, err := kubernetes.NewForConfig(&rest.Config{Host: e.apiserver.URL, BearerToken: token, TLSClientConfig: rest.TLSClientConfig{Insecure: true}})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	csrs := client.CertificatesV1().CertificateSigningRequests()
+	tunneltest.Run(e.t, func(ctx context.Context) error { return e.api.ControllerManager(ctx, ca) })
+	tunneltest.Run(e.t, func(ctx context.Context) error {
+		wait.UntilWithContext(ctx, func(ctx context.Context) {
+			list, err := csrs.List(ctx, metav1.ListOptions{})
+			if err != nil {
+				return
+			}
+			for _, r := range list.Items {
+				if r.Spec.SignerName == certv1.KubeletServingSignerName && len(r.Status.Conditions) == 0 {
+					r.Status.Conditions = []certv1.CertificateSigningRequestCondition{{Type: certv1.CertificateApproved, Status: corev1.ConditionTrue}}
+					_, _ = csrs.UpdateApproval(ctx, r.Name, &r, metav1.UpdateOptions{})
+				}
+			}
+		}, 50*time.Millisecond)
+		return nil
+	})
+	return csrs
+}
+
 func TestPodsUseInClusterConfig(t *testing.T) {
 	e := newEdge(t)
 	e.join()
@@ -107,28 +138,37 @@ func TestPodsUseInClusterConfig(t *testing.T) {
 	stop := e.start()
 	ctx := t.Context()
 	caFile := e.mount()
+	roots, err := os.ReadFile(caFile)
+	if err != nil || string(roots) != string(e.clusterCA.PEM) {
+		t.Fatalf("ca.crt is not the cluster's: %v", err)
+	}
 	list := func(cs *kubernetes.Clientset) error {
 		_, err := cs.CoreV1().ConfigMaps("kube-system").List(ctx, metav1.ListOptions{})
 		return err
 	}
-	pod := e.pod(caFile)
-	tunneltest.Eventually(t, func() bool { return list(pod) == nil })
-	if got := e.upstream("configmaps"); count(got, "list "+saUser+" "+saToken) == 0 {
-		t.Errorf("the apiserver does not see the pod's ServiceAccount: %q", got)
-	}
-
-	roots, err := os.ReadFile(caFile)
-	if err != nil {
-		t.Fatal(err)
-	}
 	dial := func(name string) error {
-		pool := e.clusterCA.Pool()
-		pool.AppendCertsFromPEM(roots)
-		c, err := tls.Dial("tcp", e.podAddr, &tls.Config{RootCAs: pool, ServerName: name})
+		c, err := tls.Dial("tcp", e.podAddr, &tls.Config{RootCAs: e.clusterCA.Pool(), ServerName: name})
 		if err == nil {
 			c.Close()
 		}
 		return err
+	}
+	pod := e.pod(caFile)
+
+	// Nobody has signed yet: no other certificate stands in, for a client that takes any either.
+	tunneltest.Eventually(t, func() bool {
+		err := list(pod)
+		return err != nil && strings.Contains(err.Error(), "tls: internal error")
+	})
+	if c, err := tls.Dial("tcp", e.podAddr, &tls.Config{InsecureSkipVerify: true}); err == nil {
+		c.Close()
+		t.Error("something is served without a certificate of the cluster")
+	}
+
+	e.signs(e.clusterCA)
+	tunneltest.EventuallyWithin(t, time.Minute, func() bool { return list(pod) == nil })
+	if got := e.upstream("configmaps"); count(got, "list "+saUser+" "+saToken) == 0 {
+		t.Errorf("the apiserver does not see the pod's ServiceAccount: %q", got)
 	}
 	for _, name := range []string{"10.96.0.1", "kubernetes", "kubernetes.default", "kubernetes.default.svc", "kubernetes.default.svc.example.internal"} {
 		if err := dial(name); err != nil {
@@ -138,14 +178,12 @@ func TestPodsUseInClusterConfig(t *testing.T) {
 	if dial("kubernetes.default.svc.other") == nil || dial("10.96.0.2") == nil {
 		t.Error("the certificate is good for more")
 	}
-
-	// On the core, and on another node, nobody has this node's CA.
-	if err := list(e.pod(tunneltest.Write(t, t.TempDir(), "ca.crt", e.clusterCA.PEM))); err == nil || !strings.Contains(err.Error(), "unknown authority") {
-		t.Errorf("who trusts only the cluster's CA: %v", err)
-	}
 	asKubelet := e.inCluster(&rest.Config{TLSClientConfig: rest.TLSClientConfig{CAFile: caFile, CertFile: e.kubeletCert(), KeyFile: e.kubeletCert()}})
 	if err := list(asKubelet); !apierrors.IsUnauthorized(err) {
 		t.Errorf("the kubelet's certificate among pods: %v", err)
+	}
+	if st, err := os.Stat(filepath.Join(e.pkiDir(), "pods-current.pem")); err != nil || st.Mode().Perm() != 0o600 {
+		t.Errorf("the file with the key: %v %v", st, err)
 	}
 
 	stop()
@@ -154,92 +192,27 @@ func TestPodsUseInClusterConfig(t *testing.T) {
 	tunneltest.Eventually(t, func() bool { return list(pod) == nil })
 }
 
-// The kubelet sees the node's CA beside the cluster's however it reads, nobody else does, and the
-// cluster never gets it. A pod from before gets it too.
-func TestRootCAOfTheNodesPods(t *testing.T) {
-	for _, contentType := range []string{runtime.ContentTypeJSON, runtime.ContentTypeProtobuf} {
-		t.Run(contentType, func(t *testing.T) {
-			e := newEdge(t)
-			e.join()
-			e.withAPIService()
-			setArg(t, e.args, "-pod-listen", "")
-			stop := e.start()
-			ctx := t.Context()
-			opts := metav1.ListOptions{FieldSelector: "metadata.name=" + rootCAName}
-			kubelet := func() *kubernetes.Clientset { return e.kubelet(contentType) }
-			before, err := kubelet().CoreV1().ConfigMaps("kube-system").List(ctx, opts)
-			if err != nil || before.Items[0].Data["ca.crt"] != string(e.clusterCA.PEM) {
-				t.Fatalf("turned off: %v %v", before, err)
+// A cluster whose signer has another CA than pods trust.
+func TestPodsGetNoCertificateOfAnotherCA(t *testing.T) {
+	e := newEdge(t)
+	e.join()
+	e.withAPIService()
+	e.start()
+	caFile := e.mount()
+	csrs := e.signs(tunneltest.NewCA(t, "signer"))
+	tunneltest.EventuallyWithin(t, time.Minute, func() bool {
+		list, err := csrs.List(t.Context(), metav1.ListOptions{})
+		signed := 0
+		for i := range list.Items {
+			if list.Items[i].Spec.SignerName == certv1.KubeletServingSignerName && len(list.Items[i].Status.Certificate) > 0 {
+				signed++
 			}
-
-			stop()
-			setArg(t, e.args, "-pod-listen", e.podAddr)
-			e.start()
-			cms := kubelet().CoreV1().ConfigMaps("kube-system")
-			opts.ResourceVersion = before.ResourceVersion
-			w, err := cms.Watch(ctx, opts)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer w.Stop()
-			next := func() *corev1.ConfigMap {
-				t.Helper()
-				select {
-				case ev := <-w.ResultChan():
-					if cm, ok := ev.Object.(*corev1.ConfigMap); ok && ev.Type == watch.Modified {
-						return cm
-					}
-					t.Fatalf("event %+v", ev)
-				case <-time.After(20 * time.Second):
-					t.Fatal("no event")
-				}
-				return nil
-			}
-			own, err := os.ReadFile(filepath.Join(e.pkiDir(), "pods-ca.crt"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			want := string(e.clusterCA.PEM) + string(own)
-			if got := next(); got.Data["ca.crt"] != want {
-				t.Fatalf("to the watch of before: %q", got.Data)
-			}
-
-			changed := e.rootCA("kube-system")
-			changed.Data["more"] = "x"
-			e.api.Put(changed)
-			seen := next()
-			got, err := cms.Get(ctx, rootCAName, metav1.GetOptions{})
-			if err != nil {
-				t.Fatal(err)
-			}
-			all, err := cms.List(ctx, metav1.ListOptions{FieldSelector: opts.FieldSelector})
-			if err != nil {
-				t.Fatal(err)
-			}
-			var core corev1.ConfigMap
-			e.api.Get(apitest.ConfigMaps, "kube-system", rootCAName, &core)
-			for how, cm := range map[string]*corev1.ConfigMap{"watch": seen, "get": got, "list": &all.Items[0]} {
-				if cm.Data["ca.crt"] != want || cm.Data["more"] != "x" || cm.ResourceVersion != core.ResourceVersion {
-					t.Errorf("%s: %+v, in the cluster %s", how, cm, core.ResourceVersion)
-				}
-			}
-			if pod, err := e.client(saToken, nil).CoreV1().ConfigMaps("kube-system").Get(ctx, rootCAName, metav1.GetOptions{}); err != nil || pod.Data["ca.crt"] != string(e.clusterCA.PEM) {
-				t.Errorf("a pod reads %v %v", pod, err)
-			}
-
-			got.Labels = map[string]string{"a": "b"}
-			if _, err := cms.Update(ctx, got, metav1.UpdateOptions{}); !apierrors.IsForbidden(err) {
-				t.Errorf("an update with the node's CA: %v", err)
-			}
-			if _, err := e.pod(e.mount()).CoreV1().ConfigMaps("default").Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "copy"},
-				Data: map[string]string{"bundle": want}}, metav1.CreateOptions{}); !apierrors.IsForbidden(err) {
-				t.Errorf("a pod's copy of its ca.crt: %v", err)
-			}
-			if slices.ContainsFunc(e.api.Requests(), func(r apitest.Request) bool {
-				return r.Resource == "configmaps" && (r.Verb == "update" || r.Verb == "create")
-			}) {
-				t.Error("a write with the node's CA went upstream")
-			}
-		})
+		}
+		return err == nil && signed > 0
+	})
+	time.Sleep(time.Second)
+	_, err := e.pod(caFile).CoreV1().ConfigMaps("kube-system").List(t.Context(), metav1.ListOptions{})
+	if err == nil || !strings.Contains(err.Error(), "tls: internal error") {
+		t.Errorf("got %v", err)
 	}
 }

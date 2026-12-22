@@ -20,7 +20,9 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	certutil "k8s.io/client-go/util/cert"
+	"k8s.io/client-go/util/certificate"
 	"k8s.io/client-go/util/keyutil"
+	"k8s.io/utils/ptr"
 
 	edgev1 "github.com/2youio/2k8s-edge/api/edge/v1alpha1"
 	"github.com/2youio/2k8s-edge/internal/apitest"
@@ -159,7 +161,7 @@ func TestFromTheFirstStartToTheEdgeCA(t *testing.T) {
 	if !f.trusted(c, kubelet) || !f.trusted(c, ca.Pool()) || n.Load() != 1 {
 		t.Fatalf("a restart lost the certificate, or requested another: %d", n.Load())
 	}
-	if st, _ := os.Stat(filepath.Join(f.dir, "local-ca.key")); st.Mode() != 0o600 {
+	if st, _ := os.Stat(filepath.Join(f.dir, localCAKey)); st.Mode() != 0o600 {
 		t.Errorf("mode of the CA's key: %s", st.Mode())
 	}
 }
@@ -219,7 +221,7 @@ func TestLocalCA(t *testing.T) {
 	f := newFiles(t)
 	f.new()
 	old := f.localCA()
-	certFile, keyFile := filepath.Join(f.dir, LocalCAFile), filepath.Join(f.dir, "local-ca.key")
+	certFile, keyFile := filepath.Join(f.dir, LocalCAFile), filepath.Join(f.dir, localCAKey)
 	cert, _ := os.ReadFile(certFile)
 	key, _ := os.ReadFile(keyFile)
 	ca, err := pki.ParseCA(cert, key)
@@ -248,5 +250,91 @@ func TestLocalCA(t *testing.T) {
 	}
 	if _, err := New(f.dir, f.client); err == nil {
 		t.Fatal("a CA without its key accepted")
+	}
+}
+
+// A certificate that is refused does not take the place of a good one, on disk either.
+func TestCheckedManager(t *testing.T) {
+	ca, err := pki.NewCA("ca", pki.AnyName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	good := &Good{Check: func(c *tls.Certificate) error {
+		if c.Leaf.Subject.CommonName != "good" {
+			return errors.New("refused")
+		}
+		return nil
+	}}
+	open := func() (certificate.Manager, certificate.Store) {
+		t.Helper()
+		cfg := &certificate.Config{SignerName: "x", ClientsetFn: func(*tls.Certificate) (kubernetes.Interface, error) { return nil, nil }, GetTemplate: func() *x509.CertificateRequest { return nil }}
+		m, err := NewManager(dir, "a", good, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m, cfg.CertificateStore
+	}
+	update := func(s certificate.Store, name string) error {
+		t.Helper()
+		leaf, err := ca.NewLeaf(pki.Leaf{CommonName: name}, time.Hour)
+		if err != nil {
+			t.Fatal(err)
+		}
+		key, err := keyutil.MarshalPrivateKeyToPEM(leaf.PrivateKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = s.Update(pki.EncodeCerts(leaf.Leaf), key)
+		return err
+	}
+	m, store := open()
+	if err := good.hold(); err != nil {
+		t.Errorf("holds at first: %v", err)
+	}
+	if m.Current() != nil || update(store, "bad") == nil || good.Last() != nil {
+		t.Fatal("a bad one at first")
+	}
+	if good.hold() == nil {
+		t.Error("asks for another at once")
+	}
+	good.until.Store(ptr.To(time.Now()))
+	if err := good.hold(); err != nil {
+		t.Errorf("holds for ever: %v", err)
+	}
+	if err := update(store, "good"); err != nil {
+		t.Fatal(err)
+	}
+	last := good.Last()
+	if update(store, "bad") == nil || last == nil || good.Last() != last {
+		t.Error("a bad one after a good one")
+	}
+	moved := dir + "-gone" // what cannot be written is not the last one
+	if err := errors.Join(os.Rename(dir, moved), os.WriteFile(dir, nil, 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	if update(store, "good") == nil || good.Last() != last {
+		t.Error("one that is not stored counts")
+	}
+	if err := errors.Join(os.Remove(dir), os.Rename(moved, dir)); err != nil {
+		t.Fatal(err)
+	}
+	// A disk's error does not cost the certificate.
+	current := filepath.Join(dir, "a-current.pem")
+	to, err := os.Readlink(current)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(os.Rename(to, to+".gone"), os.Mkdir(to, 0o700)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewManager(dir, "a", good, &certificate.Config{SignerName: "x"}); err == nil {
+		t.Error("a file that cannot be read is no error")
+	}
+	if err := errors.Join(os.Remove(to), os.Rename(to+".gone", to)); err != nil {
+		t.Fatal(err)
+	}
+	if m, _ = open(); m.Current() == nil || m.Current().Leaf.Subject.CommonName != "good" {
+		t.Error("the good one is gone")
 	}
 }

@@ -1,9 +1,8 @@
 // Package podaccess leads the pods of an edge node that use kubernetes.default to 2k8s-kube-api on
-// their node: the Service's endpoint there, a listener for pods, and a certificate that only they trust.
+// their node: the Service's endpoint there, a listener for pods, and a certificate of the cluster's CA.
 package podaccess
 
 import (
-	"maps"
 	"net/netip"
 	"slices"
 	"strings"
@@ -12,43 +11,21 @@ import (
 	discoveryv1 "k8s.io/api/discovery/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/utils/ptr"
 
-	edgev1 "github.com/2youio/2k8s-edge/api/edge/v1alpha1"
 	"github.com/2youio/2k8s-edge/internal/kubeapi/cache"
 )
 
-const (
-	// service is the name of the apiserver's Service, in the default namespace.
-	service = "kubernetes"
-	// rootCA is the ConfigMap of each namespace that its pods' ca.crt comes from, caKey its key.
-	rootCA = "kube-root-ca.crt"
-	caKey  = "ca.crt"
-)
+// service is the name of the apiserver's Service, in the default namespace.
+const service = "kubernetes"
 
-var configMaps = corev1.SchemeGroupVersion.WithResource("configmaps")
-
-// View implements cache.ByClient over another View: every client sees Endpoint as the only one of
-// kubernetes.default, and the kubelet sees CA added to the cluster's in the kube-root-ca.crt ConfigMaps.
+// View is another View but for kubernetes.default: Endpoint is the only one that clients see of it.
 type View struct {
 	cache.View                // covers EndpointSlices and Endpoints
 	Endpoint   netip.AddrPort // IPv4
-	CA         string         // in PEM
 }
 
-// For implements cache.ByClient.
-func (v View) For(id cache.Identity, gvr schema.GroupVersionResource) cache.View {
-	if _, kubelet := edgev1.NodeOfUser(string(id)); kubelet && gvr == configMaps {
-		return caView{v.CA}
-	}
-	if v.Covers(gvr) {
-		return v
-	}
-	return nil
-}
-
-// Apply implements cache.View for the endpoints.
+// Apply implements cache.View.
 func (v View) Apply(obj runtime.Object) runtime.Object {
 	switch o := obj.(type) {
 	case *discoveryv1.EndpointSlice:
@@ -68,27 +45,6 @@ func hasIPv6(e *corev1.Endpoints) bool {
 		return slices.ContainsFunc(s.Addresses, func(a corev1.EndpointAddress) bool { return strings.Contains(a.IP, ":") })
 	})
 }
-
-// caView is the kubelet's of ConfigMaps.
-type caView struct{ ca string }
-
-// Covers implements cache.View.
-func (caView) Covers(gvr schema.GroupVersionResource) bool { return gvr == configMaps }
-
-// Apply implements cache.View.
-func (v caView) Apply(obj runtime.Object) runtime.Object {
-	cm, ok := obj.(*corev1.ConfigMap)
-	if !ok || cm.Name != rootCA || cm.Data[caKey] == "" {
-		return obj
-	}
-	out := *cm
-	out.Data = maps.Clone(cm.Data)
-	out.Data[caKey] = strings.TrimRight(cm.Data[caKey], "\n") + "\n" + v.ca
-	return &out
-}
-
-// Same implements cache.View: every write of a ConfigMap is news.
-func (caView) Same(_, _ runtime.Object) bool { return false }
 
 func (v View) slice(s *discoveryv1.EndpointSlice) *discoveryv1.EndpointSlice {
 	out := *s

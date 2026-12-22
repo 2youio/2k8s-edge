@@ -131,7 +131,7 @@ func (h *host) link(name string) string {
 
 func TestJoinAFreshHost(t *testing.T) {
 	h := newHost(t)
-	h.mustJoin("NODE_LABELS=a.example/site=berlin", "HTTPS_PROXY=http://proxy.example:3128")
+	h.mustJoin("NODE_LABELS=a.example/site=berlin", "POD_SIGNER=example.com/serving", "HTTPS_PROXY=http://proxy.example:3128")
 
 	for link, want := range map[string]string{"bin/kubelet": "kubelet-v1.34.2", "bin/2k8s-kube-api": "2k8s-kube-api-0.9.0", "etc/kubelet-config": "kubelet-config-first"} {
 		if got := h.link(link); got != want {
@@ -147,6 +147,7 @@ NODE_LABELS=capability.2you.io/edge-agent=2k8s-edge,a.example/site=berlin
 NODE_TAINTS=edge.2you.io/pod-cidr-pending:NoSchedule,node-role.kubernetes.io/edge:NoSchedule
 RESOLV_CONF=/run/systemd/resolve/resolv.conf
 HUB_URL=wss://hub.example:443/tunnel
+POD_SIGNER=example.com/serving
 HTTPS_PROXY=http://proxy.example:3128
 NO_PROXY=
 `

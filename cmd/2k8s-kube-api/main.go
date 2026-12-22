@@ -3,6 +3,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"flag"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	certv1 "k8s.io/api/certificates/v1"
 	"k8s.io/client-go/kubernetes"
 	certutil "k8s.io/client-go/util/cert"
 
@@ -80,13 +82,14 @@ func serve(ctx context.Context, args []string) error {
 	tf := addTunnelFlags(fs)
 	var (
 		listen        = fs.String("listen", defaultListen, "local listener")
-		pkiDir        = fs.String("pki-dir", defaultPKIDir, "directory of the listeners' certificates and the node's CAs, and of "+serving.LocalCAFile+", which the kubelet trusts")
+		pkiDir        = fs.String("pki-dir", defaultPKIDir, "directory of the listeners' certificates and the node's own CA, and of "+serving.LocalCAFile+", which the kubelet trusts")
 		clientCA      = fs.String("client-ca", defaultClientCA, "CA that signs the cluster's client certificates, the kubelet's too")
 		af            = addAPIServerFlags(fs)
 		storePath     = fs.String("store", "/var/lib/2k8s-kube-api/cache.db", "cache file")
 		agentDir      = agentDirFlag(fs)
 		kubeletHealth = fs.String("kubelet-health-url", "http://127.0.0.1:10248/healthz", "the kubelet's health endpoint")
 		podListen     = fs.String("pod-listen", podaccess.DefaultListen, "where pods reach this API as kubernetes.default: a link-local IPv4 address of no other use, and a port; empty for not at all")
+		podSigner     = fs.String("pod-signer", "", "signer of the certificate for kubernetes.default, the same as 2k8s-hub's --pod-signer (default "+certv1.KubeletServingSignerName+")")
 		releasesURL   = fs.String("releases-url", agent.ReleasesURL, "https:// URL of the releases' files or a mirror, with <tag>/<file> below it")
 	)
 	if err := fs.Parse(args); err != nil {
@@ -123,7 +126,12 @@ func serve(ctx context.Context, args []string) error {
 	defer store.Close()
 	kubeletTransport := cache.KubeletTransport(kubelet, transport)
 	docs := discovery.New(discovery.Config{Store: store, Tunnel: tun.State})
-	pods, err := podaccess.New(podaccess.Config{Listen: *podListen, PKIDir: *pkiDir, KubeletConfig: agent.KubeletConfigFile(*agentDir),
+	podRoots, err := certutil.NewPool(af.caFile) // the CA of kube-root-ca.crt
+	if err != nil {
+		return err
+	}
+	pods, err := podaccess.New(podaccess.Config{Listen: *podListen, PKIDir: *pkiDir, Signer: cmp.Or(*podSigner, certv1.KubeletServingSignerName),
+		Roots: podRoots, KubeletConfig: agent.KubeletConfigFile(*agentDir),
 		Node: func() (string, error) { return nodeName(kubelet) }})
 	if err != nil {
 		return err
@@ -182,12 +190,15 @@ func serve(ctx context.Context, args []string) error {
 	})
 	wg.Go(func() { docs.Run(agentCtx, c) })
 	wg.Go(func() { watchSite(agentCtx, c, pods, ln.Addr().String(), kubelet, restored) })
-	// Each listener has limits of its own.
-	api := func() http.Handler { return withHealth(pods.KeepCA(c), store, tun, kubelet) }
-	wg.Go(func() { pods.Run(agentCtx, c.Stored, api(), serveHTTP) })
+	expiry := []expiring{kubeletExpiry(kubelet)}
+	if pods.On() {
+		expiry = append(expiry, podsExpiry(pods.Certificate))
+	}
+	api := withHealth(c, store, tun, expiry)
+	wg.Go(func() { pods.Run(agentCtx, c.Stored, nodeClient, api, serveHTTP) })
 	defer wg.Wait()
 	defer stopAgent()
-	srv := &http.Server{Handler: withMetrics(api(), kubelet), TLSConfig: tunnel.ServerTLS(certs.Get, clientCAs), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
+	srv := &http.Server{Handler: withMetrics(api, expiry), TLSConfig: tunnel.ServerTLS(certs.Get, clientCAs), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
 	srv.RegisterOnShutdown(c.EndWatches)
 	return serveHTTP(ctx, ln, srv)
 }

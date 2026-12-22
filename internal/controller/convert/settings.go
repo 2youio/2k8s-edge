@@ -29,6 +29,7 @@ const (
 	keyNodeLabels  = "node-labels"
 	keyNodeTaints  = "node-taints"
 	keyResolvConf  = "resolv-conf"
+	keyPodSigner   = "pod-signer"
 	keyHTTPSProxy  = "https-proxy"
 	keyNoProxy     = "no-proxy"
 	keyReleasesURL = "releases-url"
@@ -38,7 +39,7 @@ const (
 
 // envOf has the settings that the script gets as they are.
 var envOf = map[string]string{keyHubURL: "HUB_URL", keyNodeLabels: "NODE_LABELS", keyNodeTaints: "NODE_TAINTS",
-	keyResolvConf: "RESOLV_CONF", keyHTTPSProxy: "HTTPS_PROXY", keyNoProxy: "NO_PROXY", keyReleasesURL: "RELEASES_URL"}
+	keyResolvConf: "RESOLV_CONF", keyPodSigner: "POD_SIGNER", keyHTTPSProxy: "HTTPS_PROXY", keyNoProxy: "NO_PROXY", keyReleasesURL: "RELEASES_URL"}
 
 // defaultTaints are those of join.sh.
 const defaultTaints = edgev1.LabelEdgeRole + ":NoSchedule"

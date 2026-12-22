@@ -27,7 +27,8 @@ func TestHealthFollowsTheCache(t *testing.T) {
 	certErr := error(fs.ErrNotExist)
 	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) })
 	load := func() (*tls.Certificate, error) { return cert, certErr }
-	h := withMetrics(withHealth(next, store, tunnel.NewClient(tunnel.ClientConfig{}), load), load)
+	certs := []expiring{kubeletExpiry(load), podsExpiry(func() (*tls.Certificate, error) { return nil, errors.New("none") })}
+	h := withMetrics(withHealth(next, store, tunnel.NewClient(tunnel.ClientConfig{}), certs), certs)
 	ask := func(path string) (int, string) {
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
@@ -41,7 +42,7 @@ func TestHealthFollowsTheCache(t *testing.T) {
 	if code, body := ask(metricsPath); code != http.StatusOK || strings.Contains(body, "edge_kube_api") {
 		t.Errorf("metrics without a certificate: %d %s", code, body)
 	}
-	want := regexp.MustCompile(`^\[\+\]cache ok\n\[-\]tunnel down for \d+s \(does not fail the check\)\n\[-\]kubelet certificate missing \(does not fail the check\)\nreadyz check passed\n$`)
+	want := regexp.MustCompile(`^\[\+\]cache ok\n\[-\]tunnel down for \d+s \(does not fail the check\)\n\[-\]kubelet certificate missing \(does not fail the check\)\n\[-\]certificate for pods unusable \(does not fail the check\)\nreadyz check passed\n$`)
 	if code, body := ask("/readyz?verbose"); code != http.StatusOK || !want.MatchString(body) {
 		t.Errorf("verbose: %d %s", code, body)
 	}
@@ -60,8 +61,8 @@ func TestHealthFollowsTheCache(t *testing.T) {
 		t.Errorf("expired: %d %s", code, body)
 	}
 	certErr = errors.New("x")
-	if code, body := ask("/readyz?verbose"); code != http.StatusOK || !strings.Contains(body, "[-]kubelet certificate unreadable") {
-		t.Errorf("unreadable: %d %s", code, body)
+	if code, body := ask("/readyz?verbose"); code != http.StatusOK || !strings.Contains(body, "[-]kubelet certificate unusable") {
+		t.Errorf("unusable: %d %s", code, body)
 	}
 	if code, _ := ask("/livez/ping"); code != http.StatusTeapot {
 		t.Errorf("another path: %d", code)

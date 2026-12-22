@@ -18,6 +18,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/2youio/2k8s-edge/internal/kubeapi/cache"
+	"github.com/2youio/2k8s-edge/internal/pki"
 	"github.com/2youio/2k8s-edge/internal/tunnel/tunneltest"
 )
 
@@ -99,7 +100,8 @@ func TestOnTheNetwork(t *testing.T) {
 		run("nft add rule ip t " + hook + " ip daddr 10.96.0.1 tcp dport 443 dnat to " + DefaultListen)
 	}
 
-	a := access(t, DefaultListen)
+	a, ca := access(t, DefaultListen), testCA(t)
+	a.certs = &certs{manager: &fixed{cert: issue(t, ca)}}
 	ctx, stop := context.WithCancel(t.Context())
 	done := make(chan struct{})
 	defer func() { stop(); <-done }()
@@ -112,14 +114,14 @@ func TestOnTheNetwork(t *testing.T) {
 	}
 	go func() {
 		defer close(done)
-		a.Run(ctx, stored, hello, func(ctx context.Context, ln net.Listener, srv *http.Server) error {
+		a.Run(ctx, stored, nil, hello, func(ctx context.Context, ln net.Listener, srv *http.Server) error {
 			context.AfterFunc(ctx, func() { srv.Close() })
 			return srv.ServeTLS(ln, "", "")
 		})
 	}()
-	ca := tunneltest.Write(t, t.TempDir(), "ca.crt", []byte(a.caPEM))
+	caFile := tunneltest.Write(t, t.TempDir(), "ca.crt", pki.EncodeCerts(ca.Cert))
 	get := func(in, url string) (string, error) {
-		f := strings.Fields(in + "curl -sS -m 5 --cacert " + ca + " " + url)
+		f := strings.Fields(in + "curl -sS -m 5 --cacert " + caFile + " " + url)
 		out, err := exec.Command(f[0], f[1:]...).CombinedOutput()
 		return string(out), err
 	}

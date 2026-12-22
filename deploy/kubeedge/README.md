@@ -20,7 +20,7 @@ labels, taints and site; its pods are made again, and it may get another podCIDR
 | `image` | required: the line in the release's `2k8s-edge-convert-image.txt` |
 | `hub-url` | required: `HUB_URL` |
 | `node-labels`, `node-taints` | `NODE_LABELS` and `NODE_TAINTS`. Labels that the node has already stay as they are |
-| `resolv-conf`, `https-proxy`, `no-proxy` | `RESOLV_CONF`, `HTTPS_PROXY`, `NO_PROXY`. The proxy is for the downloads too |
+| `resolv-conf`, `pod-signer`, `https-proxy`, `no-proxy` | `RESOLV_CONF`, `POD_SIGNER`, `HTTPS_PROXY`, `NO_PROXY`. The proxy is for the downloads too |
 | `renew-pod-cidrs` | `true` allows a new podCIDR, as below |
 | `client-ca.crt` | the certificates of `CLIENT_CA`, if the cluster has another CA for clients |
 | `releases-url` | a mirror of the releases, with a certificate that the hosts trust |
