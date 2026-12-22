@@ -29,6 +29,10 @@ const (
 	backdate = 5 * time.Minute
 )
 
+// caNotBefore is when a CA begins, at the latest: one that a host makes while its clock is ahead
+// is good once the clock is right.
+var caNotBefore = time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
+
 // Loopback is the only address the local listener of 2k8s-kube-api has.
 var Loopback = net.IPv4(127, 0, 0, 1).To4()
 
@@ -79,7 +83,7 @@ func selfSigned(tmpl *x509.Certificate, key crypto.Signer) (*CA, error) {
 // Renew returns ca, or, in the last third of its life, a CA with the same key and name and a
 // new life: certificates and trust in either are good for both.
 func (ca *CA) Renew() (*CA, bool, error) {
-	if !Due(ca.Cert) {
+	if time.Until(ca.Cert.NotAfter) >= CATTL/3 {
 		return ca, false, nil
 	}
 	tmpl := *ca.Cert
@@ -144,6 +148,9 @@ func sign(tmpl, parent *x509.Certificate, pub crypto.PublicKey, key crypto.Signe
 	tmpl.SerialNumber = nil // a random one
 	tmpl.SignatureAlgorithm = x509.UnknownSignatureAlgorithm
 	tmpl.NotBefore, tmpl.NotAfter = now.Add(-backdate), now.Add(ttl)
+	if tmpl.IsCA && caNotBefore.Before(tmpl.NotBefore) {
+		tmpl.NotBefore = caNotBefore
+	}
 	if tmpl.NotAfter.After(parent.NotAfter) {
 		tmpl.NotAfter = parent.NotAfter
 	}

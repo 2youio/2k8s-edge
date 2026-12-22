@@ -91,6 +91,18 @@ func TestCrossSign(t *testing.T) {
 	}
 }
 
+func TestCAOfAWrongClock(t *testing.T) {
+	for _, ahead := range []time.Duration{0, 26 * 365 * 24 * time.Hour} { // the bubble's clock starts in 2000
+		synctest.Test(t, func(t *testing.T) {
+			time.Sleep(ahead)
+			made := newCA(t, "ca", AnyName).Cert
+			if want := time.Now().Add(-backdate); made.NotBefore.After(want) || made.NotBefore.After(caNotBefore) {
+				t.Errorf("made at %s, begins at %s", time.Now(), made.NotBefore)
+			}
+		})
+	}
+}
+
 // Old and new certificates and trust go together after a renewal.
 func TestRenew(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
