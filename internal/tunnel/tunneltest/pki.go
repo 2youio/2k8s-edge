@@ -12,10 +12,12 @@ import (
 	"encoding/pem"
 	"io"
 	"math/big"
+	mathrand "math/rand/v2"
 	"net"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -157,15 +159,19 @@ func (i Issued) WriteBoth(t testing.TB, dir, name string) string {
 	return Write(t, dir, name, slices.Concat(i.CertPEM, i.KeyPEM))
 }
 
-// FreeAddr returns an address of 127.0.0.1 that nothing listens on.
+// FreeAddr returns an address of 127.0.0.1 that nothing listens on. Its port is not of the range that
+// the system hands out: another program could have it before the caller listens.
 func FreeAddr(t testing.TB) string {
 	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	for range 100 {
+		addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(10000+mathrand.IntN(20000)))
+		if ln, err := net.Listen("tcp", addr); err == nil {
+			ln.Close()
+			return addr
+		}
 	}
-	defer ln.Close()
-	return ln.Addr().String()
+	t.Fatal("no free port")
+	return ""
 }
 
 // EchoServer is a TCP server echoing every connection, until the test ends.

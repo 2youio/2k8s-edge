@@ -301,16 +301,19 @@ func TestSiteLocalEndpoints(t *testing.T) {
 	e.api.Put(slice)
 	stop := e.start()
 	client := e.client(saToken, nil).DiscoveryV1().EndpointSlices("")
+	addresses := func(s *discoveryv1.EndpointSlice) string {
+		var out []string
+		for _, ep := range s.Endpoints {
+			out = append(out, ep.Addresses...)
+		}
+		return strings.Join(out, " ")
+	}
 	shown := func() string {
 		l, err := client.List(t.Context(), metav1.ListOptions{})
 		if err != nil {
 			return err.Error()
 		}
-		var out []string
-		for _, ep := range l.Items[0].Endpoints {
-			out = append(out, ep.Addresses...)
-		}
-		return strings.Join(out, " ")
+		return addresses(&l.Items[0])
 	}
 
 	if got := shown(); got != "" {
@@ -328,11 +331,18 @@ func TestSiteLocalEndpoints(t *testing.T) {
 	}
 	defer w.Stop()
 	e.api.Put(node("b"))
-	if ev := <-w.ResultChan(); ev.Type != watch.Modified || len(ev.Object.(*discoveryv1.EndpointSlice).Endpoints) != 2 {
-		t.Fatalf("after the node moved: %+v", ev)
+	for got := ""; got != "edge-1 edge-3"; {
+		ev := <-w.ResultChan()
+		if ev.Type != watch.Modified {
+			t.Fatalf("after the node moved: %+v", ev)
+		}
+		// What was listed may come again: that it is of site a cannot be told by its resourceVersion.
+		if got = addresses(ev.Object.(*discoveryv1.EndpointSlice)); got != "edge-1 edge-3" && got != "edge-1 edge-2" {
+			t.Fatalf("after the node moved: %q", got)
+		}
 	}
 	if got := shown(); got != "edge-1 edge-3" {
-		t.Fatalf("after the node moved: %q", got)
+		t.Fatalf("a list older than an event: %q", got)
 	}
 	for _, r := range e.api.Requests() {
 		if r.User == nodeUser && r.Resource == "nodes" && r.Name != "edge-1" {
