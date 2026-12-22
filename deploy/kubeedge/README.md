@@ -93,6 +93,9 @@ the last 10 minutes nobody counts. From a count of 0 on, `2k8s-hub` leaves the `
 
 ## Limits
 
+- Every new `cloudcore` pod takes the next port from 10351 on, kept in ConfigMap `kubeedge/tunnelport`, and its iptables
+  rules lead that port to it on the control plane's hosts. After about a hundred of them it would be one of `2k8s-hub`'s:
+  10443 to 10450. Look at the ConfigMap before you install `2k8s-edge`, and now and then while KubeEdge is there.
 - The host needs systemd, and containerd as `containerd.service`.
 - With `cgroupDriver` in the kubelet's config, containerd must have the same. If it has not, the switch changes
   `SystemdCgroup` in its config and restarts it, and a revert or a failure gives the old config back. A host is
