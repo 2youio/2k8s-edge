@@ -2,22 +2,24 @@
 
 ## 1. Checks first
 
-- [ ] 1.1 How the conformance image of the cluster's version is run and told which nodes to use; what it assumes of a cluster (number of nodes, host ports, NodePorts reachable from the runner)
-- [ ] 1.2 List the `[Conformance]` tests of 1.34 by what they need: several nodes, node addresses, exec, `[Serial]`, `[Disruptive]`; expected exceptions from D6 and from edges behind NAT
+- [x] 1.1 How the conformance image of the cluster's version is run and told which nodes to use; what it assumes of a cluster (number of nodes, host ports, NodePorts reachable from the runner)
+- [x] 1.2 List the `[Conformance]` tests of 1.34 by what they need: several nodes, node addresses, exec, `[Serial]`, `[Disruptive]`; expected exceptions from D6 and from edges behind NAT (`suite-v1.34.tsv`, `exceptions.yaml`)
 
 ## 2. Runner
 
-- [ ] 2.1 Choice of the target nodes, placement of the test pods, clean-up on end, on interrupt and by command
-- [ ] 2.2 Profiles `quick`, `conformance`, `serial`; timeouts; results and logs kept
-- [ ] 2.3 Exceptions file and its checks
-- [ ] 2.4 Report and comparison of runs, with KubeEdge's skips marked
+- [x] 2.1 Choice of the target nodes, placement of the test pods, clean-up on end, on interrupt and by command
+- [x] 2.2 Profiles `quick`, `conformance`, `serial`; timeouts; results and logs kept
+- [x] 2.3 Exceptions file and its checks
+- [x] 2.4 Report and comparison of runs, with KubeEdge's skips marked
+- [ ] 2.5 The names of `quick` for newer suites than 1.34's: that of 1.37 has 9 of the 25, the other 16 do not run
 
 ## 3. Tests without a cluster
 
-- [ ] 3.1 Unit tests for each scenario against recorded results and an in-memory apiserver; every exception's name exists in the suite (dry run)
+- [x] 3.1 Unit tests for each scenario against recorded results and an in-memory apiserver; every exception's name exists in the suite (dry run)
 
-## 4. Live runs on dev, when the user agrees
+## 4. Runs on clusters
 
-- [ ] 4.1 `conformance` on core nodes, KubeEdge nodes and 2k8s-edge nodes of one cluster; compare
-- [ ] 4.2 Settle each failure: fixed, or an exception with its reason
-- [ ] 4.3 `quick` as a step of the acceptance suite; the full run before a release
+- [x] 4.1 `quick` in CI on kind 1.37, as a job that must pass: 9 passed, 0 failed
+- [ ] 4.2 `conformance` and `serial` on two edge nodes of one site, and on core nodes of the same cluster; compare. The CNI config of `2k8s-edge-daemonsets.yaml` does not connect the nodes' pods, so another CNI is needed
+- [ ] 4.3 Settle each failure: fixed, or an exception with its reason
+- [ ] 4.4 The full run before a release

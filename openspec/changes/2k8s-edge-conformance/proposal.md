@@ -6,15 +6,12 @@ other stage. A run needs a cluster with 2k8s-edge nodes: S2, S3 and S5, and S6 f
 ## Why
 
 2k8s-edge claims that an edge node is an ordinary Kubernetes node: a stock kubelet behind a tunnel.
-Kubernetes has a test suite for exactly that claim, the tests marked `[Conformance]`. The acceptance
-suite in 2k8s checks our own promises (offline, site-local, no ghosts), and task 4.3 of S4 checks the
-edge API. Neither checks pods, probes, hooks, volumes, Services and rollouts on an edge node.
+Kubernetes has a test suite for exactly that claim, the tests marked `[Conformance]`. The cluster tests of this
+repository check our own promises (offline, site-local, upgrades), and task 4.3 of S4 the edge API. Neither
+checks pods, probes, hooks, volumes, Services and rollouts on an edge node.
 
-KubeEdge has a runner for the same tests. It taints the other nodes, so that every test pod lands on
-the edge, and skips 23 entries [v: `build/conformance` of kubeedge `master` at 116fd32b0], among them
-pod-to-pod and pod-to-node traffic, exec hooks, API tokens in pods and StatefulSet rollouts. Its CI
-also leaves out `[Serial]`. It is not in the Certified Kubernetes list [v: `cncf/k8s-conformance`, v1.28
-to v1.35]. Which of those 23 pass on 2k8s-edge is a direct measure of what the replacement gains.
+KubeEdge runs the same tests on its nodes, with a list of skips [v: `build/conformance` of kubeedge `master` at
+116fd32b0]. The runner here marks these tests, so that runs on nodes of both kinds can be compared.
 
 ## What Changes
 
@@ -48,5 +45,5 @@ None.
 
 - `tests/conformance/`: the runner, the exceptions, the comparison and their unit tests.
 - A run taints nodes for up to two hours or so [i], creates namespaces and pulls the test images, from
-  `registry.k8s.io` and others, on the edge nodes. It is for dev clusters only.
-- The 2k8s side (a Jenkins parameter to run it) belongs to the acceptance suite's change there.
+  `registry.k8s.io` and others, on the edge nodes. It is for test clusters only.
+- CI runs `quick` on kind 1.37.

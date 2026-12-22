@@ -2,33 +2,32 @@
 
 ## 1. Checks first
 
-- [ ] 1.1 On a dev KubeEdge node: a privileged Job (hostPID, transient systemd unit) can stop edgecore and start kubelet, and its work survives edgecore stopping
-- [ ] 1.2 kubelet re-registering under a KubeEdge Node's name keeps labels and taints; list the KubeEdge-only fields left on the Node
-- [ ] 1.3 cloudcore's `range-nodegroup` filter includes endpoints on a non-KubeEdge NodeGroup member, so a KubeEdge node sees a converted neighbour's endpoints
+- [x] 1.1 A privileged Job on a KubeEdge node can have edgecore stopped and the kubelet started, and the work survives the end of its pod (CI, kubeedge)
+- [x] 1.2 The kubelet takes over a Node of KubeEdge's with its labels (CI, kubeedge)
+- [ ] 1.3 On a cluster: cloudcore shows a KubeEdge node the endpoints on a converted member of its NodeGroup
 
 ## 2. Coexistence
 
-- [ ] 2.1 Core install on a KubeEdge cluster: 2k8s-hub, CRDs beside cloudcore; no node touched
-- [ ] 2.2 NodeGroup ↔ site and zone sync controller in 2k8s-hub; `Site` objects
-- [ ] 2.3 KubeEdge-only DaemonSets select `edge-agent notin (2k8s-edge)`; edge DaemonSets keep one template
-- [ ] 2.4 New nodes join as 2k8s-edge on a mixed cluster; KubeEdge nodes keep today's node upgrade
+- [x] 2.1 2k8s-hub and cloudcore in one cluster; no node touched until an upgrade names it (CI, kubeedge, where 2k8s-edge is installed first)
+- [x] 2.2 NodeGroup ↔ site and zone sync controller in 2k8s-hub; `Site` objects
+- [x] 2.3 What DaemonSets need to run on nodes of both kinds or of one (`deploy/kubeedge/README.md`)
 
 ## 3. Conversion
 
-- [ ] 3.1 Conversion and revert modes of `EdgeNodeUpgrade` (names, selector, concurrency); the conversion Job and image
-- [ ] 3.2 Provisioning API and console: convert or revert named nodes, show each node's agent
+- [x] 3.1 Modes `Convert` and `Revert` of `EdgeNodeUpgrade` (names, selectors, concurrency); the Job and its image
+- [x] 3.2 The switch on the host: a systemd unit, its way back after a failure, a timeout or a reboot (`deploy/kubeedge/convert.sh`)
+- [x] 3.3 The pods of DaemonSets off the node for the time of the switch, and back
+- [x] 3.4 A new Node with a new podCIDR, where that of the old one does not fit
+- [x] 3.5 The cgroup driver of containerd as the kubelet's, and back
+- [x] 3.6 Admission policies that bound what the hub may do for it (`deploy/kubeedge/policy.yaml`)
 
-## 4. Removal
+## 4. The end of KubeEdge
 
-- [ ] 4.1 Remove KubeEdge on the first install or upgrade with no KubeEdge node; rollout-cleanups tasks for the build job and keadm, gated on no KubeEdge node on any cluster
-- [ ] 4.2 With no KubeEdge node left, the edge DaemonSets drop `kube-api-access-48h` for the default token volume; not before, as both kinds of node share the pod template
+- [x] 4.1 ConfigMap `2k8s-edge/kubeedge-nodes`: how many nodes need KubeEdge, since when none does
 
-## 5. Acceptance suite and specs
+## 5. On a cluster
 
-- [ ] 5.1 Port invariants and disruptions to 2k8s-hub; the long partition scenario (S7); the mixed-site scenario around a conversion and a revert
-- [ ] 5.2 Deltas for `edge-node/*`, `site-local/*`, `kubeedge-acceptance/*` as listed in the proposal
-
-## 6. Rollout
-
-- [ ] 6.1 dev, then build: upgrade, convert one node, a site of mixed nodes for a week, one revert, one node kept offline
-- [ ] 6.2 vs-pre, vs-prod: upgrade with their next release; convert nodes as their owners agree
+- [x] 5.1 CI (kind 1.32, KubeEdge v1.23.1), one node: a conversion that fails with edgecore untouched, a conversion, a revert, another conversion; labels, site and DaemonSets after each, `exec` and `logs` after the conversions. The job may still fail without failing the run
+- [ ] 5.2 A site with nodes of both kinds: both see the same endpoints before and after a conversion and a revert
+- [ ] 5.3 A reboot of the host in the middle of a switch (`TestPowerCuts` cuts the script at each step)
+- [ ] 5.4 The CI job becomes a required one

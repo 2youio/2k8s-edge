@@ -1,3 +1,7 @@
+## Purpose
+
+How the conformance of edge nodes is measured with the upstream tests, and which exceptions are allowed.
+
 ## ADDED Requirements
 
 ### Requirement: The upstream tests run on the edge
@@ -31,7 +35,7 @@ later run SHALL undo what an earlier one could not.
 ### Requirement: Exceptions are explained and checked
 Every test that is allowed to fail SHALL be listed with its full name, a reason and the decision or
 issue behind it. A failing test that is not listed SHALL fail the run. A listed test that passes, or
-that the suite no longer has, SHALL be reported.
+that the suite no longer has, SHALL be reported. So SHALL be the tests of a profile that the suite does not have.
 
 #### Scenario: Unlisted failure
 - **WHEN** a test fails that is not on the list
