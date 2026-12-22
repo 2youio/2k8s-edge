@@ -1,37 +1,48 @@
 ## ADDED Requirements
 
 ### Requirement: The apiserver reaches pods on edge nodes
-Where it is turned on, `2k8s-hub` SHALL carry a connection of the kube-apiserver to a pod on an edge
-node, or to a Service whose ready endpoints are there, through that node's tunnel. Edge nodes with equal
-addresses SHALL NOT be mixed up.
+Where it is turned on, `2k8s-hub` SHALL carry a connection of the kube-apiserver to a pod in the podCIDR of an edge node through that node's
+tunnel, whether the apiserver dialled the pod's address or that of a Service which kube-proxy has translated. It SHALL need no flag of the apiserver.
 
 #### Scenario: Webhook on an edge node
 - **WHEN** a validating webhook's only pod runs on an edge node behind NAT, and an object it matches is created
 - **THEN** the apiserver calls the webhook and obeys its answer
 
+#### Scenario: Aggregated API
+- **WHEN** the only pod of an `APIService` runs on an edge node
+- **THEN** it becomes `Available`, and its API answers
+
 #### Scenario: Proxy to a pod
 - **WHEN** `kubectl get --raw /api/v1/namespaces/<ns>/pods/<pod>:8080/proxy/` names a pod on an edge node
 - **THEN** the pod's answer is returned
 
-#### Scenario: Endpoints on core and edge
-- **WHEN** a Service has ready endpoints on a core and an edge node
-- **THEN** the hub uses the one on the core
-
 #### Scenario: Node without a tunnel
-- **WHEN** the only endpoint is on an edge node that is disconnected
-- **THEN** the connection fails at once, with an error that names the node
+- **WHEN** the endpoint that was picked is on an edge node that is disconnected
+- **THEN** the connection ends at once, and the hub's log names the node
+
+#### Scenario: No hub on the host
+- **WHEN** the hub of the host restarts
+- **THEN** connections to pods of edge nodes end at once, until it is back
 
 ### Requirement: Only pods are opened
-On an edge node, `2k8s-kube-api` SHALL connect such streams only to pods of its own node. Connections
-from anyone but the kube-apiserver SHALL be refused.
+On an edge node, `2k8s-kube-api` SHALL connect such streams only to pods of its own node that have an address of their own. On the control plane's hosts only
+the hosts' own processes SHALL be led to the hub, and only for podCIDRs of edge nodes within the configured ranges.
 
 #### Scenario: Port of the host
-- **WHEN** a stream asks for the edge host's ssh port, its loopback address or a machine in the site's network
+- **WHEN** a stream asks for the edge host's ssh port, its address in the podCIDR, its loopback address or a machine in the site's network
 - **THEN** it is refused, and a metric counts it
+
+#### Scenario: Pod of the core
+- **WHEN** a pod of the core or another machine sends to an edge pod's address through a control plane host
+- **THEN** it does not get to the hub
+
+#### Scenario: Claimed podCIDR
+- **WHEN** a node makes its Node with a podCIDR that overlaps another Node's, or is outside of the configured ranges
+- **THEN** it gets no connections for it, and the other node keeps its own
 
 #### Scenario: Turned off
 - **WHEN** the cluster has not turned pod access on
-- **THEN** only the kubelet's port can be reached, as before
+- **THEN** nothing on the hosts is changed, and only the kubelet's port can be reached, as before
 
 ### Requirement: Pods reach the API as kubernetes.default
 A pod on an edge node that uses in-cluster configuration SHALL reach the node's `2k8s-kube-api`, with

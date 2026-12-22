@@ -2,15 +2,15 @@
 
 ## 1. Checks first
 
-- [ ] 1.1 From the apiserver's source: what it asks the egress selector for with webhooks, aggregated APIs, and pod and Service proxies; with and without `--enable-aggregator-routing`
-- [ ] 1.2 The same without an egress selector (S14's way): how these connections leave the control plane's host
+- [x] 1.1 From the apiserver's source: what it dials for webhooks, aggregated APIs, and pod and Service proxies; with and without `--enable-aggregator-routing`
+- [x] 1.2 In network namespaces: how these connections can get to the hub after kube-proxy, in its iptables and nftables modes
 - [x] 1.3 What client-go's in-cluster config, and other common clients, check of the certificate; which CA signers of kubeadm, k3s, MicroK8s and EKS use
 
 ## 2. Core to pods
 
-- [ ] 2.1 Hub: target to node (A1), choice of an endpoint, `pod` stream, setting to turn it on, metrics
-- [ ] 2.2 Edge: connect to pods of this node only (A2)
-- [ ] 2.3 The way without apiserver flags, on top of S14
+- [x] 2.1 On the control plane's hosts: mark, route and TPROXY, held by the container `redirect` (`internal/podway`)
+- [x] 2.2 Hub: from an address to a node, `pod` stream, setting to turn it on, metrics, check of the cluster
+- [x] 2.3 Edge: connect to pods of this node only (A2)
 
 ## 3. kubernetes.default
 
@@ -22,9 +22,10 @@
 ## 4. Tests
 
 - [x] 4.1a Unit and in-process tests for each scenario of section 3
-- [ ] 4.1b The same for section 2
+- [x] 4.1b The same for section 2
 - [x] 4.2a On S14's CI clusters: in-cluster config online, in the outage and after it (passed with the nodes' own CAs)
 - [ ] 4.2c The same with the certificate of the cluster (not run yet), and the conformance profile `quick`
-- [ ] 4.2b A webhook on an edge, a pod proxy
+- [ ] 4.2b A webhook, an `APIService` and proxies to a pod on an edge (written in `tests/cluster/run.sh`, not run yet)
 - [x] 4.3a Remove S13's exceptions that section 3 closes
-- [ ] 4.3b Those that section 2 closes; run all of them
+- [x] 4.3b Those that section 2 closes hold only while it is turned off; CI runs with it on
+- [ ] 4.3c Run all conformance tests

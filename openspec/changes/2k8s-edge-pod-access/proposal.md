@@ -18,10 +18,9 @@ them "full conformance" (goal 2) cannot be reached.
 
 ## What Changes
 
-- **`2k8s-hub` takes the apiserver's connections to edge pods into the tunnel.** They arrive on the way
-  S3 and S14 made for kubelets. The hub finds the edge node by the pod's address, or for a Service
-  picks a ready endpoint itself, and opens a stream to that node. Anything not on an edge is dialled as
-  today.
+- **`2k8s-hub` takes the apiserver's connections to edge pods into the tunnel.** On the control plane's hosts a
+  mark, a route and a socket bring them to the hub, after kube-proxy has translated a Service's address. The hub finds the edge
+  node by the pod's address and opens a stream to it. It is off by default.
 - **`2k8s-kube-api` connects such a stream to a pod of its own node only**, never to the host or
   beyond the node.
 - **`kubernetes.default` leads to the node's own `2k8s-kube-api`.** The site filter answers the
@@ -42,14 +41,14 @@ what the cluster's CNI makes of them.
 
 ### Modified Capabilities
 
-- `2k8s-edge/kubelet-access` (S3): "only the kubelet's port" becomes "the kubelet's port and pods".
 - `2k8s-edge/site-local-endpoints` (S6): `default/kubernetes` is rewritten, not emptied.
 
 ## Impact
 
-- `internal/hub`: Services and EndpointSlices watched by the hub, choice of an endpoint, a `pod` stream.
+- `internal/podway`, and the container `redirect` of the hub's DaemonSet: the way through the host.
+- `internal/hub`: the podCIDRs of edge nodes, a `pod` stream.
 - `cmd/2k8s-kube-api`: the `pod` stream, a listener that pods can reach and its certificate, the
   endpoints of `default/kubernetes` in the cache's view.
 - `internal/controller/csr`, `internal/clustercheck`: approval of that certificate, and whether the cluster signs it.
-- RBAC of `2k8s-hub`: get the Service `default/kubernetes`; list and watch Services and EndpointSlices.
-- S13's exceptions for these tests go.
+- RBAC of `2k8s-hub`: get the Service `default/kubernetes`.
+- S13's exceptions for these tests hold only while it is turned off.

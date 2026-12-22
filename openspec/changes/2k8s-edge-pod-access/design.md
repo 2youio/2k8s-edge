@@ -2,26 +2,63 @@
 
 Cross-stage decisions are D1–D17 in the reference. Marks: [v] checked, [i] inferred, [?] open.
 
-## A1 — From an address to a node
+## A1 — From the apiserver to the hub
 
-| Target the apiserver asks for | Edge node found by |
+What the apiserver dials [v: Kubernetes 1.37.4]:
+
+| For | Address | Source |
+|---|---|---|
+| Proxy to a pod | the pod's | `pkg/registry/core/pod/strategy.go` |
+| Proxy to a Service | that of an endpoint that it picks itself | `pkg/registry/core/service/storage` |
+| Webhooks, aggregated APIs | the Service's ClusterIP; an endpoint's with `--enable-aggregator-routing` | `cmd/kube-apiserver/app/server.go`, `resolvers.go` |
+
+A ClusterIP becomes a pod's address on that host, by kube-proxy's DNAT in the hook output. The kernel translates the
+destination of a connection once: a redirect to the hub, as S14 has for the kubelets, never sees the pod's address, whether its chain is before
+or after kube-proxy's. Tried in network namespaces with the rules of kube-proxy in iptables and nftables mode [v]:
+
+| Way | Pod's address dialled | ClusterIP dialled |
+|---|---|---|
+| Redirect, before or after kube-proxy | arrives | times out |
+| **Mark after kube-proxy, a route to loopback for the mark, TPROXY to a socket there** (chosen) | arrives | arrives, with the pod's address as the socket's own; `SO_ORIGINAL_DST` has the ClusterIP |
+
+- No second translation is needed, and no flag of the apiserver. The answers go back through kube-proxy's entry in conntrack.
+- The mark is set by a chain of type `route` in the hook output, so only what the host's processes send is concerned. Packets of pods and of
+  other hosts have no mark, and take the way they had [v].
+- The nftables table belongs to the process that made it and goes with it. The rule and the route stay after a hard kill, but without a
+  mark nothing uses them [v].
+- Not tried: kube-proxy's IPVS mode, Cilium in place of kube-proxy, which translates when a process connects [i: then it is as with a pod's address].
+
+**Who does what.** The socket needs `IP_TRANSPARENT`, and so `NET_ADMIN`, which the hub does not have. The container `redirect`
+opens it and hands it to the hub over a Unix socket in a volume of their Pod. The hub tells it the podCIDRs of the edge nodes; it takes only
+those within `--pod-ranges`, so that a hub that was taken over does not get the host's other connections. While no hub has the socket, connections
+end at once. Only a new `redirect` marks nothing until a hub has told it the podCIDRs; until then they time out.
+
+**From an address to a node.** The podCIDR of an edge Node has it. A podCIDR does not change, so S14's `catchUp` is not needed. A node may write it when it makes
+its Node: hence the ranges, and hence of those that overlap that of the oldest Node counts, whatever a Node says it is.
+
+| Not chosen | Why |
 |---|---|
-| Pod address | the node whose `spec.podCIDR` has it |
-| Service address, as for webhooks and aggregated APIs unless the apiserver routes to endpoints itself [i: `--enable-aggregator-routing`] | a ready endpoint the hub picks; its `nodeName` |
-| Endpoint of a `hostNetwork` pod | the endpoint's `nodeName`; its address may repeat between sites, so it is never used to find the node |
+| The hub picks an endpoint of the Service itself, as planned at first | needs a rule for the ClusterIP of each Service that has an endpoint on an edge, kept in step with kube-proxy |
+| `--enable-aggregator-routing` | a flag, which managed control planes and many clusters do not have |
+| Addresses of edge pods as the host's own | pods of the core would reach the host's ports by them |
 
-The hub picks an endpoint on the core when there is one. It is nearer, and works when edges are away.
+**Endpoints on core and edge.** kube-proxy or the apiserver picks, and the hub cannot see what else there was. An endpoint on a node that is away goes when
+the node is `NotReady`.
 
 ## A2 — What this opens, and what it must not
 
 The hub can then reach pods, not only kubelets, and a pod often speaks plain HTTP. So:
 
-- only the apiserver may ask, over the ways of S3 and S14, which nobody else can use;
-- the edge connects only to addresses in its own `podCIDR`, or to a port that a `hostNetwork` pod of an
-  endpoint uses; never to other ports of the host, loopback, or the site's network;
-- a cluster can turn it off, and then has S3's rule;
-- NetworkPolicies still hold for pods as they do for connections from their own node [?: what each CNI
-  makes of them].
+- it is off unless `--pod-ranges` is set, and then nothing on the hosts is changed;
+- only processes on the control plane's hosts get in, as with S14's way to the kubelets;
+- the edge connects only to the address of a pod that the apiserver has on this node and that has not ended, found in the
+  kubelet's own watch: not to the host's address in the podCIDR, nor to one that no pod has, which the host would send to the site's network;
+- NetworkPolicies hold for these connections as for others from the node itself [?: what each CNI makes of them].
+
+The edge has no switch of its own: it does what the hub at the other end of its tunnel asks, within these limits.
+
+**Pods on the host's network stay out of reach.** Their address is the `InternalIP` that their node reports. S14 leads one port of all addresses to the hub, which
+nothing else uses; here it would be all ports, and a node could claim the address of any server that the control plane dials.
 
 A hub that is taken over could read plain HTTP between the apiserver and edge pods. Webhooks and
 aggregated APIs use TLS, checked by the apiserver.
@@ -124,10 +161,3 @@ port under the same port name; kube-proxy takes port and address from there [v: 
 - An IPv6 slice goes through the site filter as before: the listener has an IPv4 address.
 - The issuer's discovery document names the apiserver's own address for the keys by default. Pods get
   `kubernetes.default.svc` there instead, if it is an IP address; a name that someone chose stays.
-
-## For part A
-
-- The apiserver writes an EndpointSlice for itself with neither node nor zone: the hub must not take it for an
-  endpoint on an edge, nor on the core by its `nodeName`.
-- Nothing of part B is in the way: the pods' listener is reached only from the node, and the
-  podCIDR check in `internal/kubeapi/podaccess` is what A2 needs for targets.

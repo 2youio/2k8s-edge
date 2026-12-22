@@ -93,7 +93,7 @@ From a survey of `main`; file:line refs are where each was read [v: read].
 
 - **One tunnel per edge, dialled by the edge** (R2): TLS to the NLB, streams multiplexed inside
   it. Edge→core streams carry `2k8s-kube-api`'s own TLS connections to kube-apiserver; core→edge
-  streams carry kube-apiserver's TLS connections to the kubelet. 2k8s-hub forwards bytes and sees
+  streams carry kube-apiserver's TLS connections to the kubelet and, where it is turned on, what it sends to pods (D17). 2k8s-hub forwards bytes and sees
   no plaintext API traffic (D2).
 - **Every hub active** (R11): the NLB spreads edges over the hubs; the hubs tell each other which
   tunnels each holds and forward streams to the holder (D9).
@@ -130,7 +130,7 @@ against a MicroK8s core before S4, to price R5–R7 on top of it.
 
 2k8s-hub authenticates the tunnel (the node's kubelet client certificate, or a bootstrap token
 before the node has one) and then only splices streams: edge→core streams may only reach the
-kube-apiserver endpoint, core→edge streams only the node's own kubelet port. It needs no kube
+kube-apiserver endpoint, core→edge streams only the node's own kubelet port and, where it is turned on, its pods (D17). It needs no kube
 API rights to proxy, so nothing on the edge acts with a core component's rights — unlike
 MetaServer writes made as cloudcore today. On GKE and AKS the hub also terminates the
 kubelet's own TLS and impersonates the node, because those providers give outside nodes no
@@ -487,8 +487,9 @@ runs the control plane:
 Decided 2026-12-22 (it answers Q4). Webhooks, aggregated APIs and proxies on edge nodes, and pods with
 in-cluster config, are part of what a conformant cluster does.
 
-- The hub carries the **apiserver's** connections to edge pods, on the way it has for kubelets. It is not
-  a pod network between core and edge.
+- The hub carries the **apiserver's** connections to edge pods. It is not a pod network between core and edge. It is off by default, needs no flag of
+  the apiserver, and leaves out pods on the host's network. On the control plane's hosts it is a mark, a route and a socket, as kube-proxy has
+  translated the connection already and the kernel does that only once.
 - `kubernetes.default` on an edge is the node's own `2k8s-kube-api`, with a certificate for the Service's names and
   address that the cluster signs on the node's request, as in OpenYurt. Nothing in a pod's files differs
   from any other node.
