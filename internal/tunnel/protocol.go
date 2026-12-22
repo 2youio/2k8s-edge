@@ -1,0 +1,136 @@
+// Package tunnel holds the wire protocol shared by 2k8s-hub and 2k8s-kube-api:
+// WebSocket over TLS carrying a yamux session, whose streams start with a header frame.
+package tunnel
+
+import (
+	"context"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"time"
+
+	"github.com/hashicorp/yamux"
+)
+
+// Stream targets.
+const (
+	TargetAPIServer = "apiserver" // edge→core: the kube-apiserver
+	TargetKubelet   = "kubelet"   // core→edge: the node's kubelet (S3)
+	TargetControl   = "control"   // hub→hub: registry messages
+)
+
+// HandshakeTimeout bounds reading or writing a header or reply frame.
+const HandshakeTimeout = 10 * time.Second
+
+const maxFrame = 4 << 10
+
+// Header is the first frame of every stream.
+type Header struct {
+	Target string `json:"target"`
+	// Node names the edge a hub→hub stream is forwarded to.
+	Node string `json:"node,omitempty"`
+}
+
+// Reply answers a Header; an empty Error admits the stream.
+type Reply struct {
+	Error string `json:"error,omitempty"`
+}
+
+// ErrRefused wraps the reason a peer gave for refusing a stream.
+var ErrRefused = errors.New("stream refused")
+
+// WriteFrame writes v as JSON behind a 2-byte big-endian length.
+func WriteFrame(w io.Writer, v any) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	if len(b) > maxFrame {
+		return fmt.Errorf("frame of %d bytes exceeds %d", len(b), maxFrame)
+	}
+	buf := make([]byte, 2+len(b))
+	binary.BigEndian.PutUint16(buf, uint16(len(b)))
+	copy(buf[2:], b)
+	_, err = w.Write(buf)
+	return err
+}
+
+// ReadFrame reads a frame written by WriteFrame into v.
+func ReadFrame(r io.Reader, v any) error {
+	var l [2]byte
+	if _, err := io.ReadFull(r, l[:]); err != nil {
+		return err
+	}
+	n := binary.BigEndian.Uint16(l[:])
+	if n > maxFrame {
+		return fmt.Errorf("frame of %d bytes exceeds %d", n, maxFrame)
+	}
+	b := make([]byte, n)
+	if _, err := io.ReadFull(r, b); err != nil {
+		return err
+	}
+	return json.Unmarshal(b, v)
+}
+
+// ReadHeader reads a stream's header within HandshakeTimeout.
+func ReadHeader(c net.Conn) (Header, error) {
+	var h Header
+	_ = c.SetReadDeadline(time.Now().Add(HandshakeTimeout))
+	err := ReadFrame(c, &h)
+	_ = c.SetReadDeadline(time.Time{})
+	return h, err
+}
+
+// Admit tells the opener the stream is accepted.
+func Admit(c net.Conn) error {
+	_ = c.SetWriteDeadline(time.Now().Add(HandshakeTimeout))
+	err := WriteFrame(c, Reply{})
+	_ = c.SetWriteDeadline(time.Time{})
+	return err
+}
+
+// Refuse tells the opener why the stream is refused and closes it.
+func Refuse(c net.Conn, reason string) {
+	_ = c.SetWriteDeadline(time.Now().Add(HandshakeTimeout))
+	_ = WriteFrame(c, Reply{Error: reason})
+	_ = c.Close()
+}
+
+// Open opens a stream on s, sends h and waits for the reply.
+func Open(ctx context.Context, s *yamux.Session, h Header) (net.Conn, error) {
+	st, err := s.OpenStream()
+	if err != nil {
+		return nil, err
+	}
+	stop := context.AfterFunc(ctx, func() { _ = st.Close() })
+	defer stop()
+	deadline := time.Now().Add(HandshakeTimeout)
+	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
+		deadline = d
+	}
+	_ = st.SetDeadline(deadline)
+	var rep Reply
+	if err = WriteFrame(st, h); err == nil {
+		err = ReadFrame(st, &rep)
+	}
+	if err != nil {
+		_ = st.Close()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, err
+	}
+	if rep.Error != "" {
+		_ = st.Close()
+		return nil, fmt.Errorf("%w: %s", ErrRefused, rep.Error)
+	}
+	if !stop() {
+		_ = st.Close()
+		return nil, ctx.Err()
+	}
+	_ = st.SetDeadline(time.Time{})
+	return st, nil
+}
