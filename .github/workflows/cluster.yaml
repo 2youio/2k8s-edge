@@ -18,7 +18,6 @@ jobs:
     name: ${{ matrix.distribution }} ${{ matrix.kubernetes }}${{ matrix.conformance && ', conformance' || '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 75
-    continue-on-error: ${{ matrix.conformance }} # nobody has seen it pass yet
     strategy:
       fail-fast: false
       matrix:
