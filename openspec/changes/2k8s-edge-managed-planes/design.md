@@ -120,3 +120,20 @@ offline operation, so `2k8s-kube-api` stays.
 GKE has no counterpart: no way to add outside machines to a GKE cluster was found in its docs or
 release notes (searched 2026-12-20). Google's on-premises offerings are separate clusters with
 their own control plane (Google Distributed Cloud).
+
+## M7 — Default tokens may live less than a year
+
+S7 starts tenant pods after an offline reboot from their last token, by its own `exp`. That works
+because the apiserver extends default tokens to a year. A managed control plane may extend them
+by less, or not at all:
+
+- with an external token signer the extension is capped at the signer's maximum lifetime [v:
+  Kubernetes v1.38.0, `pkg/controlplane/apiserver/options/options.go:342`];
+- the provider sets the apiserver's flags: `--service-account-extend-token-expiration=false`, or
+  `--service-account-max-token-expiration` under 3607 s, turns the extension off [v: same version,
+  `token.go:270-284`].
+
+What EKS, AKS and GKE do is not known [?]: EKS is said to use 90 days [i]. Task 1.4a reads it from
+a real token. Replay needs an `exp` at least 25 hours after the last refresh (24 hours offline and
+the 1-hour margin). Where it is shorter, tenant pods with default tokens do not start after a
+reboot late in an outage, and the provider's support statement says so.
