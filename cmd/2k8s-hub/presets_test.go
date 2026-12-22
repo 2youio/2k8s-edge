@@ -58,7 +58,7 @@ func TestPresets(t *testing.T) {
 				hubC.Env[i].Value != "900MiB" || hubC.Resources.Limits.Memory().String() != "1Gi" {
 				t.Errorf("GOMEMLIMIT must stay below the memory limit: %+v, %+v", hubC.Env, hubC.Resources.Limits)
 			}
-			if svc.Name != "2k8s-hub-peers" || svc.Spec.ClusterIP != corev1.ClusterIPNone || svc.Namespace != ds.Namespace ||
+			if svc.Name != "edge-hub-peers" || svc.Spec.ClusterIP != corev1.ClusterIPNone || svc.Namespace != ds.Namespace ||
 				!labels.SelectorFromSet(svc.Spec.Selector).Matches(labels.Set(ds.Spec.Template.Labels)) {
 				t.Errorf("peer Service %+v", svc)
 			}

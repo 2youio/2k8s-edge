@@ -48,14 +48,14 @@ func TestDrainingHubStaysPeer(t *testing.T) {
 }
 
 func TestWatchPeers(t *testing.T) {
-	c := fake.NewClientset(slice("s1", "2k8s-hub-peers", ep("10.0.0.1", "core-a", nil)),
+	c := fake.NewClientset(slice("s1", "edge-hub-peers", ep("10.0.0.1", "core-a", nil)),
 		slice("other", "something-else", ep("10.9.9.9", "x", nil)))
 	ctx, cancel := context.WithCancel(context.Background())
 	var mu sync.Mutex
 	var seen [][]Peer
 	done := make(chan error, 1)
 	go func() {
-		done <- WatchPeers(ctx, c, "2k8s-edge", "2k8s-hub-peers", 10444, func(p []Peer) {
+		done <- WatchPeers(ctx, c, "2k8s-edge", "edge-hub-peers", 10444, func(p []Peer) {
 			mu.Lock()
 			seen = append(seen, p)
 			mu.Unlock()
@@ -72,7 +72,7 @@ func TestWatchPeers(t *testing.T) {
 	eventually(t, func() bool { return slices.Equal(last(), []Peer{{"core-a", "10.0.0.1:10444"}}) })
 
 	_, err := c.DiscoveryV1().EndpointSlices("2k8s-edge").Create(ctx,
-		slice("s2", "2k8s-hub-peers", ep("10.0.0.2", "core-b", nil)), metav1.CreateOptions{})
+		slice("s2", "edge-hub-peers", ep("10.0.0.2", "core-b", nil)), metav1.CreateOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +81,7 @@ func TestWatchPeers(t *testing.T) {
 		t.Fatal(err)
 	}
 	eventually(t, func() bool { return slices.Equal(last(), []Peer{{"core-b", "10.0.0.2:10444"}}) })
-	s2 := slice("s2", "2k8s-hub-peers", ep("10.0.0.2", "core-b", new(false)))
+	s2 := slice("s2", "edge-hub-peers", ep("10.0.0.2", "core-b", new(false)))
 	if _, err := c.DiscoveryV1().EndpointSlices("2k8s-edge").Update(ctx, s2, metav1.UpdateOptions{}); err != nil {
 		t.Fatal(err)
 	}

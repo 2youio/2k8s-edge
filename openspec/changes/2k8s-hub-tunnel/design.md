@@ -22,7 +22,7 @@ the cluster CA, so the apiserver authenticates the edge's own credentials. A com
 
 Each hub keeps the set of nodes whose tunnels it holds, with a connect time, and sends the
 changes to every peer; a peer that (re)joins gets the full set. Peers are the ready endpoints of
-the headless Service `2k8s-edge/2k8s-hub-peers`. When two hubs claim a node (it reconnected
+the headless Service `2k8s-edge/edge-hub-peers`. When two hubs claim a node (it reconnected
 before the old tunnel timed out), the later connect wins and the other closes its tunnel. A hub
 that leaves takes its claims with it. With 3–5 core nodes this is a full mesh of a handful of
 connections; no API writes, no leader.

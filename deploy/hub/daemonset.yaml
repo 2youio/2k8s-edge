@@ -4,7 +4,7 @@
 apiVersion: v1
 kind: Service
 metadata:
-  name: 2k8s-hub-peers
+  name: edge-hub-peers
   namespace: 2k8s-edge
 spec:
   clusterIP: None

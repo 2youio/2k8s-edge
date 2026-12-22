@@ -58,7 +58,7 @@ func run(ctx context.Context, args []string) error {
 		peerListen  = fs.String("peer-listen", ":10444", "peer listener")
 		peerPort    = fs.Int("peer-port", 10444, "peers' listener port")
 		namespace   = fs.String("namespace", edgev1.Namespace, "namespace of the peer Service, the CAs and the controllers' Lease; edges look for the hubs' CA in "+edgev1.Namespace+" only")
-		peerService = fs.String("peer-service", "2k8s-hub-peers", "headless Service of the hubs")
+		peerService = fs.String("peer-service", "edge-hub-peers", "headless Service of the hubs")
 		apiserver   = fs.String("apiserver", "", "address, host:port, of the kube-apiserver for edge streams: best this host's own; required")
 		health      = fs.String("health-listen", ":10445", "readiness and metrics listener")
 		kubeconfig  = fs.String("kubeconfig", "", "kubeconfig; in-cluster config when empty")
