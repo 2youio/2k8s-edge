@@ -3,6 +3,7 @@ package hub
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -30,23 +31,18 @@ func autonomous(name, seconds string, conds ...corev1.NodeCondition) *corev1.Nod
 	return n
 }
 
-func edgeConnected(c *fake.Clientset, name string) *corev1.NodeCondition {
+// edgeConnected returns name's EdgeConnected, zero if it has none.
+func edgeConnected(c *fake.Clientset, name string) corev1.NodeCondition {
 	n, err := c.CoreV1().Nodes().Get(context.Background(), name, metav1.GetOptions{})
 	if err != nil {
-		return nil
+		return corev1.NodeCondition{}
 	}
-	if cond := edgeCondition(n); cond.Status != "" {
-		return &cond
-	}
-	return nil
+	return edgeCondition(n)
 }
 
 // edgeIs reports whether name's EdgeConnected has status.
 func edgeIs(c *fake.Clientset, name string, status corev1.ConditionStatus) func() bool {
-	return func() bool {
-		cond := edgeConnected(c, name)
-		return cond != nil && cond.Status == status
-	}
+	return func() bool { return edgeConnected(c, name).Status == status }
 }
 
 func patches(c *fake.Clientset) int {
@@ -98,7 +94,7 @@ func TestEdgeConnectedWrittenAfterDebounce(t *testing.T) {
 	}
 	eventually(t, func() bool {
 		cond := edgeConnected(c, "edge-1")
-		return cond != nil && cond.Status == corev1.ConditionTrue && cond.Reason == ReasonTunnelUp
+		return cond.Status == corev1.ConditionTrue && cond.Reason == ReasonTunnelUp
 	})
 	time.Sleep(3 * debounce)
 	if patches(c) != 1 {
@@ -131,13 +127,13 @@ func TestTunnelLostThenAutonomyExpires(t *testing.T) {
 	var lost metav1.Time
 	eventually(t, func() bool {
 		cond := edgeConnected(c, "edge-1")
-		if cond == nil || cond.Reason != ReasonAutonomous {
+		if cond.Reason != ReasonAutonomous {
 			return false
 		}
 		lost = cond.LastTransitionTime
 		return cond.Status == corev1.ConditionFalse && strings.Contains(cond.Message, "autonomy left")
 	})
-	eventually(t, func() bool { cond := edgeConnected(c, "edge-1"); return cond.Reason == ReasonAutonomyExpired })
+	eventually(t, func() bool { return edgeConnected(c, "edge-1").Reason == ReasonAutonomyExpired })
 	cond := edgeConnected(c, "edge-1")
 	if cond.Status != corev1.ConditionFalse || !cond.LastTransitionTime.Equal(&lost) {
 		t.Fatalf("expired condition %+v, lost at %v", cond, lost)
@@ -246,7 +242,7 @@ func TestResyncCorrectsWhatNoHubSaw(t *testing.T) {
 	c := fake.NewClientset(node("edge-1", up), node("core-a")) // edge-1 was lost while no hub ran
 	stubWriter(t, c, roleUnheld, &ConditionWriter{Resync: 20 * time.Millisecond})
 	eventually(t, edgeIs(c, "edge-1", corev1.ConditionFalse))
-	if edgeConnected(c, "core-a") != nil {
+	if edgeConnected(c, "core-a").Status != "" {
 		t.Fatal("condition written on a node that is no edge")
 	}
 
@@ -324,4 +320,36 @@ func TestDownNodeMetricFollowsNodes(t *testing.T) {
 		t.Fatal(err)
 	}
 	eventually(t, func() bool { return b.nodeUp(t) == "" })
+}
+
+func TestChangedAutonomyRewritesItsEnd(t *testing.T) {
+	ctx := context.Background()
+	c := fake.NewClientset(node("edge-1"))
+	w := stubWriter(t, c, roleUnheld, &ConditionWriter{})
+	reconcile := func() {
+		t.Helper()
+		if _, err := w.reconcile(ctx, "edge-1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reconcile()
+	n := autonomous("edge-1", "172800", edgeConnected(c, "edge-1"))
+	if _, err := c.CoreV1().Nodes().Update(ctx, n, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	reconcile()
+	cond := edgeConnected(c, "edge-1")
+	if end := cond.LastTransitionTime.Add(48 * time.Hour).UTC().Format(time.RFC3339); !strings.HasSuffix(cond.Message, end) {
+		t.Fatalf("message %q, want end %s", cond.Message, end)
+	}
+}
+
+// Every hub knows every edge that connected, whichever hub writes for it.
+func TestClaimedEdgeKnownBeforeResync(t *testing.T) {
+	p := newPKI(t)
+	c := fake.NewClientset(node("edge-1"))
+	a, b := condHub(t, p, "core-a", c), condHub(t, p, "core-b", c)
+	mesh(a, b)
+	nodeEdge(t, p, a, "edge-1")
+	eventually(t, func() bool { return slices.Equal(b.cfg.Conditions.edges(), []string{"edge-1"}) })
 }

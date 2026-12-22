@@ -27,7 +27,7 @@ func WatchPeers(ctx context.Context, client kubernetes.Interface, namespace, ser
 	inf := f.Discovery().V1().EndpointSlices()
 	lister := inf.Lister()
 	update := func() {
-		if ss, err := lister.EndpointSlices(namespace).List(labels.Everything()); err == nil {
+		if ss, err := lister.List(labels.Everything()); err == nil {
 			set(PeersFromSlices(ss, port))
 		}
 	}
@@ -45,11 +45,11 @@ func WatchPeers(ctx context.Context, client kubernetes.Interface, namespace, ser
 	return nil
 }
 
-// PeersFromSlices lists the ready endpoints of slices, by node name.
+// PeersFromSlices lists the ready endpoints of ss, by node name.
 // Terminating ones count too: a draining hub still holds tunnels.
-func PeersFromSlices(eps []*discoveryv1.EndpointSlice, port int) []Peer {
+func PeersFromSlices(ss []*discoveryv1.EndpointSlice, port int) []Peer {
 	var out []Peer
-	for _, s := range eps {
+	for _, s := range ss {
 		for _, e := range s.Endpoints {
 			up := ptr.Deref(e.Conditions.Ready, true) || ptr.Deref(e.Conditions.Terminating, false)
 			if up && len(e.Addresses) > 0 && ptr.Deref(e.NodeName, "") != "" {

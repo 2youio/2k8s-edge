@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hashicorp/yamux"
+
 	"github.com/2youio/2k8s-edge/internal/tunnel"
 	"github.com/2youio/2k8s-edge/internal/tunnel/tunneltest"
 )
@@ -35,9 +37,9 @@ func holderIs(h *testHub, node, want string) func() bool {
 func TestEveryHubKnowsTheHolder(t *testing.T) {
 	p := newPKI(t)
 	a, b, c := startHub(t, p, "core-a", hubOpts{}), startHub(t, p, "core-b", hubOpts{}), startHub(t, p, "core-c", hubOpts{})
-	nodeEdge(t, p, a, "edge-early") // before the mesh: sent in the full sync
+	nodeEdge(t, p, a, "edge-early") // before the mesh: told on connecting
 	mesh(a, b, c)
-	nodeEdge(t, p, b, "edge-late") // after: sent as a claim
+	nodeEdge(t, p, b, "edge-late") // after: told on the change
 	for _, h := range []*testHub{a, b, c} {
 		eventually(t, holderIs(h, "edge-early", "core-a"))
 		eventually(t, holderIs(h, "edge-late", "core-b"))
@@ -51,7 +53,7 @@ func TestStreamThroughPeer(t *testing.T) {
 	mesh(a, b)
 	nodeEdge(t, p, a, "edge-0001")
 	eventually(t, holderIs(b, "edge-0001", "core-a"))
-	eventually(t, func() bool { return peerSession(b, "core-a") != nil })
+	eventually(t, func() bool { return b.peerSession("core-a") != nil })
 
 	c, err := b.DialNode(context.Background(), "edge-0001", tunnel.TargetKubelet)
 	if err != nil {
@@ -68,15 +70,15 @@ func TestForwardToUnheldNodeRefused(t *testing.T) {
 	p := newPKI(t)
 	a, b := startHub(t, p, "core-a", hubOpts{}), startHub(t, p, "core-b", hubOpts{})
 	mesh(a, b)
-	eventually(t, func() bool { return peerSession(b, "core-a") != nil })
-	_, err := tunnel.Open(context.Background(), peerSession(b, "core-a"),
+	eventually(t, func() bool { return b.peerSession("core-a") != nil })
+	_, err := tunnel.Open(context.Background(), b.peerSession("core-a"),
 		tunnel.Header{Target: tunnel.TargetKubelet, Node: "edge-9"})
 	if err == nil {
 		t.Fatal("forward to an unheld node admitted")
 	}
 	// The edge refuses the target: the forward is refused too.
 	nodeEdge(t, p, a, "edge-1")
-	if _, err := tunnel.Open(context.Background(), peerSession(b, "core-a"),
+	if _, err := tunnel.Open(context.Background(), b.peerSession("core-a"),
 		tunnel.Header{Target: "shell", Node: "edge-1"}); err == nil {
 		t.Fatal("refused edge target admitted")
 	}
@@ -270,4 +272,15 @@ func TestPeerMutualTLS(t *testing.T) {
 			t.Fatal("peer without certificate accepted")
 		}
 	}
+}
+
+func TestBadPeerMessageEndsTheConnection(t *testing.T) {
+	p := newPKI(t)
+	a := startHub(t, p, "core-a", hubOpts{})
+	enc, c := rawPeer(t, a)
+	_ = enc.Encode(peerMsg{Hub: "core-z"})
+	eventually(t, func() bool { return a.peerCount(t) == 1 })
+	_ = enc.Encode("no message")
+	eventually(t, c.(*yamux.Stream).Session().IsClosed)
+	eventually(t, func() bool { return a.peerCount(t) == 0 })
 }

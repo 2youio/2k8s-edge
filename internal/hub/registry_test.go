@@ -82,3 +82,11 @@ func TestRegistryRemoteConnections(t *testing.T) {
 		t.Fatalf("hubs %v", r.Hubs())
 	}
 }
+
+func TestRegistryClaimsInWallTime(t *testing.T) {
+	r := NewRegistry("core-a")
+	r.Claim("n")
+	if since := r.Local("n"); since != since.Round(0) {
+		t.Fatalf("claim %v has a monotonic time, which peers do not see", since)
+	}
+}

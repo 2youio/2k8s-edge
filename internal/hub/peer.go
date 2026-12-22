@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/hashicorp/yamux"
+	"k8s.io/apimachinery/pkg/util/sets"
 
 	"github.com/2youio/2k8s-edge/internal/tunnel"
 )
@@ -69,14 +70,14 @@ type peerClient struct {
 
 	// Guarded by h.mu; set while connected.
 	sess  *yamux.Session
-	dirty map[string]struct{} // nodes whose claim the peer has yet to be told
+	dirty sets.Set[string] // nodes whose claim the peer has yet to be told
 }
 
 // tellPeersLocked has every peer told this hub's claim on node; h.mu must be held.
 func (h *Hub) tellPeersLocked(node string) {
 	for _, pc := range h.peers {
 		if pc.sess != nil {
-			pc.dirty[node] = struct{}{}
+			pc.dirty.Insert(node)
 			pc.wakeUp()
 		}
 	}
@@ -111,10 +112,7 @@ func (pc *peerClient) connect(ctx context.Context, up func()) error {
 	}
 
 	h.mu.Lock()
-	pc.sess, pc.dirty = sess, map[string]struct{}{}
-	for node := range h.byNode {
-		pc.dirty[node] = struct{}{}
-	}
+	pc.sess, pc.dirty = sess, sets.KeySet(h.byNode)
 	h.mu.Unlock()
 	up()
 	pc.wakeUp()
@@ -131,7 +129,7 @@ func (pc *peerClient) connect(ctx context.Context, up func()) error {
 		}
 		h.mu.Lock()
 		nodes := pc.dirty
-		pc.dirty = map[string]struct{}{}
+		pc.dirty = sets.New[string]()
 		h.mu.Unlock()
 		for node := range nodes {
 			if err := enc.Encode(peerMsg{Node: node, Since: h.reg.Local(node)}); err != nil {
@@ -156,6 +154,7 @@ func (h *Hub) servePeerConn(conn net.Conn) {
 	_ = tunnel.Serve(sess, func(hd tunnel.Header, st net.Conn) {
 		if hd.Target == tunnel.TargetControl {
 			h.serveControl(st)
+			_ = sess.Close() // the peer connects again and tells its claims anew
 			return
 		}
 		h.forwardToEdge(hd, st)
@@ -163,9 +162,8 @@ func (h *Hub) servePeerConn(conn net.Conn) {
 }
 
 // serveControl applies a peer's registry messages until its control stream ends,
-// then forgets that peer's claims.
+// then forgets that peer's claims. The caller closes the connection.
 func (h *Hub) serveControl(st net.Conn) {
-	defer st.Close()
 	if tunnel.Admit(st) != nil {
 		return
 	}
@@ -175,11 +173,11 @@ func (h *Hub) serveControl(st net.Conn) {
 		h.log.Warn("bad peer hello", "err", err, "peer", hello.Hub)
 		return
 	}
-	rh, old := h.reg.Join(hello.Hub)
+	hc, old := h.reg.Join(hello.Hub)
 	h.settle(old...)
 	h.log.Info("peer joined", "peer", hello.Hub)
 	defer func() {
-		nodes := h.reg.Leave(rh)
+		nodes := h.reg.Leave(hc)
 		h.log.Info("peer left", "peer", hello.Hub, "claims", len(nodes))
 		h.settle(nodes...)
 	}()
@@ -188,7 +186,7 @@ func (h *Hub) serveControl(st net.Conn) {
 		if dec.Decode(&m) != nil {
 			return
 		}
-		h.reg.SetRemote(rh, m.Node, m.Since)
+		h.reg.SetRemote(hc, m.Node, m.Since)
 		h.settle(m.Node)
 	}
 }

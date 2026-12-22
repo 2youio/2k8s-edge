@@ -24,7 +24,6 @@ func TunnelTLS(certFile, keyFile, clusterCAFile string) (*tls.Config, error) {
 		GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return load() },
 		ClientAuth:     tls.VerifyClientCertIfGiven,
 		ClientCAs:      pool,
-		NextProtos:     []string{"http/1.1"},
 	}, nil
 }
 

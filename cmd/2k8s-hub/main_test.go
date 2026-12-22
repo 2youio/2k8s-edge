@@ -54,15 +54,15 @@ func TestRunServesAndDrains(t *testing.T) {
 	kc := kubeconfig(t, dir, api.URL)
 	hubCA := tunneltest.NewCA(t, "hub-ca")
 	clusterCA := tunneltest.NewCA(t, "cluster-ca")
-	srv := hubCA.Issue(t, tunneltest.Localhost("hub"))
-	peer := hubCA.Issue(t, tunneltest.Localhost(hub.PeerServerName))
+	srvCert, srvKey := hubCA.Issue(t, tunneltest.Localhost("hub")).Write(t, dir, "srv")
+	peerCert, peerKey := hubCA.Issue(t, tunneltest.Localhost(hub.PeerServerName)).Write(t, dir, "peer")
 	tunnelAddr, healthAddr := freeAddr(t), freeAddr(t)
 	args := []string{
 		"-name", "core-a", "-kubeconfig", kc,
 		"-listen", tunnelAddr, "-health-listen", healthAddr, "-peer-listen", "127.0.0.1:0",
-		"-tls-cert", tunneltest.Write(t, dir, "s.crt", srv.CertPEM), "-tls-key", tunneltest.Write(t, dir, "s.key", srv.KeyPEM),
+		"-tls-cert", srvCert, "-tls-key", srvKey,
 		"-client-ca", tunneltest.Write(t, dir, "cluster.crt", clusterCA.PEM),
-		"-peer-cert", tunneltest.Write(t, dir, "p.crt", peer.CertPEM), "-peer-key", tunneltest.Write(t, dir, "p.key", peer.KeyPEM),
+		"-peer-cert", peerCert, "-peer-key", peerKey,
 		"-peer-ca", tunneltest.Write(t, dir, "hub.crt", hubCA.PEM),
 		"-drain", "100ms",
 	}
@@ -87,9 +87,8 @@ func TestRunServesAndDrains(t *testing.T) {
 
 	node := clusterCA.Issue(t, tunneltest.NodeLeaf("edge-1")).TLS
 	conn, err := tunnel.DialWebSocket(context.Background(), tunnel.DialOptions{
-		URL: "wss://" + tunnelAddr + tunnel.Path,
-		TLSConfig: &tls.Config{RootCAs: hubCA.Pool(),
-			GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) { return &node, nil }},
+		URL:       "wss://" + tunnelAddr + tunnel.Path,
+		TLSConfig: &tls.Config{RootCAs: hubCA.Pool(), Certificates: []tls.Certificate{node}},
 	}, "")
 	if err != nil {
 		t.Fatal(err)
@@ -100,6 +99,15 @@ func TestRunServesAndDrains(t *testing.T) {
 		_, body := get("/metrics")
 		return strings.Contains(body, `edge_hub_node_tunnel_up{node="edge-1"} 1`)
 	})
+
+	c, err := tls.Dial("tcp", tunnelAddr, &tls.Config{RootCAs: hubCA.Pool(), NextProtos: []string{"h2", "http/1.1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Close()
+	if proto := c.ConnectionState().NegotiatedProtocol; proto != "http/1.1" {
+		t.Fatalf("tunnel listener speaks %q", proto)
+	}
 
 	cancel()
 	tunneltest.Eventually(t, func() bool { return !ready() })

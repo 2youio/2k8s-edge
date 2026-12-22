@@ -16,6 +16,7 @@ import (
 	"github.com/hashicorp/yamux"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
+	dto "github.com/prometheus/client_model/go"
 	authnv1 "k8s.io/api/authentication/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
@@ -45,15 +46,8 @@ func echoServer(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { ln.Close() })
 	go func() {
-		for {
-			c, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			go func() { _, _ = io.Copy(c, c); c.Close() }()
-		}
+		_ = tunnel.AcceptAll(t.Context(), ln, func(c net.Conn) { _, _ = io.Copy(c, c); c.Close() })
 	}()
 	return ln.Addr().String()
 }
@@ -199,8 +193,8 @@ func tlsClient(p *pki, cert *tls.Certificate) *tls.Config {
 
 var quiet = slog.New(slog.DiscardHandler)
 
-// gauge reads one of h's label-less gauges by name.
-func (th *testHub) gauge(t *testing.T, name string) float64 {
+// series returns the hub's metrics of a name.
+func (th *testHub) series(t *testing.T, name string) []*dto.Metric {
 	t.Helper()
 	mfs, err := th.metrics.Gather()
 	if err != nil {
@@ -208,39 +202,23 @@ func (th *testHub) gauge(t *testing.T, name string) float64 {
 	}
 	for _, mf := range mfs {
 		if mf.GetName() == name {
-			return mf.GetMetric()[0].GetGauge().GetValue()
+			return mf.GetMetric()
 		}
 	}
-	t.Fatalf("no metric %s", name)
-	return 0
+	return nil
 }
 
-func (th *testHub) peerCount(t *testing.T) float64 { return th.gauge(t, "edge_hub_peers") }
+func (th *testHub) peerCount(t *testing.T) float64 {
+	t.Helper()
+	return th.series(t, "edge_hub_peers")[0].GetGauge().GetValue()
+}
 
 // nodeUp returns the hub's node-up series as "node=value" words.
 func (th *testHub) nodeUp(t *testing.T) string {
 	t.Helper()
-	mfs, err := th.metrics.Gather()
-	if err != nil {
-		t.Fatal(err)
-	}
 	var out []string
-	for _, mf := range mfs {
-		if mf.GetName() == "edge_hub_node_tunnel_up" {
-			for _, m := range mf.GetMetric() {
-				out = append(out, fmt.Sprintf("%s=%v", m.GetLabel()[0].GetValue(), m.GetGauge().GetValue()))
-			}
-		}
+	for _, m := range th.series(t, "edge_hub_node_tunnel_up") {
+		out = append(out, fmt.Sprintf("%s=%v", m.GetLabel()[0].GetValue(), m.GetGauge().GetValue()))
 	}
 	return strings.Join(out, " ")
-}
-
-// peerSession returns h's connection to its peer, nil while it has none.
-func peerSession(h *testHub, peer string) *yamux.Session {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if pc := h.peers[peer]; pc != nil {
-		return pc.sess
-	}
-	return nil
 }

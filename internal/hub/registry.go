@@ -10,21 +10,23 @@ import (
 // Registry is the in-memory tunnel registry (T3): which hub holds which node's
 // tunnel and since when. When claims collide, the later connect wins.
 type Registry struct {
-	self   string
-	mu     sync.Mutex
-	local  map[string]time.Time
-	remote map[string]*remoteHub
+	self  string
+	mu    sync.Mutex
+	hubs  map[string]*hubClaims // this hub's and every connected peer's
+	local map[string]time.Time  // this hub's claims, those in hubs[self]
 }
 
-// remoteHub is one peer connection's claims; stale once the peer has joined again.
-type remoteHub struct {
+// hubClaims is one hub's claims, a peer's for one connection: stale once the peer
+// has joined again.
+type hubClaims struct {
 	name   string
 	claims map[string]time.Time
 }
 
 // NewRegistry returns an empty registry for the hub named self.
 func NewRegistry(self string) *Registry {
-	return &Registry{self: self, local: map[string]time.Time{}, remote: map[string]*remoteHub{}}
+	own := &hubClaims{name: self, claims: map[string]time.Time{}}
+	return &Registry{self: self, hubs: map[string]*hubClaims{self: own}, local: own.claims}
 }
 
 // Claim records that this hub holds node, connected now. The claim is stamped
@@ -32,7 +34,7 @@ func NewRegistry(self string) *Registry {
 func (r *Registry) Claim(node string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	since := time.Now()
+	since := time.Now().Round(0) // the wall time, which is what peers compare
 	if _, last, ok := r.holderLocked(node); ok && !since.After(last) {
 		since = last.Add(time.Nanosecond)
 	}
@@ -55,39 +57,39 @@ func (r *Registry) Local(node string) time.Time {
 
 // Join starts a connection of peer without claims; it returns the nodes that
 // an earlier connection of the peer claimed.
-func (r *Registry) Join(peer string) (*remoteHub, []string) {
+func (r *Registry) Join(peer string) (*hubClaims, []string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	var old []string
-	if rh := r.remote[peer]; rh != nil {
-		old = slices.Collect(maps.Keys(rh.claims))
+	if hc := r.hubs[peer]; hc != nil {
+		old = slices.Collect(maps.Keys(hc.claims))
 	}
-	rh := &remoteHub{name: peer, claims: map[string]time.Time{}}
-	r.remote[peer] = rh
-	return rh, old
+	hc := &hubClaims{name: peer, claims: map[string]time.Time{}}
+	r.hubs[peer] = hc
+	return hc, old
 }
 
 // SetRemote records the peer's claim on node, or its release if since is zero.
-func (r *Registry) SetRemote(rh *remoteHub, node string, since time.Time) {
+func (r *Registry) SetRemote(hc *hubClaims, node string, since time.Time) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if since.IsZero() {
-		delete(rh.claims, node)
+		delete(hc.claims, node)
 	} else {
-		rh.claims[node] = since
+		hc.claims[node] = since
 	}
 }
 
 // Leave ends a peer connection, returning the nodes it claimed; none if the
 // peer has joined again meanwhile.
-func (r *Registry) Leave(rh *remoteHub) []string {
+func (r *Registry) Leave(hc *hubClaims) []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.remote[rh.name] != rh {
+	if r.hubs[hc.name] != hc {
 		return nil
 	}
-	delete(r.remote, rh.name)
-	return slices.Collect(maps.Keys(rh.claims))
+	delete(r.hubs, hc.name)
+	return slices.Collect(maps.Keys(hc.claims))
 }
 
 // Holder returns the hub whose claim on node wins: the later, then the lower-named.
@@ -102,7 +104,7 @@ func (r *Registry) Holder(node string) (hub string, ok bool) {
 func (r *Registry) Held() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	var out []string
+	out := make([]string, 0, len(r.local))
 	for node := range r.local {
 		if hub, _, _ := r.holderLocked(node); hub == r.self {
 			out = append(out, node)
@@ -112,11 +114,8 @@ func (r *Registry) Held() []string {
 }
 
 func (r *Registry) holderLocked(node string) (hub string, since time.Time, ok bool) {
-	if s, held := r.local[node]; held {
-		hub, since, ok = r.self, s, true
-	}
-	for name, rh := range r.remote {
-		s, held := rh.claims[node]
+	for name, hc := range r.hubs {
+		s, held := hc.claims[node]
 		if held && (!ok || s.After(since) || s.Equal(since) && name < hub) {
 			hub, since, ok = name, s, true
 		}
@@ -128,27 +127,20 @@ func (r *Registry) holderLocked(node string) (hub string, since time.Time, ok bo
 func (r *Registry) Hubs() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return append(slices.Collect(maps.Keys(r.remote)), r.self)
+	return slices.Collect(maps.Keys(r.hubs))
 }
 
 // Conflicts counts nodes claimed by more than one hub.
 func (r *Registry) Conflicts() int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	seen := make(map[string]int, len(r.local))
-	for n := range r.local {
-		seen[n]++
-	}
-	for _, rh := range r.remote {
-		for n := range rh.claims {
-			seen[n]++
+	claims, conflicts := make(map[string]int, len(r.local)), 0
+	for _, hc := range r.hubs {
+		for n := range hc.claims {
+			if claims[n]++; claims[n] == 2 {
+				conflicts++
+			}
 		}
 	}
-	c := 0
-	for _, k := range seen {
-		if k > 1 {
-			c++
-		}
-	}
-	return c
+	return conflicts
 }

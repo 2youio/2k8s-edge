@@ -82,8 +82,9 @@ func TestTunnelAuthentication(t *testing.T) {
 	p := newPKI(t)
 	a := startHub(t, p, "core-a", hubOpts{})
 	foreign := tunneltest.NewCA(t, "foreign").Issue(t, tunneltest.NodeLeaf("edge-x")).TLS
-	expired := p.clusterCA.Issue(t, tunneltest.Leaf{CN: "system:node:edge-x", Orgs: []string{nodesGroup},
-		NotAfter: time.Now().Add(-time.Hour)}).TLS
+	old := tunneltest.NodeLeaf("edge-x")
+	old.NotAfter = time.Now().Add(-time.Hour)
+	expired := p.clusterCA.Issue(t, old).TLS
 	notNode := p.clusterCA.Issue(t, tunneltest.Leaf{CN: "admin", Orgs: []string{"system:masters"}}).TLS
 
 	cases := []struct {
@@ -178,7 +179,7 @@ func TestDisconnectReleasesClaim(t *testing.T) {
 	s.Close()
 	eventually(t, func() bool { return !a.HasTunnel("edge-0001") })
 	eventually(t, func() bool { return metric(a.m.Disconnects.WithLabelValues(reasonClosed)) == 1 })
-	if a.HasTunnel("edge-0001") || a.nodeUp(t) != "" {
+	if a.nodeUp(t) != "" {
 		t.Fatal("node still shown up")
 	}
 	if metric(a.m.Tunnels.WithLabelValues("node")) != 0 {
@@ -292,4 +293,17 @@ func TestDeadTunnelDoesNotHoldUpItsReplacement(t *testing.T) {
 	}
 	c.Close()
 	eventually(t, func() bool { return metric(a.m.Disconnects.WithLabelValues(reasonReplaced)) == 1 })
+}
+
+func TestTunnelMissedByDrainNotTaken(t *testing.T) {
+	p := newPKI(t)
+	a := startHub(t, p, "core-a", hubOpts{})
+	a.Drain(context.Background(), 0)
+	near, far := net.Pipe()
+	defer far.Close()
+	sess := tunnel.ServerSession(near) // authenticated before the drain began
+	a.serveTunnel(&tunnelConn{id: Identity{Name: "edge-1"}, sess: sess})
+	if !sess.IsClosed() || a.HasTunnel("edge-1") || metric(a.m.Connects.WithLabelValues("node")) != 0 {
+		t.Fatal("tunnel taken while draining")
+	}
 }

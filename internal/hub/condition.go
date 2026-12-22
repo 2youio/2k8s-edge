@@ -3,11 +3,11 @@ package hub
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"fmt"
 	"log/slog"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -36,7 +36,8 @@ const (
 const (
 	conditionWorkers = 8
 	conditionTimeout = 30 * time.Second
-	maxAutonomy      = 100 * 365 * 24 * time.Hour // keeps Durations from overflowing
+
+	maxAutonomySeconds = 100 * 365 * 24 * 3600 // keeps Durations from overflowing
 )
 
 // role is what a hub is to a node.
@@ -62,7 +63,7 @@ type ConditionWriter struct {
 	queue  workqueue.TypedRateLimitingInterface[string]
 	mu     sync.Mutex
 	due    map[string]time.Time // end of the debounce, by node
-	seen   map[string]time.Time // when an edge's Node was last read, by node
+	seen   map[string]time.Time // when an edge last changed or its Node was listed
 }
 
 func (w *ConditionWriter) start(role func(string) role, log *slog.Logger) {
@@ -84,14 +85,10 @@ func (w *ConditionWriter) start(role func(string) role, log *slog.Logger) {
 		_ = wait.PollUntilContextCancel(ctx, 5*time.Second, true, func(ctx context.Context) (bool, error) {
 			return w.resync(ctx, false) == nil, nil
 		})
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(w.Resync):
-				_ = w.resync(ctx, true)
-			}
-		}
+		_ = wait.PollUntilContextCancel(ctx, w.Resync, false, func(ctx context.Context) (bool, error) {
+			_ = w.resync(ctx, true)
+			return false, nil
+		})
 	}()
 }
 
@@ -100,10 +97,11 @@ func (w *ConditionWriter) stop() {
 	w.queue.ShutDown()
 }
 
-// changed (re)starts node's debounce.
+// changed (re)starts node's debounce; it is called for every edge that any hub claims.
 func (w *ConditionWriter) changed(node string) {
 	w.mu.Lock()
-	w.due[node] = time.Now().Add(w.Debounce)
+	now := time.Now()
+	w.due[node], w.seen[node] = now.Add(w.Debounce), now
 	w.mu.Unlock()
 	w.queue.AddAfter(node, w.Debounce)
 }
@@ -145,13 +143,17 @@ func (w *ConditionWriter) next(ctx context.Context) bool {
 // pages: all of them at once would not fit the memory budget.
 func (w *ConditionWriter) resync(ctx context.Context, write bool) error {
 	start := time.Now()
-	err := pager.New(pager.SimplePageFunc(func(o metav1.ListOptions) (runtime.Object, error) {
+	p := pager.New(pager.SimplePageFunc(func(o metav1.ListOptions) (runtime.Object, error) {
 		return w.Client.CoreV1().Nodes().List(ctx, o)
-	})).EachListItem(ctx, metav1.ListOptions{}, func(o runtime.Object) error {
+	}))
+	p.PageBufferSize = 0 // read no pages ahead
+	err := p.EachListItem(ctx, metav1.ListOptions{}, func(o runtime.Object) error {
 		n := o.(*corev1.Node)
 		role, cur := w.role(n.Name), edgeCondition(n)
 		if cur.Status != "" {
-			w.sawEdge(n.Name)
+			w.mu.Lock()
+			w.seen[n.Name] = time.Now()
+			w.mu.Unlock()
 		}
 		if !write || role == roleNone || role == roleUnheld && cur.Status == "" { // no edge, or one never connected
 			return nil
@@ -173,12 +175,6 @@ func (w *ConditionWriter) resync(ctx context.Context, write bool) error {
 	return nil
 }
 
-func (w *ConditionWriter) sawEdge(node string) {
-	w.mu.Lock()
-	w.seen[node] = time.Now()
-	w.mu.Unlock()
-}
-
 // edges returns the Nodes known to have or have had a tunnel.
 func (w *ConditionWriter) edges() []string {
 	w.mu.Lock()
@@ -192,7 +188,14 @@ func edgeCondition(n *corev1.Node) corev1.NodeCondition {
 }
 
 // same reports whether the conditions differ in nothing worth a write.
-func same(a, b corev1.NodeCondition) bool { return a.Status == b.Status && a.Reason == b.Reason }
+func same(a, b corev1.NodeCondition) bool {
+	_, aEnd, _ := strings.Cut(a.Message, untilSep) // the time left always differs
+	_, bEnd, _ := strings.Cut(b.Message, untilSep)
+	return a.Status == b.Status && a.Reason == b.Reason && aEnd == bEnd
+}
+
+// untilSep precedes the end of autonomy in the condition's message.
+const untilSep = ", until "
 
 // wanted returns the condition n should have by this hub's role, and after how
 // long that will change by itself, 0 if it will not.
@@ -207,20 +210,20 @@ func wanted(n *corev1.Node, role role) (c corev1.NodeCondition, again time.Durat
 	if cur := edgeCondition(n); cur.Status == c.Status {
 		c.LastTransitionTime = cur.LastTransitionTime
 	}
-	autonomy := min(nodes.AutonomySeconds(n), int64(maxAutonomy/time.Second))
+	autonomy := min(nodes.AutonomySeconds(n), maxAutonomySeconds)
 	expiry := c.LastTransitionTime.Add(time.Duration(autonomy) * time.Second)
 	left := time.Until(expiry)
 	if left <= 0 {
 		return c, 0
 	}
 	c.Reason = ReasonAutonomous
-	c.Message = fmt.Sprintf("The tunnel is down; autonomy left %s, until %s",
-		left.Round(time.Second), expiry.UTC().Format(time.RFC3339))
+	c.Message = fmt.Sprintf("The tunnel is down; autonomy left %s%s%s",
+		left.Round(time.Second), untilSep, expiry.UTC().Format(time.RFC3339))
 	return c, left + time.Second
 }
 
 // reconcile writes node's condition if it is wrong, and returns after how long
-// it will be so again, 0 if not known.
+// the right one will change by itself, 0 if it will not.
 func (w *ConditionWriter) reconcile(ctx context.Context, node string) (again time.Duration, err error) {
 	role := w.role(node)
 	if role == roleNone {
@@ -230,16 +233,12 @@ func (w *ConditionWriter) reconcile(ctx context.Context, node string) (again tim
 	if err != nil {
 		return 0, w.gone(node, err)
 	}
-	w.sawEdge(node)
 	c, again := wanted(n, role)
 	if same(edgeCondition(n), c) {
 		return again, nil
 	}
-	b, err := json.Marshal(map[string]any{"status": map[string]any{"conditions": []corev1.NodeCondition{c}}})
-	if err != nil {
-		return 0, err
-	}
-	_, err = w.Client.CoreV1().Nodes().Patch(ctx, node, types.StrategicMergePatchType, b, metav1.PatchOptions{}, "status")
+	patch := nodes.Encode(map[string]any{"status": map[string]any{"conditions": []corev1.NodeCondition{c}}})
+	_, err = w.Client.CoreV1().Nodes().Patch(ctx, node, types.StrategicMergePatchType, []byte(patch), metav1.PatchOptions{}, "status")
 	if err != nil {
 		return 0, w.gone(node, err)
 	}

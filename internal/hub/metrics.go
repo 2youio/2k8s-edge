@@ -3,6 +3,7 @@ package hub
 import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
+	"k8s.io/apimachinery/pkg/util/sets"
 )
 
 // metrics are 2k8s-hub's Prometheus metrics.
@@ -62,16 +63,16 @@ func (c nodeTunnels) Collect(ch chan<- prometheus.Metric) {
 	report := func(node string, v float64) {
 		ch <- prometheus.MustNewConstMetric(nodeTunnelUp, prometheus.GaugeValue, v, node)
 	}
-	up := map[string]bool{} // a node may come up or go down during the scrape
-	for _, node := range c.h.reg.Held() {
-		up[node] = true
+	held := c.h.reg.Held()
+	for _, node := range held {
 		report(node, 1)
 	}
-	if c.h.cfg.Conditions == nil {
+	if c.h.cfg.Conditions == nil || !c.h.lowest() {
 		return
 	}
+	up := sets.New(held...) // a node may go down during the scrape
 	for _, node := range c.h.cfg.Conditions.edges() {
-		if !up[node] && c.h.role(node) == roleUnheld {
+		if !up.Has(node) && !c.h.HasTunnel(node) {
 			report(node, 0)
 		}
 	}

@@ -117,10 +117,13 @@ func run(ctx context.Context, args []string) error {
 	})
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok")) })
 	mux.Handle("/metrics", promhttp.HandlerFor(reg, promhttp.HandlerOpts{}))
-	healthSrv := &http.Server{Addr: *health, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	healthSrv := &http.Server{Addr: *health, Handler: mux, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
 	go func() { errc <- healthSrv.ListenAndServe() }()
 
-	tunnelSrv := &http.Server{Addr: *listen, Handler: h, TLSConfig: tunnelTLS, ReadHeaderTimeout: 10 * time.Second}
+	var http1 http.Protocols // HTTP/2 cannot upgrade to a WebSocket
+	http1.SetHTTP1(true)
+	tunnelSrv := &http.Server{Protocols: &http1, Addr: *listen, Handler: h, TLSConfig: tunnelTLS,
+		ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 10 * time.Second} // idle: refused, not upgraded
 	go func() { errc <- tunnelSrv.ListenAndServeTLS("", "") }()
 
 	pln, err := tls.Listen("tcp", *peerListen, peerServerTLS)

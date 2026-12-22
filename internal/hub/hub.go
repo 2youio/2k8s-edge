@@ -56,12 +56,14 @@ type tunnelConn struct {
 	reason atomic.Pointer[string]
 }
 
-// close ends the tunnel; the first reason given is the one counted. On a dead
-// connection it can block for seconds.
+// close ends the tunnel for reason. On a dead connection it can block for seconds.
 func (t *tunnelConn) close(reason string) {
-	t.reason.CompareAndSwap(nil, &reason)
+	t.setReason(reason)
 	_ = t.sess.Close()
 }
+
+// setReason records why the tunnel ends; the first reason is the one counted.
+func (t *tunnelConn) setReason(reason string) { t.reason.CompareAndSwap(nil, &reason) }
 
 // Hub holds the tunnels of this core node's edges.
 type Hub struct {
@@ -72,9 +74,9 @@ type Hub struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	draining atomic.Bool
+	draining atomic.Bool // set under mu: no tunnel is added after that
 
-	mu      sync.Mutex // also orders this hub's claims with what peers are sent
+	mu      sync.Mutex // also held from a change of claims until the peers' dirty sets have it
 	tunnels map[*tunnelConn]struct{}
 	byNode  map[string]*tunnelConn
 	peers   map[string]*peerClient // outbound, by hub name
@@ -131,13 +133,21 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Hub) serveTunnel(t *tunnelConn) {
-	h.addTunnel(t)
+	if !h.addTunnel(t) {
+		_ = t.sess.Close()
+		return
+	}
 	defer h.removeTunnel(t)
 	_ = tunnel.Serve(t.sess, h.serveEdgeStream)
 }
 
-func (h *Hub) addTunnel(t *tunnelConn) {
+// addTunnel registers t, unless the hub is stopping.
+func (h *Hub) addTunnel(t *tunnelConn) bool {
 	h.mu.Lock()
+	if h.draining.Load() {
+		h.mu.Unlock()
+		return false
+	}
 	h.tunnels[t] = struct{}{}
 	var old *tunnelConn
 	if !t.id.Bootstrap {
@@ -150,19 +160,18 @@ func (h *Hub) addTunnel(t *tunnelConn) {
 	h.m.Tunnels.WithLabelValues(t.id.kind()).Inc()
 	h.m.Connects.WithLabelValues(t.id.kind()).Inc()
 	h.log.Info("tunnel up", "name", t.id.Name, "kind", t.id.kind())
-	if h.draining.Load() { // Drain or Close may have missed it
-		t.close(reasonDrain)
-	}
 	if old != nil {
 		go old.close(reasonReplaced)
 	}
 	if !t.id.Bootstrap {
 		h.settle(t.id.Name)
 	}
+	return true
 }
 
 func (h *Hub) removeTunnel(t *tunnelConn) {
-	go t.close(reasonClosed) // its claim must not outlive it meanwhile
+	t.setReason(reasonClosed)
+	go func() { _ = t.sess.Close() }() // the claim must not wait for it
 	h.mu.Lock()
 	delete(h.tunnels, t)
 	held := h.byNode[t.id.Name] == t
@@ -173,10 +182,7 @@ func (h *Hub) removeTunnel(t *tunnelConn) {
 	}
 	h.mu.Unlock()
 	h.m.Tunnels.WithLabelValues(t.id.kind()).Dec()
-	reason := reasonClosed
-	if r := t.reason.Load(); r != nil {
-		reason = *r
-	}
+	reason := *t.reason.Load()
 	h.m.Disconnects.WithLabelValues(reason).Inc()
 	h.log.Info("tunnel down", "name", t.id.Name, "reason", reason)
 	if held {
@@ -184,10 +190,10 @@ func (h *Hub) removeTunnel(t *tunnelConn) {
 	}
 }
 
-// settle follows up every change of claims on nodes: it closes this hub's
+// settle follows up every change of claims on the named nodes: it closes this hub's
 // tunnel if a peer's claim wins, and has the condition reconciled.
-func (h *Hub) settle(nodes ...string) {
-	for _, node := range nodes {
+func (h *Hub) settle(names ...string) {
+	for _, node := range names {
 		var lost *tunnelConn
 		h.mu.Lock()
 		if holder, ok := h.reg.Holder(node); ok && holder != h.cfg.Name {
@@ -277,12 +283,7 @@ func (h *Hub) DialNode(ctx context.Context, node, target string) (net.Conn, erro
 	if holder == h.cfg.Name {
 		return h.dialLocal(ctx, node, target)
 	}
-	h.mu.Lock()
-	var sess *yamux.Session
-	if pc := h.peers[holder]; pc != nil {
-		sess = pc.sess
-	}
-	h.mu.Unlock()
+	sess := h.peerSession(holder)
 	if sess == nil {
 		return nil, fmt.Errorf("no connection to peer %s holding %s", holder, node)
 	}
@@ -291,6 +292,16 @@ func (h *Hub) DialNode(ctx context.Context, node, target string) (net.Conn, erro
 		h.m.PeerForwards.WithLabelValues("out").Inc()
 	}
 	return c, err
+}
+
+// peerSession returns the connection to a peer hub, nil while there is none.
+func (h *Hub) peerSession(peer string) *yamux.Session {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if pc := h.peers[peer]; pc != nil {
+		return pc.sess
+	}
+	return nil
 }
 
 // Drain stops taking tunnels and closes the held ones spread evenly over d (T4).
@@ -317,9 +328,9 @@ func (h *Hub) Drain(ctx context.Context, d time.Duration) {
 }
 
 func (h *Hub) stopTaking() []*tunnelConn {
-	h.draining.Store(true)
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.draining.Store(true)
 	return slices.Collect(maps.Keys(h.tunnels))
 }
 
