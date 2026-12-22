@@ -174,6 +174,11 @@ finish() {
     trap - EXIT
     set +e
     [ -z "$forward" ] || kill "$forward" 2>/dev/null
+    if [ "$status" -ne 0 ]; then
+        mkdir -p "$logs"
+        # The rules change once the outage is over.
+        save "$edge-at-failure" on_edge sh -c 'iptables-save; crictl ps -a; crictl pods'
+    fi
     docker unpause "$gateway" >/dev/null 2>&1
     if [ "$status" -ne 0 ]; then
         collect
