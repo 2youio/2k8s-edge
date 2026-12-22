@@ -13,7 +13,8 @@ the fork's `range-nodegroup` topology does it in cloudcore, by KubeEdge NodeGrou
 
 - **`2k8s-kube-api` filters EndpointSlices** (`discovery.k8s.io/v1`) and Endpoints (`v1`) in every
   get, list and watch answer, JSON or protobuf: an endpoint stays when its `zone` is this node's
-  site, or its `nodeName` is this node. A node in no site keeps only its own endpoints, as today.
+  site, or its `nodeName` is this node. A node in no site sees all endpoints, as in plain
+  Kubernetes, unless `edge.2you.io/site-local=true`.
 - **The site is the zone**: on edge nodes `topology.kubernetes.io/zone` SHALL equal
   `topology.2you.io/site`. The EndpointSlice controller already copies a node's zone into each
   endpoint [i: upstream EndpointSlice controller], so the filter needs no Node watch — at 10 000

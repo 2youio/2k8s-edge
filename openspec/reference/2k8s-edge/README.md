@@ -24,7 +24,7 @@ at 59b4ca82e (2026-12-20).
 | R5 | The edge proxy serves API discovery | S5 |
 | R6 | The edge proxy serves JSON and protobuf | S4 |
 | R7 | The edge proxy keeps the edge working while disconnected, pods restarting included, for as long as what the node holds is valid (D7) | S7 |
-| R8 | The edge proxy supports site-local: a node sees only the endpoints of its own site's nodes | S6 |
+| R8 | The edge proxy supports site-local: a node in a site sees only the endpoints of that site's nodes | S6 |
 | R9 | containerd as the runtime | S2 (D3) |
 | R10 | Up to 1000 edge nodes per cluster, possibly 10 000 | S1, S4, S10 (D8) |
 | R11 | `2k8s-hub` is highly available | S1 (D9) |
@@ -195,8 +195,9 @@ delete missed while offline leaves nothing behind (the `meta_v2` ghost class).
 ### D6 — Site-local is filtered on the edge, by the endpoint's zone
 
 `2k8s-kube-api` filters EndpointSlices (and Endpoints) on the way to its clients: an endpoint
-stays when its `zone` is this node's site, or it is on this node; a node in no site keeps only its
-own endpoints, as `range-nodegroup` does today [v: endpoint-filtering README:61-85]. On edge
+stays when its `zone` is this node's site, or it is on this node. A node in no site sees all endpoints,
+as in plain Kubernetes (decided 2026-12-22; `range-nodegroup` leaves it only its own [v:
+endpoint-filtering README:61-85], which `edge.2you.io/site-local=true` still gives). On edge
 nodes the zone label equals the site label `topology.2you.io/site` (already the per-site Calico
 pool selector [v: `openspec/specs/site-local/cluster-install`]); the EndpointSlice controller
 copies a node's zone into its endpoints [i], so no edge watches other Nodes (D8). The cache holds

@@ -1,4 +1,4 @@
-// Package sitelocal shows an edge node's clients only the endpoints of the node's own site.
+// Package sitelocal shows the clients of an edge node in a site only that site's endpoints.
 package sitelocal
 
 import (
@@ -25,12 +25,17 @@ type View struct {
 	node, site string
 }
 
-// Of is the View of a node's clients. Site-local is on unless the Node says otherwise.
+// Of is the View of a node's clients. Unless the Node says, site-local is on for one in a site.
 func Of(n *corev1.Node) View {
-	if on, ok := nodes.SiteLocal(n); ok && !on {
+	site := n.Labels[edgev1.LabelSite]
+	on, ok := nodes.SiteLocal(n)
+	if !ok {
+		on = site != ""
+	}
+	if !on {
 		return View{off: true}
 	}
-	return View{node: n.Name, site: n.Labels[edgev1.LabelSite]}
+	return View{node: n.Name, site: site}
 }
 
 var (

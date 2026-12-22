@@ -1,9 +1,11 @@
 ## ADDED Requirements
 
 ### Requirement: Clients see only their site's endpoints
-`2k8s-kube-api` SHALL remove from every EndpointSlice and Endpoints object it answers, in get, list
+On a node in a site, `2k8s-kube-api` SHALL remove from every EndpointSlice and Endpoints object it answers, in get, list
 and watch, in JSON and protobuf, each endpoint whose `zone` is not this node's site and whose
-`nodeName` is not this node. A node in no site SHALL keep only its own endpoints.
+`nodeName` is not this node. On a node in no site it SHALL remove nothing, as in plain Kubernetes.
+`edge.2you.io/site-local`, or `siteLocal` of the `Site`, SHALL turn this on or off for a node whatever
+its site; a node in no site then keeps only its own endpoints.
 
 #### Scenario: Two sites
 - **WHEN** a Service has endpoints on nodes in sites `a` and `b`, and kube-proxy on a node of site `a` lists its EndpointSlices
@@ -11,6 +13,10 @@ and watch, in JSON and protobuf, each endpoint whose `zone` is not this node's s
 
 #### Scenario: Node in no site
 - **WHEN** a node with no site lists the same EndpointSlices
+- **THEN** it gets all endpoints
+
+#### Scenario: Turned on without a site
+- **WHEN** a node with no site is labelled `edge.2you.io/site-local=true`
 - **THEN** it gets only endpoints on itself
 
 #### Scenario: Paginated list
@@ -22,8 +28,7 @@ and watch, in JSON and protobuf, each endpoint whose `zone` is not this node's s
 - **THEN** the events it gets are filtered the same as in JSON
 
 ### Requirement: The site is the node's zone
-On edge nodes `topology.kubernetes.io/zone` SHALL equal `topology.2you.io/site`, and a node
-without a site SHALL have no zone. The filter SHALL read this node's site from its own Node object
+On edge nodes in a site `topology.kubernetes.io/zone` SHALL equal `topology.2you.io/site`. The filter SHALL read this node's site from its own Node object
 and SHALL NOT watch other Nodes.
 
 #### Scenario: Labels after install

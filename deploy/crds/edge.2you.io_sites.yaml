@@ -86,7 +86,7 @@ spec:
                   rule: '!isCIDR(self) || cidr(self) == cidr(self).masked()'
               siteLocal:
                 description: SiteLocal turns filtering of endpoints to the site's
-                  nodes on or off.
+                  nodes on or off. Without it, it is on.
                 type: boolean
             type: object
             x-kubernetes-validations:

@@ -96,13 +96,13 @@ func TestApply(t *testing.T) {
 		slices, addresses []string
 	}{
 		{"site", Of(node("a", nil)), nil, append(slices.Clone(own), "site-a"), ownAddresses},
-		{"no site", Of(node("", nil)), nil, own, ownAddresses},
+		{"no site", Of(node("", nil)), nil, all, allAddresses},
 		{"nothing known", View{}, nil, nil, nil},
-		{"turned on", Of(node("", map[string]string{siteLocalSetting: "true"})), nil, own, ownAddresses},
+		{"no site, turned on", Of(node("", map[string]string{siteLocalSetting: "true"})), nil, own, ownAddresses},
 		{"turned off", Of(node("a", map[string]string{siteLocalSetting: "false"})), nil, all, allAddresses},
 		{"opt-out", Of(node("a", nil)), optOut, all, allAddresses},
 		{"opt-out, nothing known", View{}, optOut, all, allAddresses},
-		{"no opt-out", Of(node("", nil)), map[string]string{optOutLabel: "true"}, own, ownAddresses},
+		{"no opt-out", Of(node("", map[string]string{siteLocalSetting: "true"})), map[string]string{optOutLabel: "true"}, own, ownAddresses},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			for _, in := range []struct {

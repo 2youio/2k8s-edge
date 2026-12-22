@@ -27,7 +27,7 @@ type SiteSpec struct {
 	// +optional
 	AutonomySeconds *int64 `json:"autonomySeconds,omitempty"`
 
-	// SiteLocal turns filtering of endpoints to the site's nodes on or off.
+	// SiteLocal turns filtering of endpoints to the site's nodes on or off. Without it, it is on.
 	// +optional
 	SiteLocal *bool `json:"siteLocal,omitempty"`
 

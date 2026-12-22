@@ -54,7 +54,8 @@ func newSiteEnv(t *testing.T, site string, cfg ...func(*Config)) *siteEnv {
 }
 
 func viewFrom(site string) View {
-	return sitelocal.Of(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "a1", Labels: map[string]string{"topology.2you.io/site": site}}})
+	return sitelocal.Of(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "a1",
+		Labels: map[string]string{"topology.2you.io/site": site, "edge.2you.io/site-local": "true"}}})
 }
 
 // move takes the node to another site.
