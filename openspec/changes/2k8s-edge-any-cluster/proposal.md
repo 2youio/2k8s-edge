@@ -25,8 +25,8 @@ can create and throw away.
   first edge node to an existing cluster.
 - **Any CNI.** Calico stays optional. What an edge needs of a CNI is written down: pod addresses from
   `spec.podCIDR` without a call to the API, and a way between edges of a site.
-- **Tests on real clusters in CI**, created for the run: kubeadm (kind) and k3s, with the newest three
-  Kubernetes versions, an edge node behind NAT in a container or VM, a join, exec, logs, a Service,
+- **Tests on real clusters in CI**, created for the run: kubeadm (kind) and k3s, with three
+  Kubernetes versions (1.35 to 1.37), an edge node behind NAT in a container or VM, a join, exec, logs, a Service,
   and an outage.
 
 ## Capabilities

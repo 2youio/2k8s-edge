@@ -1,8 +1,8 @@
 ## ADDED Requirements
 
 ### Requirement: No distribution is assumed
-2k8s-edge SHALL work with any cluster that passes the conformance tests of one of the three newest
-Kubernetes minor versions and lets the hubs run where edge nodes can reach them. The binaries SHALL
+2k8s-edge SHALL work with any cluster that passes the conformance tests of one of the three
+supported Kubernetes minor versions, now 1.35 to 1.37, and lets the hubs run where edge nodes can reach them. The binaries SHALL
 have no path, port or address of a distribution as a default.
 
 #### Scenario: kubeadm cluster

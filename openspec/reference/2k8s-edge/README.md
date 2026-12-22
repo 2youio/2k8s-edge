@@ -447,19 +447,26 @@ Decided 2026-12-22. MicroK8s is the first core, not a condition. 2k8s-edge asks 
 Kubernetes API, a place to run the hubs where edges can reach them, and two things that depend on who
 runs the control plane:
 
-| Need | Control plane flags can be set (kubeadm, k3s, MicroK8s and others) | No flags, but hubs run on the control plane's hosts | Managed: neither |
+| Need | The owner sets control plane flags (presets for k3s and MicroK8s) | No flags, but hubs run on the control plane's hosts (preset for kubeadm) | Managed: neither |
 |---|---|---|---|
 | The apiserver reaches kubelets | egress selector (D4) | virtual node addresses, redirected to the hub on the same host | virtual node addresses, routed to the hubs by the provider's network (D14, S11) |
-| Node identity | bootstrap tokens and the kubelet client signer, which upstream's controller manager has | the same | the provider's, or the hub impersonating the node (D14, S11) |
+| Node identity | bootstrap tokens and the kubelet client signer, which upstream's controller manager has if it is given the cluster's CA key | the same | the provider's, or the hub impersonating the node (D14, S11) |
 
 - What a cluster offers is a setting, checked at the start with a clear error, not guessed from its
-  name.
+  name. The way to the kubelets is one too: a kubeadm cluster may use the egress selector as well.
+- That flags can be set does not mean that they are. k3s has an egress selector of its own, which must
+  be off (`egress-selector-mode: disabled`), and two CAs: the one in `kube-root-ca.crt` does not sign
+  kubelet client certificates. MicroK8s needs three more flags: `Node,RBAC`, `NodeRestriction` and
+  bootstrap tokens.
+- kubeadm's apiserver does not check kubelets' certificates unless `--kubelet-certificate-authority` is
+  set. TLS still runs from end to end.
 - Paths, ports and flags of a distribution are values with no default in the code. Presets for known
   distributions live in the manifests.
 - Calico, and anything else that 2k8s brings, is optional: a cluster with another CNI works, with the
   CNI's own way to give edge pods addresses offline.
 - 2k8s-edge installs without 2k8s, from the manifests of a release.
-- Clusters of the three newest Kubernetes minor versions are supported and tested.
+- Three Kubernetes minor versions are supported and tested: the newest that client-go and the images of
+  kind and k3s allow. Now these are 1.35 to 1.37; 1.38 is out and follows.
 
 ### D17 — The core reaches edge pods for the apiserver only, and edge pods reach the API locally
 
