@@ -6,90 +6,77 @@ import (
 	"time"
 )
 
+func wantHolder(t *testing.T, r *Registry, node, want string) {
+	t.Helper()
+	if h, ok := r.Holder(node); h != want || ok != (want != "") {
+		t.Fatalf("holder of %s: %q, want %q", node, h, want)
+	}
+}
+
 func TestRegistryLaterConnectWins(t *testing.T) {
-	r := NewRegistry("core-a")
-	t0 := time.Now()
-	r.SetLocal("n", t0)
-	r.SyncRemote("core-b", 1, map[string]time.Time{"n": t0.Add(time.Second)})
-	if h, s, ok := r.Holder("n"); !ok || h != "core-b" || !s.Equal(t0.Add(time.Second)) {
-		t.Fatalf("holder %s", h)
-	}
-	r.SyncRemote("core-c", 2, map[string]time.Time{"n": t0.Add(-time.Second)})
-	if h, _, _ := r.Holder("n"); h != "core-b" {
-		t.Fatalf("earlier claim won: %s", h)
-	}
+	r := NewRegistry("core-b")
+	r.Claim("n")
+	since := r.Local("n")
+	c, _ := r.Join("core-c")
+	r.SetRemote(c, "n", since.Add(-time.Second))
+	wantHolder(t, r, "n", "core-b")
 	if r.Conflicts() != 1 {
 		t.Fatalf("conflicts %d", r.Conflicts())
 	}
+	r.SetRemote(c, "n", since) // a tie goes to the lower name
+	wantHolder(t, r, "n", "core-b")
+	a, _ := r.Join("core-a")
+	r.SetRemote(a, "n", since)
+	wantHolder(t, r, "n", "core-a")
+	r.SetRemote(c, "n", since.Add(time.Second))
+	wantHolder(t, r, "n", "core-c")
 }
 
-func TestRegistryTieGoesToLowerName(t *testing.T) {
+func TestRegistryClaimBeatsAFastClock(t *testing.T) {
 	r := NewRegistry("core-b")
-	t0 := time.Now()
-	r.SetLocal("n", t0)
-	r.SyncRemote("core-c", 1, map[string]time.Time{"n": t0})
-	if h, _, _ := r.Holder("n"); h != "core-b" {
-		t.Fatalf("tie: %s", h)
-	}
-	r.SyncRemote("core-a", 2, map[string]time.Time{"n": t0})
-	if h, _, _ := r.Holder("n"); h != "core-a" {
-		t.Fatalf("tie: %s", h)
+	a, _ := r.Join("core-a")
+	r.SetRemote(a, "n", time.Now().Add(time.Hour))
+	r.Claim("n") // connected after that, whatever core-a's clock says
+	wantHolder(t, r, "n", "core-b")
+}
+
+func TestRegistryRelease(t *testing.T) {
+	r := NewRegistry("core-a")
+	r.Claim("n")
+	r.Release("n")
+	wantHolder(t, r, "n", "")
+	if !r.Local("n").IsZero() {
+		t.Fatal("claim kept")
 	}
 }
 
-func TestRegistryLocal(t *testing.T) {
+func TestRegistryRemoteConnections(t *testing.T) {
 	r := NewRegistry("core-a")
-	t0 := time.Now()
-	r.SetLocal("n", t0)
-	if r.DeleteLocal("n", t0.Add(time.Second)) {
-		t.Fatal("deleted a newer claim with an old since")
+	now := time.Now()
+	old, lost := r.Join("core-b")
+	if len(lost) != 0 {
+		t.Fatalf("lost %v", lost)
 	}
-	if !r.DeleteLocal("n", t0) {
-		t.Fatal("not deleted")
+	r.SetRemote(old, "n", now)
+	cur, lost := r.Join("core-b")
+	if !slices.Equal(lost, []string{"n"}) {
+		t.Fatalf("lost %v", lost)
 	}
-	if _, _, ok := r.Holder("n"); ok {
-		t.Fatal("still held")
-	}
-	if r.DeleteLocal("n", t0) {
-		t.Fatal("deleted twice")
-	}
-	r.SetLocal("m", t0)
-	c := r.LocalClaims()
-	c["x"] = t0
-	if len(r.LocalClaims()) != 1 {
-		t.Fatal("LocalClaims not a copy")
-	}
-}
-
-func TestRegistryRemoteGenerations(t *testing.T) {
-	r := NewRegistry("core-a")
-	t0 := time.Now()
-	if r.ClaimRemote("core-b", 1, "n", t0) || r.ReleaseRemote("core-b", 1, "n", t0) || r.DropRemote("core-b", 1) != nil {
-		t.Fatal("unknown hub accepted")
-	}
-	r.SyncRemote("core-b", 1, nil)
-	if !r.ClaimRemote("core-b", 1, "n", t0) {
-		t.Fatal("claim refused")
-	}
-	r.SyncRemote("core-b", 2, map[string]time.Time{"n": t0, "m": t0}) // reconnected
-	if r.ClaimRemote("core-b", 1, "x", t0) || r.ReleaseRemote("core-b", 1, "n", t0) {
-		t.Fatal("stale generation applied")
-	}
-	if r.DropRemote("core-b", 1) != nil {
+	wantHolder(t, r, "n", "")
+	r.SetRemote(cur, "m", now)
+	r.SetRemote(cur, "k", now)
+	r.SetRemote(old, "x", now) // stale: no effect
+	wantHolder(t, r, "x", "")
+	if r.Leave(old) != nil {
 		t.Fatal("stale connection dropped the new one")
 	}
-	if r.ReleaseRemote("core-b", 2, "n", t0.Add(time.Second)) {
-		t.Fatal("released with wrong since")
+	r.SetRemote(cur, "k", time.Time{})
+	wantHolder(t, r, "k", "")
+	if got := slices.Sorted(slices.Values(r.Hubs())); !slices.Equal(got, []string{"core-a", "core-b"}) {
+		t.Fatalf("hubs %v", got)
 	}
-	if !r.ReleaseRemote("core-b", 2, "n", t0) {
-		t.Fatal("release refused")
-	}
-	if slices.Sorted(slices.Values(r.Hubs())) == nil || len(r.Hubs()) != 2 {
-		t.Fatalf("hubs %v", r.Hubs())
-	}
-	nodes := r.DropRemote("core-b", 2)
-	if !slices.Equal(nodes, []string{"m"}) {
-		t.Fatalf("dropped %v", nodes)
+	if nodes := r.Leave(cur); !slices.Equal(nodes, []string{"m"}) {
+		t.Fatalf("left %v", nodes)
 	}
 	if !slices.Equal(r.Hubs(), []string{"core-a"}) {
 		t.Fatalf("hubs %v", r.Hubs())

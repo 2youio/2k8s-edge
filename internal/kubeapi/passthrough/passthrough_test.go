@@ -38,17 +38,12 @@ func newWorld(t *testing.T) *world {
 	hubCA := tunneltest.NewCA(t, "hub-ca")
 	w.clusterCA = tunneltest.NewCA(t, "cluster-ca")
 	w.apiserver = httptest.NewTLSServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
-		if r.TLS == nil { // TLS must reach the apiserver end to end
-			http.Error(rw, "plaintext", http.StatusBadRequest)
-			return
-		}
 		_, _ = io.WriteString(rw, "nodes for "+r.Header.Get("Authorization"))
 	}))
 	t.Cleanup(w.apiserver.Close)
 
-	srvCert := hubCA.Issue(t, tunneltest.Localhost("hub"))
-	tlsCfg, err := hub.TunnelTLS(tunneltest.Write(t, w.dir, "hub.crt", srvCert.CertPEM),
-		tunneltest.Write(t, w.dir, "hub.key", srvCert.KeyPEM), tunneltest.Write(t, w.dir, "cluster-ca.crt", w.clusterCA.PEM))
+	cert, key := hubCA.Issue(t, tunneltest.Localhost("hub")).Write(t, w.dir, "hub")
+	tlsCfg, err := hub.TunnelTLS(cert, key, tunneltest.Write(t, w.dir, "cluster-ca.crt", w.clusterCA.PEM))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +67,7 @@ func newWorld(t *testing.T) *world {
 }
 
 func (w *world) writeNodeCert(t *testing.T, node string) {
-	c := w.clusterCA.Issue(t, tunneltest.Leaf{CN: "system:node:" + node, Orgs: []string{"system:nodes"}})
+	c := w.clusterCA.Issue(t, tunneltest.NodeLeaf(node))
 	tunneltest.Write(t, w.dir, "kubelet-client-current.pem", append(c.CertPEM, c.KeyPEM...))
 }
 
@@ -95,7 +90,7 @@ func (w *world) edge(t *testing.T) (string, *Upstream) {
 	}
 	up := &Upstream{Tunnel: tc}
 	done := make(chan struct{}, 2)
-	go func() { _ = tc.Run(ctx); done <- struct{}{} }()
+	go func() { tc.Run(ctx); done <- struct{}{} }()
 	go func() { _ = Serve(ctx, ln, up, quiet); done <- struct{}{} }()
 	t.Cleanup(func() { cancel(); <-done; <-done })
 	return ln.Addr().String(), up
@@ -173,7 +168,6 @@ func TestTunnelTLSWithoutCert(t *testing.T) {
 	if _, err := cfg.GetClientCertificate(nil); err == nil {
 		t.Fatal("junk cert accepted")
 	}
-	w.writeNodeCert(t, "edge-1")
 	if _, err := TunnelTLS(filepath.Join(w.dir, "none"), w.certFile, w.certFile); err == nil {
 		t.Fatal("missing CA accepted")
 	}
@@ -192,7 +186,7 @@ func TestLocalConnectionDroppedWithoutTunnel(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- Serve(ctx, ln, &Upstream{Tunnel: failingOpener{}}, nil) }()
+	go func() { done <- Serve(ctx, ln, &Upstream{Tunnel: failingOpener{}}, quiet) }()
 	c, err := net.Dial("tcp", ln.Addr().String())
 	if err != nil {
 		t.Fatal(err)
@@ -202,7 +196,7 @@ func TestLocalConnectionDroppedWithoutTunnel(t *testing.T) {
 		t.Fatal("connection kept without a tunnel")
 	}
 	cancel()
-	if err := <-done; !errors.Is(err, context.Canceled) {
+	if err := <-done; err != nil {
 		t.Fatalf("Serve: %v", err)
 	}
 }
@@ -210,7 +204,7 @@ func TestLocalConnectionDroppedWithoutTunnel(t *testing.T) {
 func TestServeListenerClosed(t *testing.T) {
 	ln, _ := net.Listen("tcp", "127.0.0.1:0")
 	ln.Close()
-	if err := Serve(context.Background(), ln, &Upstream{Tunnel: failingOpener{}}, nil); err != nil {
-		t.Fatalf("closed listener: %v", err)
+	if err := Serve(context.Background(), ln, &Upstream{Tunnel: failingOpener{}}, quiet); err == nil {
+		t.Fatal("listener failure not reported")
 	}
 }

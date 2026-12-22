@@ -7,6 +7,7 @@ import (
 	"crypto/x509/pkix"
 	"errors"
 	"net/http"
+	"strings"
 	"testing"
 
 	"k8s.io/apimachinery/pkg/runtime"
@@ -64,17 +65,16 @@ func TestAuthenticate(t *testing.T) {
 	}
 }
 
-func TestAuthenticateWithoutClient(t *testing.T) {
-	if _, err := (&Authenticator{}).Authenticate(context.Background(), tokenReq("good")); !errors.Is(err, ErrUnauthenticated) {
-		t.Fatal(err)
-	}
-}
-
-func TestAuthenticateReviewError(t *testing.T) {
+func failingReviews() *fake.Clientset {
 	c := fake.NewClientset()
 	c.PrependReactor("create", "tokenreviews", func(k8stesting.Action) (bool, runtime.Object, error) {
 		return true, nil, errors.New("apiserver down")
 	})
+	return c
+}
+
+func TestAuthenticateReviewError(t *testing.T) {
+	c := failingReviews()
 	_, err := (&Authenticator{Client: c}).Authenticate(context.Background(), tokenReq("good"))
 	if err == nil || errors.Is(err, ErrUnauthenticated) {
 		t.Fatalf("review error must not read as unauthenticated: %v", err)
@@ -83,13 +83,10 @@ func TestAuthenticateReviewError(t *testing.T) {
 
 func TestReviewErrorIs503(t *testing.T) {
 	p := newPKI(t)
-	c := fake.NewClientset()
-	c.PrependReactor("create", "tokenreviews", func(k8stesting.Action) (bool, runtime.Object, error) {
-		return true, nil, errors.New("apiserver down")
-	})
+	c := failingReviews()
 	a := startHub(t, p, "core-a", hubOpts{client: c})
 	_, err := dialEdge(t, p, a, nil, "good")
-	if err == nil || !contains(err.Error(), "503") {
+	if err == nil || !strings.Contains(err.Error(), "503") {
 		t.Fatalf("got %v", err)
 	}
 }

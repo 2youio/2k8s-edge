@@ -177,21 +177,21 @@ func TestDialThroughHTTPProxy(t *testing.T) {
 	}
 }
 
-func newTestClient(t *testing.T, h *fakeHub, cfg ClientConfig) (*Client, context.CancelFunc) {
+func newTestClient(t *testing.T, h *fakeHub, cfg ClientConfig) *Client {
 	t.Helper()
 	cfg.Dial = DialOptions{URL: h.url(), TLSConfig: h.tlsCfg}
 	cfg.MinBackoff, cfg.MaxBackoff = 5*time.Millisecond, 20*time.Millisecond
 	c := NewClient(cfg)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
-	go func() { _ = c.Run(ctx); close(done) }()
+	go func() { c.Run(ctx); close(done) }()
 	t.Cleanup(func() { cancel(); <-done })
-	return c, cancel
+	return c
 }
 
 func TestClientOpenAndReconnect(t *testing.T) {
 	h := newFakeHub(t)
-	c, _ := newTestClient(t, h, ClientConfig{})
+	c := newTestClient(t, h, ClientConfig{})
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
@@ -207,9 +207,6 @@ func TestClientOpenAndReconnect(t *testing.T) {
 	go serveEcho(s)
 	if err := <-opened; err != nil {
 		t.Fatal(err)
-	}
-	if !c.Connected() {
-		t.Fatal("not connected")
 	}
 	if _, err := c.Open(ctx, "nope"); !errors.Is(err, ErrRefused) {
 		t.Fatalf("want refusal, got %v", err)
@@ -231,9 +228,6 @@ func TestClientOpenContextEnds(t *testing.T) {
 	defer cancel()
 	if _, err := c.Open(ctx, "echo"); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("got %v", err)
-	}
-	if c.Connected() {
-		t.Fatal("connected without Run")
 	}
 }
 
@@ -336,19 +330,5 @@ func TestKeyPairLoaderReloads(t *testing.T) {
 	bad := tunneltest.Write(t, dir, "bad.pem", []byte("junk"))
 	if _, err := KeyPairLoader(bad, bad)(); err == nil {
 		t.Fatal("junk loaded")
-	}
-}
-
-func TestLoadCAPool(t *testing.T) {
-	dir := t.TempDir()
-	ca := tunneltest.NewCA(t, "ca")
-	if _, err := LoadCAPool(tunneltest.Write(t, dir, "ca.pem", ca.PEM)); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := LoadCAPool(tunneltest.Write(t, dir, "bad.pem", []byte("x"))); err == nil {
-		t.Fatal("junk accepted")
-	}
-	if _, err := LoadCAPool(filepath.Join(dir, "missing")); err == nil {
-		t.Fatal("missing accepted")
 	}
 }

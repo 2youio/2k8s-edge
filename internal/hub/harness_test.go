@@ -3,14 +3,11 @@ package hub
 import (
 	"context"
 	"crypto/tls"
-	"encoding/json"
 	"io"
 	"log"
 	"log/slog"
 	"net"
-	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
 
@@ -36,7 +33,7 @@ func newPKI(t *testing.T) *pki {
 }
 
 func (p *pki) nodeCert(t *testing.T, node string) tls.Certificate {
-	return p.clusterCA.Issue(t, tunneltest.Leaf{CN: nodeUserPrefix + node, Orgs: []string{nodesGroup}}).TLS
+	return p.clusterCA.Issue(t, tunneltest.NodeLeaf(node)).TLS
 }
 
 // echoServer is a TCP server echoing every connection: a stand-in apiserver.
@@ -63,8 +60,7 @@ type testHub struct {
 	*Hub
 	srv      *httptest.Server
 	peerAddr string
-	client   *fake.Clientset
-	reg      *prometheus.Registry
+	metrics  *prometheus.Registry
 }
 
 type hubOpts struct {
@@ -101,8 +97,7 @@ func startHub(t *testing.T, p *pki, name string, o hubOpts) *testHub {
 	if o.apiserver == "" {
 		o.apiserver = echoServer(t)
 	}
-	reg := prometheus.NewRegistry()
-	th := &testHub{client: o.client, reg: reg}
+	th := &testHub{metrics: prometheus.NewRegistry()}
 	var d net.Dialer
 	h := New(Config{
 		Name:          name,
@@ -110,14 +105,13 @@ func startHub(t *testing.T, p *pki, name string, o hubOpts) *testHub {
 		DialAPIServer: func(ctx context.Context) (net.Conn, error) { return d.DialContext(ctx, "tcp", o.apiserver) },
 		DialPeer:      func(ctx context.Context, addr string) (net.Conn, error) { return d.DialContext(ctx, "tcp", addr) },
 		Conditions:    o.cond,
-		Metrics:       NewMetrics(reg, func() int { return th.reg_().Conflicts() }),
+		Registerer:    th.metrics,
 		Logger:        quiet,
 	})
 	th.Hub = h
 	dir := t.TempDir()
-	srvCert := p.hubCA.Issue(t, tunneltest.Localhost(name))
-	tlsCfg, err := TunnelTLS(tunneltest.Write(t, dir, "tls.crt", srvCert.CertPEM),
-		tunneltest.Write(t, dir, "tls.key", srvCert.KeyPEM), tunneltest.Write(t, dir, "ca.crt", p.clusterCA.PEM))
+	cert, key := p.hubCA.Issue(t, tunneltest.Localhost(name)).Write(t, dir, "tls")
+	tlsCfg, err := TunnelTLS(cert, key, tunneltest.Write(t, dir, "ca.crt", p.clusterCA.PEM))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,21 +129,14 @@ func startHub(t *testing.T, p *pki, name string, o hubOpts) *testHub {
 	return th
 }
 
-func (th *testHub) reg_() *Registry { return th.Hub.Registry() }
-
 func (th *testHub) url() string { return "wss://" + th.srv.Listener.Addr().String() + tunnel.Path }
 
 func (th *testHub) peer() Peer { return Peer{Name: th.cfg.Name, Addr: th.peerAddr} }
 
-// dialEdge opens a raw tunnel (no reconnects) with cert or token; handlers serve hub streams.
+// dialEdge opens a raw tunnel (no reconnects) with cert or token.
 func dialEdge(t *testing.T, p *pki, th *testHub, cert *tls.Certificate, token string) (*yamux.Session, error) {
 	t.Helper()
-	cfg := tlsClient(p, cert)
-	hdr := http.Header{}
-	if token != "" {
-		hdr.Set("Authorization", "Bearer "+token)
-	}
-	conn, err := tunnel.DialWebSocket(context.Background(), tunnel.DialOptions{URL: th.url(), TLSConfig: cfg, Header: hdr})
+	conn, err := tunnel.DialWebSocket(context.Background(), tunnel.DialOptions{URL: th.url(), TLSConfig: tlsClient(p, cert), Token: token})
 	if err != nil {
 		return nil, err
 	}
@@ -170,28 +157,21 @@ func nodeEdge(t *testing.T, p *pki, th *testHub, node string) *yamux.Session {
 		t.Fatal(err)
 	}
 	go serveKubeletEcho(s)
-	eventually(t, func() bool { return th.holdsLocal(node) })
+	eventually(t, func() bool { return th.role(node) == roleHolder })
 	return s
 }
 
 func serveKubeletEcho(s *yamux.Session) {
-	for {
-		st, err := s.AcceptStream()
-		if err != nil {
+	_ = tunnel.Serve(s, func(h tunnel.Header, st net.Conn) {
+		defer st.Close()
+		if h.Target != tunnel.TargetKubelet {
+			tunnel.Refuse(st, "no")
 			return
 		}
-		go func() {
-			h, err := tunnel.ReadHeader(st)
-			if err != nil || h.Target != tunnel.TargetKubelet {
-				tunnel.Refuse(st, "no")
-				return
-			}
-			if tunnel.Admit(st) == nil {
-				_, _ = io.Copy(st, st)
-			}
-			st.Close()
-		}()
-	}
+		if tunnel.Admit(st) == nil {
+			_, _ = io.Copy(st, st)
+		}
+	})
 }
 
 func roundTrip(t *testing.T, c net.Conn, msg string) {
@@ -206,30 +186,9 @@ func roundTrip(t *testing.T, c net.Conn, msg string) {
 	}
 }
 
-func eventually(t *testing.T, cond func() bool) {
-	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for !cond() {
-		if time.Now().After(deadline) {
-			t.Fatal("condition not reached")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-}
-
-func closed(s *yamux.Session) bool {
-	select {
-	case <-s.CloseChan():
-		return true
-	default:
-		return false
-	}
-}
+var eventually = tunneltest.Eventually
 
 func metric(c prometheus.Collector) float64 { return testutil.ToFloat64(c) }
-
-type tlsCert = tls.Certificate
-type session = yamux.Session
 
 func tlsClient(p *pki, cert *tls.Certificate) *tls.Config {
 	cfg := &tls.Config{RootCAs: p.hubCA.Pool()}
@@ -239,27 +198,35 @@ func tlsClient(p *pki, cert *tls.Certificate) *tls.Config {
 	return cfg
 }
 
-func jsonEncode(w io.Writer, v any) error { return json.NewEncoder(w).Encode(v) }
+var quiet = slog.New(slog.DiscardHandler)
 
-// testutilCount counts h's node-up series for node.
-func testutilCount(h *testHub, node string) int {
-	mfs, _ := h.reg.Gather()
-	n := 0
+// gauge reads one of h's label-less gauges by name.
+func (th *testHub) gauge(t *testing.T, name string) float64 {
+	t.Helper()
+	mfs, err := th.metrics.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, mf := range mfs {
-		if mf.GetName() != "edge_hub_node_tunnel_up" {
-			continue
-		}
-		for _, m := range mf.GetMetric() {
-			for _, l := range m.GetLabel() {
-				if l.GetName() == "node" && l.GetValue() == node {
-					n++
-				}
-			}
+		if mf.GetName() == name {
+			return mf.GetMetric()[0].GetGauge().GetValue()
 		}
 	}
-	return n
+	t.Fatalf("no metric %s", name)
+	return 0
 }
 
-func contains(s, sub string) bool { return strings.Contains(s, sub) }
+func (th *testHub) peerCount(t *testing.T) float64 { return th.gauge(t, "edge_hub_peers") }
 
-var quiet = slog.New(slog.DiscardHandler)
+// nodeSeries counts h's node-up series.
+func nodeSeries(h *testHub) int { return testutil.CollectAndCount(h.m.NodeTunnelUp) }
+
+// peerSession returns h's connection to its peer, nil while it has none.
+func peerSession(h *testHub, peer string) *yamux.Session {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if pc := h.peers[peer]; pc != nil {
+		return pc.sess
+	}
+	return nil
+}

@@ -25,6 +25,10 @@ const (
 // HandshakeTimeout bounds reading or writing a header or reply frame.
 const HandshakeTimeout = 10 * time.Second
 
+// relayTimeout bounds a hop's dial to the next one; it is shorter than
+// HandshakeTimeout so that the opener hears why its stream failed.
+const relayTimeout = HandshakeTimeout / 2
+
 const maxFrame = 4 << 10
 
 // Header is the first frame of every stream.
@@ -86,16 +90,19 @@ func ReadHeader(c net.Conn) (Header, error) {
 
 // Admit tells the opener the stream is accepted.
 func Admit(c net.Conn) error {
+	return reply(c, Reply{})
+}
+
+func reply(c net.Conn, r Reply) error {
 	_ = c.SetWriteDeadline(time.Now().Add(HandshakeTimeout))
-	err := WriteFrame(c, Reply{})
+	err := WriteFrame(c, r)
 	_ = c.SetWriteDeadline(time.Time{})
 	return err
 }
 
 // Refuse tells the opener why the stream is refused and closes it.
 func Refuse(c net.Conn, reason string) {
-	_ = c.SetWriteDeadline(time.Now().Add(HandshakeTimeout))
-	_ = WriteFrame(c, Reply{Error: reason})
+	_ = reply(c, Reply{Error: reason[:min(len(reason), maxFrame/8)]})
 	_ = c.Close()
 }
 
@@ -105,13 +112,13 @@ func Open(ctx context.Context, s *yamux.Session, h Header) (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	stop := context.AfterFunc(ctx, func() { _ = st.Close() })
-	defer stop()
 	deadline := time.Now().Add(HandshakeTimeout)
 	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
 		deadline = d
 	}
 	_ = st.SetDeadline(deadline)
+	stop := context.AfterFunc(ctx, func() { abort(st) })
+	defer stop()
 	var rep Reply
 	if err = WriteFrame(st, h); err == nil {
 		err = ReadFrame(st, &rep)

@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -26,12 +26,18 @@ func edgeConnected(c *fake.Clientset, name string) *corev1.NodeCondition {
 	if err != nil {
 		return nil
 	}
-	for i := range n.Status.Conditions {
-		if n.Status.Conditions[i].Type == ConditionEdgeConnected {
-			return &n.Status.Conditions[i]
-		}
+	if cond := edgeCondition(n); cond.Status != "" {
+		return &cond
 	}
 	return nil
+}
+
+// edgeIs reports whether name's EdgeConnected has status.
+func edgeIs(c *fake.Clientset, name string, status corev1.ConditionStatus) func() bool {
+	return func() bool {
+		cond := edgeConnected(c, name)
+		return cond != nil && cond.Status == status
+	}
 }
 
 func patches(c *fake.Clientset) int {
@@ -58,7 +64,7 @@ func onlyNodeReadsAndStatusPatches(t *testing.T, c *fake.Clientset) {
 }
 
 func condHub(t *testing.T, p *pki, name string, c *fake.Clientset, autonomy time.Duration) *testHub {
-	return startHub(t, p, name, hubOpts{client: c, cond: &ConditionWriter{Client: c, Debounce: debounce, Autonomy: autonomy, Logger: quiet}})
+	return startHub(t, p, name, hubOpts{client: c, cond: &ConditionWriter{Client: c, Debounce: debounce, Autonomy: autonomy}})
 }
 
 func TestEdgeConnectedWrittenAfterDebounce(t *testing.T) {
@@ -82,11 +88,11 @@ func TestEdgeConnectedWrittenAfterDebounce(t *testing.T) {
 
 func TestShortOutageNotWritten(t *testing.T) {
 	p := newPKI(t)
-	c := fake.NewClientset(node("edge-1", corev1.NodeCondition{Type: ConditionEdgeConnected, Status: corev1.ConditionTrue}))
+	c := fake.NewClientset(node("edge-1", corev1.NodeCondition{Type: ConditionEdgeConnected, Status: corev1.ConditionTrue, Reason: ReasonTunnelUp}))
 	a := condHub(t, p, "core-a", c, time.Hour)
 	s := nodeEdge(t, p, a, "edge-1")
 	s.Close()
-	eventually(t, func() bool { return !a.held("edge-1") })
+	eventually(t, func() bool { return !held(a, "edge-1") })
 	nodeEdge(t, p, a, "edge-1")
 	time.Sleep(4 * debounce)
 	if patches(c) != 0 {
@@ -155,45 +161,31 @@ func TestHubGoneUnheldWrittenByResponsible(t *testing.T) {
 		cond := edgeConnected(c, "edge-1")
 		return cond != nil && cond.Status == corev1.ConditionFalse
 	})
-	if testutilCount(b, "edge-1") != 1 || metric(b.m.NodeTunnelUp.WithLabelValues("edge-1")) != 0 {
+	if nodeSeries(b) != 1 || metric(b.m.NodeTunnelUp.WithLabelValues("edge-1")) != 0 {
 		t.Fatal("responsible hub does not report the node down")
 	}
 }
 
-type stubState struct{ local, remote, resp bool }
+type stubState role
 
-func (s stubState) holdsLocal(string) bool { return s.local }
-func (s stubState) held(string) bool       { return s.remote || s.local }
-func (s stubState) responsible() bool      { return s.resp }
-func (s stubState) reportUnheld(string)    {}
+func (s stubState) role(string) role { return role(s) }
+func (s stubState) lowest() bool     { return role(s) == roleUnheld }
 
-func stubWriter(c *fake.Clientset, s stubState, autonomy time.Duration) *ConditionWriter {
-	w := &ConditionWriter{Client: c, Autonomy: autonomy, Logger: quiet}
-	w.start(s)
+func stubWriter(t *testing.T, c *fake.Clientset, r role, w *ConditionWriter) *ConditionWriter {
+	w.Client = c
+	w.start(stubState(r), quiet)
+	t.Cleanup(w.stop)
 	return w
 }
 
 func TestReconcileSkips(t *testing.T) {
 	ctx := context.Background()
-	for name, s := range map[string]stubState{"held elsewhere": {remote: true, resp: true}, "not responsible": {}} {
-		c := fake.NewClientset(node("edge-1"))
-		if err := stubWriter(c, s, time.Hour).reconcile(ctx, "edge-1"); err != nil || len(c.Actions()) != 0 {
-			t.Errorf("%s: %v, %d calls", name, err, len(c.Actions()))
-		}
+	c := fake.NewClientset(node("edge-1"))
+	if _, err := stubWriter(t, c, roleNone, &ConditionWriter{}).reconcile(ctx, "edge-1"); err != nil || len(c.Actions()) != 0 {
+		t.Errorf("not ours: %v, %d calls", err, len(c.Actions()))
 	}
-	c := fake.NewClientset()
-	if err := stubWriter(c, stubState{local: true}, time.Hour).reconcile(ctx, "gone"); err != nil || patches(c) != 0 {
+	if _, err := stubWriter(t, c, roleHolder, &ConditionWriter{}).reconcile(ctx, "gone"); err != nil || patches(c) != 0 {
 		t.Errorf("missing node: %v", err)
-	}
-}
-
-func TestReconcileGetError(t *testing.T) {
-	c := fake.NewClientset()
-	c.PrependReactor("get", "nodes", func(k8stesting.Action) (bool, runtime.Object, error) {
-		return true, nil, errors.New("boom")
-	})
-	if err := stubWriter(c, stubState{local: true}, time.Hour).reconcile(context.Background(), "edge-1"); err == nil {
-		t.Fatal("error swallowed")
 	}
 }
 
@@ -201,73 +193,81 @@ func TestReconcileExpiredOutage(t *testing.T) {
 	old := metav1.NewTime(time.Now().Add(-48 * time.Hour).Truncate(time.Second))
 	c := fake.NewClientset(node("edge-1", corev1.NodeCondition{Type: ConditionEdgeConnected,
 		Status: corev1.ConditionFalse, Reason: ReasonAutonomous, LastTransitionTime: old}))
-	w := stubWriter(c, stubState{resp: true}, 24*time.Hour)
-	if err := w.reconcile(context.Background(), "edge-1"); err != nil {
-		t.Fatal(err)
+	w := stubWriter(t, c, roleUnheld, &ConditionWriter{})
+	for range 2 { // the second finds it expired already
+		if again, err := w.reconcile(context.Background(), "edge-1"); err != nil || again != 0 {
+			t.Fatal(again, err)
+		}
 	}
 	cond := edgeConnected(c, "edge-1")
-	if cond.Reason != ReasonAutonomyExpired || !cond.LastTransitionTime.Equal(&old) {
-		t.Fatalf("%+v", cond)
-	}
-	// Already expired: nothing more to write.
-	if err := w.reconcile(context.Background(), "edge-1"); err != nil || patches(c) != 1 {
-		t.Fatalf("rewritten: %v, %d", err, patches(c))
+	if cond.Reason != ReasonAutonomyExpired || !cond.LastTransitionTime.Equal(&old) || patches(c) != 1 {
+		t.Fatalf("%+v, %d patches", cond, patches(c))
 	}
 }
 
 func TestReconcileAutonomousNotRewritten(t *testing.T) {
 	c := fake.NewClientset(node("edge-1", corev1.NodeCondition{Type: ConditionEdgeConnected,
 		Status: corev1.ConditionFalse, Reason: ReasonAutonomous, LastTransitionTime: metav1.Now()}))
-	w := stubWriter(c, stubState{resp: true}, time.Hour)
-	defer w.stop()
-	if err := w.reconcile(context.Background(), "edge-1"); err != nil || patches(c) != 0 {
+	again, err := stubWriter(t, c, roleUnheld, &ConditionWriter{Autonomy: time.Hour}).reconcile(context.Background(), "edge-1")
+	if err != nil || patches(c) != 0 {
 		t.Fatalf("rewritten: %v, %d", err, patches(c))
 	}
-	w.mu.Lock()
-	pending := w.timers["edge-1"] != nil
-	w.mu.Unlock()
-	if !pending {
-		t.Fatal("expiry not scheduled")
+	if again < 59*time.Minute || again > 61*time.Minute {
+		t.Fatalf("expiry in %v", again)
+	}
+}
+
+func TestConditionWriteRetried(t *testing.T) {
+	c := fake.NewClientset(node("edge-1"))
+	var fails atomic.Int32
+	c.PrependReactor("*", "nodes", func(k8stesting.Action) (bool, runtime.Object, error) {
+		if fails.Add(1) <= 3 {
+			return true, nil, errors.New("apiserver down")
+		}
+		return false, nil, nil
+	})
+	stubWriter(t, c, roleHolder, &ConditionWriter{Debounce: time.Millisecond}).changed("edge-1")
+	eventually(t, edgeIs(c, "edge-1", corev1.ConditionTrue))
+}
+
+func TestResyncCorrectsWhatNoHubSaw(t *testing.T) {
+	up := corev1.NodeCondition{Type: ConditionEdgeConnected, Status: corev1.ConditionTrue}
+	c := fake.NewClientset(node("edge-1", up), node("core-a")) // edge-1 was lost while no hub ran
+	stubWriter(t, c, roleUnheld, &ConditionWriter{Resync: 20 * time.Millisecond})
+	eventually(t, edgeIs(c, "edge-1", corev1.ConditionFalse))
+	if edgeConnected(c, "core-a") != nil {
+		t.Fatal("condition written on a node that is no edge")
+	}
+
+	c = fake.NewClientset(node("edge-1", up))
+	stubWriter(t, c, roleNone, &ConditionWriter{Resync: time.Millisecond})
+	time.Sleep(20 * time.Millisecond)
+	if len(c.Actions()) != 0 {
+		t.Fatal("another hub's nodes listed")
 	}
 }
 
 func TestConditionWriterStop(t *testing.T) {
 	c := fake.NewClientset(node("edge-1"))
-	w := &ConditionWriter{Client: c, Debounce: time.Millisecond, Logger: quiet}
-	w.start(stubState{local: true})
-	if w.Autonomy != 24*time.Hour {
-		t.Fatalf("default autonomy %v", w.Autonomy)
-	}
+	w := stubWriter(t, c, roleHolder, &ConditionWriter{Debounce: 5 * time.Millisecond})
 	w.changed("edge-1")
 	w.stop()
 	w.changed("edge-1")
-	time.Sleep(20 * time.Millisecond)
-	if patches(c) != 0 {
+	time.Sleep(30 * time.Millisecond)
+	if len(c.Actions()) != 0 {
 		t.Fatal("written after stop")
 	}
 }
 
-func TestConditionWriterDebounceResets(t *testing.T) {
+func TestDebounceRestartsOnEachChange(t *testing.T) {
 	c := fake.NewClientset(node("edge-1"))
-	var mu sync.Mutex
-	gets := 0
-	c.PrependReactor("get", "nodes", func(k8stesting.Action) (bool, runtime.Object, error) {
-		mu.Lock()
-		gets++
-		mu.Unlock()
-		return false, nil, nil
-	})
-	w := &ConditionWriter{Client: c, Debounce: 40 * time.Millisecond, Logger: quiet}
-	w.start(stubState{local: true})
-	defer w.stop()
+	w := stubWriter(t, c, roleHolder, &ConditionWriter{Debounce: 200 * time.Millisecond})
 	for range 5 {
 		w.changed("edge-1")
-		time.Sleep(10 * time.Millisecond)
+		time.Sleep(60 * time.Millisecond)
+	}
+	if len(c.Actions()) != 0 {
+		t.Fatal("reconciled before the state held")
 	}
 	eventually(t, func() bool { return patches(c) == 1 })
-	mu.Lock()
-	defer mu.Unlock()
-	if gets != 1 {
-		t.Fatalf("reconciled %d times for one settled change", gets)
-	}
 }

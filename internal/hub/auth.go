@@ -29,6 +29,14 @@ type Identity struct {
 	Bootstrap bool
 }
 
+// kind labels the tunnel in metrics.
+func (id Identity) kind() string {
+	if id.Bootstrap {
+		return "bootstrap"
+	}
+	return "node"
+}
+
 // ErrUnauthenticated is returned for a tunnel without acceptable credentials.
 var ErrUnauthenticated = errors.New("unauthenticated")
 
@@ -62,9 +70,6 @@ func nodeFromCert(c *x509.Certificate) (Identity, error) {
 }
 
 func (a *Authenticator) reviewBootstrapToken(ctx context.Context, tok string) (Identity, error) {
-	if a.Client == nil {
-		return Identity{}, fmt.Errorf("%w: bootstrap tokens not accepted", ErrUnauthenticated)
-	}
 	tr, err := a.Client.AuthenticationV1().TokenReviews().Create(ctx,
 		&authnv1.TokenReview{Spec: authnv1.TokenReviewSpec{Token: tok}}, metav1.CreateOptions{})
 	if err != nil {

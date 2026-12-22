@@ -56,27 +56,16 @@ func sessions(t *testing.T) (client, server *yamux.Session) {
 
 // serveEcho admits streams for target "echo" and echoes them; refuses others.
 func serveEcho(s *yamux.Session) {
-	for {
-		st, err := s.AcceptStream()
-		if err != nil {
+	_ = Serve(s, func(h Header, st net.Conn) {
+		defer st.Close()
+		if h.Target != "echo" {
+			Refuse(st, "no "+h.Target)
 			return
 		}
-		go func() {
-			h, err := ReadHeader(st)
-			if err != nil {
-				st.Close()
-				return
-			}
-			if h.Target != "echo" {
-				Refuse(st, "no "+h.Target)
-				return
-			}
-			if Admit(st) == nil {
-				_, _ = io.Copy(st, st)
-			}
-			st.Close()
-		}()
-	}
+		if Admit(st) == nil {
+			_, _ = io.Copy(st, st)
+		}
+	})
 }
 
 func TestOpenAdmitAndRefuse(t *testing.T) {
@@ -201,5 +190,92 @@ func TestSpliceNilCounters(t *testing.T) {
 	buf := make([]byte, 1)
 	if _, err := io.ReadFull(b2, buf); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestSpliceEndsBlockedStream(t *testing.T) {
+	c, s := sessions(t)
+	go func() { // admits, then neither sends nor closes
+		_ = Serve(s, func(_ Header, st net.Conn) { _ = Admit(st) })
+	}()
+	st, err := Open(context.Background(), c, Header{Target: "x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	local, far := net.Pipe()
+	done := make(chan struct{})
+	go func() { Splice(far, st, nil, nil); close(done) }()
+	local.Close()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("splice waits for a stream its other side ended")
+	}
+}
+
+func TestOpenCancelled(t *testing.T) {
+	c, s := sessions(t)
+	go func() { _ = Serve(s, func(Header, net.Conn) {}) }() // never replies
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(20*time.Millisecond, cancel)
+	start := time.Now()
+	if _, err := Open(ctx, c, Header{Target: "x"}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("got %v", err)
+	}
+	if time.Since(start) > 2*time.Second {
+		t.Fatal("cancel not honoured")
+	}
+}
+
+func TestRefuseLongReason(t *testing.T) {
+	c, s := sessions(t)
+	go func() { _ = Serve(s, func(_ Header, st net.Conn) { Refuse(st, strings.Repeat("\x00", 2*maxFrame)) }) }()
+	if _, err := Open(context.Background(), c, Header{Target: "x"}); !errors.Is(err, ErrRefused) {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestRelay(t *testing.T) {
+	ctx := context.Background()
+	c, s := sessions(t)
+	near, far := net.Pipe()
+	defer far.Close()
+	go func() {
+		_ = Serve(s, func(h Header, st net.Conn) {
+			_, _ = Relay(ctx, st, func(ctx context.Context) (net.Conn, error) {
+				if _, ok := ctx.Deadline(); !ok {
+					t.Error("dial not bounded")
+				}
+				if h.Target == "bad" {
+					return nil, errors.New("next hop down")
+				}
+				return near, nil
+			})
+		})
+	}()
+	if _, err := Open(ctx, c, Header{Target: "bad"}); !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "next hop down") {
+		t.Fatalf("got %v", err)
+	}
+	if _, err := Open(ctx, c, Header{Target: "good"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRetry(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	tries, downs := 0, 0
+	Retry(ctx, Backoff{Min: time.Millisecond, Max: 2 * time.Millisecond}, func(context.Context) error {
+		if tries++; tries == 4 {
+			cancel()
+		}
+		return errors.New("down")
+	}, func(err error, d time.Duration) {
+		if downs++; err == nil || d > 2*time.Millisecond {
+			t.Errorf("down told %v, %v", err, d)
+		}
+	})
+	if tries != 4 || downs != 3 {
+		t.Fatalf("%d tries, %d downs", tries, downs)
 	}
 }

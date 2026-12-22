@@ -64,10 +64,6 @@ func run(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	go func() { _ = tc.Run(ctx) }()
-	err = passthrough.Serve(ctx, ln, &passthrough.Upstream{Tunnel: tc}, log)
-	if errors.Is(err, context.Canceled) {
-		return nil
-	}
-	return err
+	go tc.Run(ctx)
+	return passthrough.Serve(ctx, ln, &passthrough.Upstream{Tunnel: tc}, log)
 }

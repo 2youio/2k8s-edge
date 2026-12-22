@@ -3,6 +3,9 @@ package hub
 import (
 	"context"
 	"crypto/tls"
+	"encoding/json"
+	"errors"
+	"io"
 	"net"
 	"testing"
 	"time"
@@ -24,9 +27,14 @@ func mesh(hubs ...*testHub) {
 
 func holderIs(h *testHub, node, want string) func() bool {
 	return func() bool {
-		got, _, ok := h.reg_().Holder(node)
+		got, ok := h.reg.Holder(node)
 		return ok && got == want
 	}
+}
+
+func held(h *testHub, node string) bool {
+	_, ok := h.reg.Holder(node)
+	return ok
 }
 
 func TestEveryHubKnowsTheHolder(t *testing.T) {
@@ -38,7 +46,7 @@ func TestEveryHubKnowsTheHolder(t *testing.T) {
 	for _, h := range []*testHub{a, b, c} {
 		eventually(t, holderIs(h, "edge-early", "core-a"))
 		eventually(t, holderIs(h, "edge-late", "core-b"))
-		eventually(t, func() bool { return metric(h.m.Peers) == 2 })
+		eventually(t, func() bool { return h.peerCount(t) == 2 })
 	}
 }
 
@@ -48,7 +56,7 @@ func TestStreamThroughPeer(t *testing.T) {
 	mesh(a, b)
 	nodeEdge(t, p, a, "edge-0001")
 	eventually(t, holderIs(b, "edge-0001", "core-a"))
-	eventually(t, func() bool { return b.peers["core-a"] != nil && b.peers["core-a"].session() != nil })
+	eventually(t, func() bool { return peerSession(b, "core-a") != nil })
 
 	c, err := b.DialNode(context.Background(), "edge-0001", tunnel.TargetKubelet)
 	if err != nil {
@@ -65,15 +73,15 @@ func TestForwardToUnheldNodeRefused(t *testing.T) {
 	p := newPKI(t)
 	a, b := startHub(t, p, "core-a", hubOpts{}), startHub(t, p, "core-b", hubOpts{})
 	mesh(a, b)
-	eventually(t, func() bool { return b.peers["core-a"] != nil && b.peers["core-a"].session() != nil })
-	_, err := tunnel.Open(context.Background(), b.peers["core-a"].session(),
+	eventually(t, func() bool { return peerSession(b, "core-a") != nil })
+	_, err := tunnel.Open(context.Background(), peerSession(b, "core-a"),
 		tunnel.Header{Target: tunnel.TargetKubelet, Node: "edge-9"})
 	if err == nil {
 		t.Fatal("forward to an unheld node admitted")
 	}
 	// The edge refuses the target: the forward is refused too.
 	nodeEdge(t, p, a, "edge-1")
-	if _, err := tunnel.Open(context.Background(), b.peers["core-a"].session(),
+	if _, err := tunnel.Open(context.Background(), peerSession(b, "core-a"),
 		tunnel.Header{Target: "shell", Node: "edge-1"}); err == nil {
 		t.Fatal("refused edge target admitted")
 	}
@@ -98,13 +106,13 @@ func TestTwoClaimsLaterConnectWins(t *testing.T) {
 	eventually(t, holderIs(b, "edge-0001", "core-a"))
 	nodeEdge(t, p, b, "edge-0001") // reconnected to b before a noticed
 
-	eventually(t, func() bool { return closed(old) })
+	eventually(t, func() bool { return old.IsClosed() })
 	for _, h := range []*testHub{a, b} {
 		eventually(t, holderIs(h, "edge-0001", "core-b"))
 	}
 	eventually(t, func() bool { return metric(a.m.Disconnects.WithLabelValues(reasonSuperseded)) == 1 })
-	eventually(t, func() bool { return a.reg_().Conflicts() == 0 && b.reg_().Conflicts() == 0 })
-	if got := testutilCount(a, "edge-0001"); got != 0 {
+	eventually(t, func() bool { return a.reg.Conflicts() == 0 && b.reg.Conflicts() == 0 })
+	if got := nodeSeries(a); got != 0 {
 		t.Fatalf("loser still reports the node: %d series", got)
 	}
 	if metric(b.m.NodeTunnelUp.WithLabelValues("edge-0001")) != 1 {
@@ -119,9 +127,9 @@ func TestPeerLeavingTakesItsClaims(t *testing.T) {
 	nodeEdge(t, p, a, "edge-0001")
 	eventually(t, holderIs(b, "edge-0001", "core-a"))
 	a.Close()
-	eventually(t, func() bool { return !b.held("edge-0001") })
-	eventually(t, func() bool { return metric(b.m.Peers) == 0 })
-	if !b.responsible() {
+	eventually(t, func() bool { return !held(b, "edge-0001") })
+	eventually(t, func() bool { return b.peerCount(t) == 0 })
+	if !b.lowest() {
 		t.Fatal("last hub not responsible")
 	}
 }
@@ -133,14 +141,14 @@ func TestSetPeersDropsRemoved(t *testing.T) {
 	nodeEdge(t, p, a, "edge-0001")
 	eventually(t, holderIs(b, "edge-0001", "core-a"))
 	a.SetPeers(nil)
-	eventually(t, func() bool { return !b.held("edge-0001") })
+	eventually(t, func() bool { return !held(b, "edge-0001") })
 	a.SetPeers([]Peer{b.peer(), a.peer()}) // itself is ignored
 	eventually(t, holderIs(b, "edge-0001", "core-a"))
 	if len(a.peers) != 1 {
 		t.Fatalf("peers %v", a.peers)
 	}
 	a.SetPeers([]Peer{{Name: "core-b", Addr: "127.0.0.1:1"}}) // moved: reconnect to the new address
-	eventually(t, func() bool { return !b.held("edge-0001") })
+	eventually(t, func() bool { return !held(b, "edge-0001") })
 }
 
 func TestReleaseReachesPeers(t *testing.T) {
@@ -150,71 +158,64 @@ func TestReleaseReachesPeers(t *testing.T) {
 	s := nodeEdge(t, p, a, "edge-0001")
 	eventually(t, holderIs(b, "edge-0001", "core-a"))
 	s.Close()
-	eventually(t, func() bool { return !b.held("edge-0001") })
+	eventually(t, func() bool { return !held(b, "edge-0001") })
 }
 
-func TestSlowPeerResyncs(t *testing.T) {
-	p := newPKI(t)
-	a, b := startHub(t, p, "core-a", hubOpts{}), startHub(t, p, "core-b", hubOpts{})
-	mesh(a, b)
-	eventually(t, func() bool { return metric(b.m.Peers) == 1 })
-	// Overflow a's queue to b: the subscription is closed and a resyncs.
-	a.mu.Lock()
-	for i := 0; i < 100*subQueue && len(a.subs) > 0; i++ {
-		a.broadcastLocked(peerMsg{Type: msgRelease, Node: "x"})
+// rawPeer opens a control stream to h as a hand-driven peer.
+func rawPeer(t *testing.T, h *testHub) (*json.Encoder, net.Conn) {
+	t.Helper()
+	conn, err := net.Dial("tcp", h.peerAddr)
+	if err != nil {
+		t.Fatal(err)
 	}
-	n := len(a.subs)
-	a.mu.Unlock()
-	if n != 0 {
-		t.Fatalf("subscription kept: %d", n)
+	s, err := tunnel.ClientSession(conn)
+	if err != nil {
+		t.Fatal(err)
 	}
-	nodeEdge(t, p, a, "edge-0001")
-	eventually(t, holderIs(b, "edge-0001", "core-a"))
+	t.Cleanup(func() { s.Close() })
+	c, err := tunnel.Open(context.Background(), s, tunnel.Header{Target: tunnel.TargetControl})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return json.NewEncoder(c), c
 }
 
 func TestBadPeerHello(t *testing.T) {
 	p := newPKI(t)
 	a := startHub(t, p, "core-a", hubOpts{})
-	conn, err := net.Dial("tcp", a.peerAddr)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s, _ := tunnel.ClientSession(conn)
-	defer s.Close()
-	for _, hello := range []peerMsg{{Type: msgClaim, Hub: "x"}, {Type: msgSync}, {Type: msgSync, Hub: "core-a"}} {
-		c, err := tunnel.Open(context.Background(), s, tunnel.Header{Target: tunnel.TargetControl})
-		if err != nil {
-			t.Fatal(err)
-		}
-		_ = jsonEncode(c, hello)
-		buf := make([]byte, 1)
+	for _, hello := range []peerMsg{{Node: "x", Since: time.Now()}, {Hub: "core-a"}} {
+		enc, c := rawPeer(t, a)
+		_ = enc.Encode(hello)
 		_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
-		if _, err := c.Read(buf); err == nil {
-			t.Fatalf("hello %+v kept open", hello)
+		if _, err := c.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+			t.Fatalf("hello %+v kept open: %v", hello, err)
 		}
 	}
-	if metric(a.m.Peers) != 0 {
+	if a.peerCount(t) != 0 {
 		t.Fatal("bad hello counted as peer")
 	}
 }
 
-func TestUnknownPeerMessageIgnored(t *testing.T) {
+func TestPeerJoiningAgainReplacesItsClaims(t *testing.T) {
 	p := newPKI(t)
 	a := startHub(t, p, "core-a", hubOpts{})
-	conn, _ := net.Dial("tcp", a.peerAddr)
-	s, _ := tunnel.ClientSession(conn)
-	defer s.Close()
-	c, err := tunnel.Open(context.Background(), s, tunnel.Header{Target: tunnel.TargetControl})
-	if err != nil {
-		t.Fatal(err)
-	}
-	since := time.Now()
-	_ = jsonEncode(c, peerMsg{Type: msgSync, Hub: "core-z"})
-	_ = jsonEncode(c, peerMsg{Type: "gossip"})
-	_ = jsonEncode(c, peerMsg{Type: msgClaim, Node: "edge-1", Since: since})
+	old, oldConn := rawPeer(t, a)
+	_ = old.Encode(peerMsg{Hub: "core-z"})
+	_ = old.Encode(peerMsg{Node: "edge-1", Since: time.Now()})
 	eventually(t, holderIs(a, "edge-1", "core-z"))
-	_ = jsonEncode(c, peerMsg{Type: msgRelease, Node: "edge-1", Since: since})
-	eventually(t, func() bool { return !a.held("edge-1") })
+
+	again, _ := rawPeer(t, a) // before a noticed that the old connection is dead
+	_ = again.Encode(peerMsg{Hub: "core-z"})
+	eventually(t, func() bool { return !held(a, "edge-1") })
+	_ = again.Encode(peerMsg{Node: "edge-2", Since: time.Now()})
+	eventually(t, holderIs(a, "edge-2", "core-z"))
+	oldConn.Close()
+	time.Sleep(50 * time.Millisecond)
+	if !held(a, "edge-2") || a.peerCount(t) != 1 {
+		t.Fatal("the old connection's end dropped the new one's claims")
+	}
+	_ = again.Encode(peerMsg{Node: "edge-2"})
+	eventually(t, func() bool { return !held(a, "edge-2") })
 }
 
 func TestServePeersStopsOnClose(t *testing.T) {
@@ -251,9 +252,8 @@ func TestServePeersListenerError(t *testing.T) {
 func TestPeerMutualTLS(t *testing.T) {
 	p := newPKI(t)
 	dir := t.TempDir()
-	peer := p.hubCA.Issue(t, tunneltest.Leaf{CN: PeerServerName, DNS: []string{PeerServerName}})
-	srvCfg, cliCfg, err := PeerTLS(tunneltest.Write(t, dir, "p.crt", peer.CertPEM),
-		tunneltest.Write(t, dir, "p.key", peer.KeyPEM), tunneltest.Write(t, dir, "ca.crt", p.hubCA.PEM))
+	cert, key := p.hubCA.Issue(t, tunneltest.Localhost(PeerServerName)).Write(t, dir, "peer")
+	srvCfg, cliCfg, err := PeerTLS(cert, key, tunneltest.Write(t, dir, "ca.crt", p.hubCA.PEM))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -7,13 +7,15 @@ import (
 	"os"
 	"strings"
 
+	certutil "k8s.io/client-go/util/cert"
+
 	"github.com/2youio/2k8s-edge/internal/tunnel"
 )
 
 // TunnelTLS trusts the hub CA and presents the kubelet's client certificate
 // (certFile, keyFile; reread when rotated) once it exists, none before.
 func TunnelTLS(hubCAFile, certFile, keyFile string) (*tls.Config, error) {
-	pool, err := tunnel.LoadCAPool(hubCAFile)
+	pool, err := certutil.NewPool(hubCAFile)
 	if err != nil {
 		return nil, err
 	}

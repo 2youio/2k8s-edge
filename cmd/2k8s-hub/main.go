@@ -17,6 +17,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/clientcmd"
 
@@ -68,7 +69,14 @@ func run(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	rc.QPS, rc.Burst = 50, 100 // each reconnect of an edge costs a Node read
+	rc.ContentType = runtime.ContentTypeProtobuf
 	client, err := kubernetes.NewForConfig(rc)
+	if err != nil {
+		return err
+	}
+	// Its own rate limit: joins must not wait behind the Node reads.
+	authClient, err := kubernetes.NewForConfig(rc)
 	if err != nil {
 		return err
 	}
@@ -83,19 +91,17 @@ func run(ctx context.Context, args []string) error {
 
 	reg := prometheus.NewRegistry()
 	reg.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
-	var h *hub.Hub
-	metrics := hub.NewMetrics(reg, func() int { return h.Registry().Conflicts() })
 	var d net.Dialer
 	peerDialer := &tls.Dialer{Config: peerClientTLS}
-	h = hub.New(hub.Config{
+	h := hub.New(hub.Config{
 		Name:          *name,
-		Auth:          &hub.Authenticator{Client: client},
+		Auth:          &hub.Authenticator{Client: authClient},
 		DialAPIServer: func(ctx context.Context) (net.Conn, error) { return d.DialContext(ctx, "tcp", *apiserver) },
 		DialPeer: func(ctx context.Context, addr string) (net.Conn, error) {
 			return peerDialer.DialContext(ctx, "tcp", addr)
 		},
-		Conditions: &hub.ConditionWriter{Client: client, Debounce: *debounce, Autonomy: *autonomy, Logger: log},
-		Metrics:    metrics,
+		Conditions: &hub.ConditionWriter{Client: client, Debounce: *debounce, Autonomy: *autonomy},
+		Registerer: reg,
 		Logger:     log,
 	})
 	defer h.Close()
@@ -123,19 +129,14 @@ func run(ctx context.Context, args []string) error {
 		return err
 	}
 	go func() { errc <- h.ServePeers(pln) }()
-	go func() {
-		// nil means ctx ended: the drain below must still run.
-		if err := hub.WatchPeers(ctx, client, *namespace, *peerService, *peerPort, h.SetPeers); err != nil {
-			errc <- err
-		}
-	}()
+	// Peers matter while draining too, so ctx does not end their discovery.
+	watchCtx, stopWatch := context.WithCancel(context.Background())
+	defer stopWatch()
+	go func() { errc <- hub.WatchPeers(watchCtx, client, *namespace, *peerService, *peerPort, h.SetPeers) }()
 
 	select {
 	case <-ctx.Done():
-	case err = <-errc:
-		if errors.Is(err, http.ErrServerClosed) {
-			err = nil
-		}
+	case err := <-errc:
 		return err
 	}
 	log.Info("stopping")

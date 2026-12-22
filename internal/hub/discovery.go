@@ -14,6 +14,7 @@ import (
 	"k8s.io/client-go/informers"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/cache"
+	"k8s.io/utils/ptr"
 )
 
 // WatchPeers calls set with the ready endpoints of the headless Service
@@ -47,35 +48,23 @@ func WatchPeers(ctx context.Context, client kubernetes.Interface, namespace, ser
 		return err
 	}
 	f.Start(ctx.Done())
-	f.WaitForCacheSync(ctx.Done())
 	<-ctx.Done()
 	f.Shutdown()
 	return nil
 }
 
-// PeersFromSlices lists the ready endpoints of slices, named by node, sorted.
+// PeersFromSlices lists the ready endpoints of slices, by node name.
 // Terminating ones count too: a draining hub still holds tunnels.
 func PeersFromSlices(eps []*discoveryv1.EndpointSlice, port int) []Peer {
-	seen := map[string]bool{}
 	var out []Peer
 	for _, s := range eps {
 		for _, e := range s.Endpoints {
-			ready := e.Conditions.Ready == nil || *e.Conditions.Ready
-			terminating := e.Conditions.Terminating != nil && *e.Conditions.Terminating
-			if len(e.Addresses) == 0 || !(ready || terminating) {
-				continue
+			up := ptr.Deref(e.Conditions.Ready, true) || ptr.Deref(e.Conditions.Terminating, false)
+			if up && len(e.Addresses) > 0 && ptr.Deref(e.NodeName, "") != "" {
+				out = append(out, Peer{Name: *e.NodeName, Addr: net.JoinHostPort(e.Addresses[0], strconv.Itoa(port))})
 			}
-			name := e.Addresses[0]
-			if e.NodeName != nil && *e.NodeName != "" {
-				name = *e.NodeName
-			}
-			if seen[name] {
-				continue
-			}
-			seen[name] = true
-			out = append(out, Peer{Name: name, Addr: net.JoinHostPort(e.Addresses[0], strconv.Itoa(port))})
 		}
 	}
-	slices.SortFunc(out, func(a, b Peer) int { return cmp.Compare(a.Name, b.Name) })
-	return out
+	slices.SortFunc(out, func(a, b Peer) int { return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.Addr, b.Addr)) })
+	return slices.Compact(out)
 }

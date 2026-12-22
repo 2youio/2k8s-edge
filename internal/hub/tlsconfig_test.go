@@ -10,9 +10,7 @@ import (
 func TestTLSConfigErrors(t *testing.T) {
 	p := newPKI(t)
 	dir := t.TempDir()
-	leaf := p.hubCA.Issue(t, tunneltest.Leaf{CN: "x"})
-	cert := tunneltest.Write(t, dir, "c", leaf.CertPEM)
-	key := tunneltest.Write(t, dir, "k", leaf.KeyPEM)
+	cert, key := p.hubCA.Issue(t, tunneltest.Leaf{CN: "x"}).Write(t, dir, "x")
 	ca := tunneltest.Write(t, dir, "ca", p.hubCA.PEM)
 	missing := filepath.Join(dir, "missing")
 	if _, err := TunnelTLS(cert, key, missing); err == nil {

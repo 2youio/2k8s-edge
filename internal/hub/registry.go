@@ -2,6 +2,7 @@ package hub
 
 import (
 	"maps"
+	"slices"
 	"sync"
 	"time"
 )
@@ -15,8 +16,9 @@ type Registry struct {
 	remote map[string]*remoteHub
 }
 
+// remoteHub is one peer connection's claims; stale once the peer has joined again.
 type remoteHub struct {
-	gen    uint64
+	name   string
 	claims map[string]time.Time
 }
 
@@ -25,116 +27,102 @@ func NewRegistry(self string) *Registry {
 	return &Registry{self: self, local: map[string]time.Time{}, remote: map[string]*remoteHub{}}
 }
 
-// wins reports whether claim (hubA, a) beats (hubB, b): later connect, then lower hub name.
-func wins(hubA string, a time.Time, hubB string, b time.Time) bool {
-	if !a.Equal(b) {
-		return a.After(b)
-	}
-	return hubA < hubB
-}
-
-// SetLocal records this hub's claim on node.
-func (r *Registry) SetLocal(node string, since time.Time) {
+// Claim records that this hub holds node, connected now. The claim is stamped
+// after every other one known, so hubs' clocks need not agree.
+func (r *Registry) Claim(node string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	since := time.Now()
+	if _, last, ok := r.holderLocked(node); ok && !since.After(last) {
+		since = last.Add(time.Nanosecond)
+	}
 	r.local[node] = since
 }
 
-// DeleteLocal drops this hub's claim on node if it is still the one from since.
-func (r *Registry) DeleteLocal(node string, since time.Time) bool {
+// Release drops this hub's claim on node.
+func (r *Registry) Release(node string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if s, ok := r.local[node]; ok && s.Equal(since) {
-		delete(r.local, node)
-		return true
-	}
-	return false
+	delete(r.local, node)
 }
 
-// LocalClaims returns a copy of this hub's claims.
-func (r *Registry) LocalClaims() map[string]time.Time {
+// Local returns this hub's claim on node, zero if it has none.
+func (r *Registry) Local(node string) time.Time {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return maps.Clone(r.local)
+	return r.local[node]
 }
 
-// SyncRemote replaces hub's claims, starting generation gen of its connection.
-func (r *Registry) SyncRemote(hub string, gen uint64, claims map[string]time.Time) {
+// Join starts a connection of peer without claims; it returns the nodes that
+// an earlier connection of the peer claimed.
+func (r *Registry) Join(peer string) (*remoteHub, []string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	c := maps.Clone(claims)
-	if c == nil {
-		c = map[string]time.Time{}
+	var old []string
+	if rh := r.remote[peer]; rh != nil {
+		old = slices.Collect(maps.Keys(rh.claims))
 	}
-	r.remote[hub] = &remoteHub{gen: gen, claims: c}
+	rh := &remoteHub{name: peer, claims: map[string]time.Time{}}
+	r.remote[peer] = rh
+	return rh, old
 }
 
-// ClaimRemote records hub's claim on node, if gen is hub's current connection.
-func (r *Registry) ClaimRemote(hub string, gen uint64, node string, since time.Time) bool {
+// SetRemote records the peer's claim on node, or its release if since is zero.
+func (r *Registry) SetRemote(rh *remoteHub, node string, since time.Time) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	rh := r.remote[hub]
-	if rh == nil || rh.gen != gen {
-		return false
-	}
-	rh.claims[node] = since
-	return true
-}
-
-// ReleaseRemote drops hub's claim on node from since, if gen is current.
-func (r *Registry) ReleaseRemote(hub string, gen uint64, node string, since time.Time) bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	rh := r.remote[hub]
-	if rh == nil || rh.gen != gen {
-		return false
-	}
-	if s, ok := rh.claims[node]; ok && s.Equal(since) {
+	if since.IsZero() {
 		delete(rh.claims, node)
-		return true
+	} else {
+		rh.claims[node] = since
 	}
-	return false
 }
 
-// DropRemote forgets hub if gen is its current connection, returning the nodes it held.
-func (r *Registry) DropRemote(hub string, gen uint64) []string {
+// Leave ends a peer connection, returning the nodes it claimed; none if the
+// peer has joined again meanwhile.
+func (r *Registry) Leave(rh *remoteHub) []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	rh := r.remote[hub]
-	if rh == nil || rh.gen != gen {
+	if r.remote[rh.name] != rh {
 		return nil
 	}
-	delete(r.remote, hub)
-	return keys(rh.claims)
+	delete(r.remote, rh.name)
+	return slices.Collect(maps.Keys(rh.claims))
 }
 
-// Holder returns the hub whose claim on node wins.
-func (r *Registry) Holder(node string) (hub string, since time.Time, ok bool) {
+// Holder returns the hub whose claim on node wins: the later, then the lower-named.
+func (r *Registry) Holder(node string) (hub string, ok bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	hub, _, ok = r.holderLocked(node)
+	return hub, ok
+}
+
+func (r *Registry) holderLocked(node string) (hub string, since time.Time, ok bool) {
 	if s, held := r.local[node]; held {
 		hub, since, ok = r.self, s, true
 	}
 	for name, rh := range r.remote {
-		if s, held := rh.claims[node]; held && (!ok || wins(name, s, hub, since)) {
+		s, held := rh.claims[node]
+		if held && (!ok || s.After(since) || s.Equal(since) && name < hub) {
 			hub, since, ok = name, s, true
 		}
 	}
 	return hub, since, ok
 }
 
-// Hubs returns this hub and every remote hub with a live connection.
+// Hubs returns this hub and every connected peer.
 func (r *Registry) Hubs() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return append(keys(r.remote), r.self)
+	return append(slices.Collect(maps.Keys(r.remote)), r.self)
 }
 
 // Conflicts counts nodes claimed by more than one hub.
 func (r *Registry) Conflicts() int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	seen := map[string]int{}
+	seen := make(map[string]int, len(r.local))
 	for n := range r.local {
 		seen[n]++
 	}
@@ -150,12 +138,4 @@ func (r *Registry) Conflicts() int {
 		}
 	}
 	return c
-}
-
-func keys[V any](m map[string]V) []string {
-	out := make([]string, 0, len(m))
-	for k := range m {
-		out = append(out, k)
-	}
-	return out
 }

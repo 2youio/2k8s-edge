@@ -5,7 +5,6 @@ package passthrough
 import (
 	"context"
 	"crypto/tls"
-	"errors"
 	"log/slog"
 	"net"
 	"net/http"
@@ -45,19 +44,14 @@ func (u *Upstream) Transport(tlsConfig *tls.Config) *http.Transport {
 	}
 }
 
-// Serve forwards every connection accepted on ln to the apiserver until ln is
-// closed or ctx ends.
+// Serve forwards every connection accepted on ln to the apiserver until ctx ends.
 func Serve(ctx context.Context, ln net.Listener, up *Upstream, log *slog.Logger) error {
-	if log == nil {
-		log = slog.Default()
-	}
-	stop := context.AfterFunc(ctx, func() { _ = ln.Close() })
-	defer stop()
+	defer context.AfterFunc(ctx, func() { _ = ln.Close() })()
 	for {
 		c, err := ln.Accept()
 		if err != nil {
-			if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
-				return ctx.Err()
+			if ctx.Err() != nil {
+				return nil
 			}
 			return err
 		}

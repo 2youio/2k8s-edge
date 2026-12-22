@@ -1,12 +1,11 @@
 package hub
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net"
-	"sync"
 	"time"
 
 	"github.com/hashicorp/yamux"
@@ -14,36 +13,12 @@ import (
 	"github.com/2youio/2k8s-edge/internal/tunnel"
 )
 
-// Registry messages a hub sends its peers on the control stream.
-const (
-	msgSync    = "sync"    // first message: the sender's name and all its claims
-	msgClaim   = "claim"   // the sender holds Node since Since
-	msgRelease = "release" // the sender no longer holds Node's tunnel from Since
-)
-
+// peerMsg is one registry message on a control stream. The first names the
+// sending hub; the others give its claim on Node, or its release if Since is zero.
 type peerMsg struct {
-	Type   string               `json:"type"`
-	Hub    string               `json:"hub,omitempty"`
-	Claims map[string]time.Time `json:"claims,omitempty"`
-	Node   string               `json:"node,omitempty"`
-	Since  time.Time            `json:"since,omitzero"`
-}
-
-// subQueue bounds the messages waiting for a slow peer; past it the peer resyncs.
-const subQueue = 16384
-
-type subscription struct{ ch chan peerMsg }
-
-// broadcastLocked queues m for every peer; h.mu must be held.
-func (h *Hub) broadcastLocked(m peerMsg) {
-	for s := range h.subs {
-		select {
-		case s.ch <- m:
-		default:
-			close(s.ch)
-			delete(h.subs, s)
-		}
-	}
+	Hub   string    `json:"hub,omitempty"`
+	Node  string    `json:"node,omitempty"`
+	Since time.Time `json:"since,omitzero"`
 }
 
 // Peer is another hub, as discovered.
@@ -66,19 +41,21 @@ func (h *Hub) SetPeers(peers []Peer) {
 		return
 	}
 	for name, pc := range h.peers {
-		if addr, ok := want[name]; !ok || addr != pc.addr {
+		if want[name] != pc.addr {
 			pc.cancel()
 			delete(h.peers, name)
 		}
 	}
 	for name, addr := range want {
-		if _, ok := h.peers[name]; ok {
+		if h.peers[name] != nil {
 			continue
 		}
 		ctx, cancel := context.WithCancel(h.ctx)
-		pc := &peerClient{h: h, name: name, addr: addr, cancel: cancel}
+		pc := &peerClient{h: h, addr: addr, cancel: cancel, wake: make(chan struct{}, 1)}
 		h.peers[name] = pc
-		go pc.run(ctx)
+		log := h.log.With("peer", name, "addr", addr)
+		go tunnel.Retry(ctx, tunnel.Backoff{Min: 500 * time.Millisecond, Max: 10 * time.Second}, pc.connect,
+			func(err error, d time.Duration) { log.Warn("peer connection down", "err", err, "retry_in", d) })
 	}
 }
 
@@ -86,35 +63,29 @@ func (h *Hub) SetPeers(peers []Peer) {
 // claims there and carries streams we forward to the peer's tunnels.
 type peerClient struct {
 	h      *Hub
-	name   string
 	addr   string
 	cancel context.CancelFunc
-	mu     sync.Mutex
-	sess   *yamux.Session
+	wake   chan struct{}
+
+	// Guarded by h.mu; set while connected.
+	sess  *yamux.Session
+	dirty map[string]struct{} // nodes whose claim the peer has yet to be told
 }
 
-func (pc *peerClient) session() *yamux.Session {
-	pc.mu.Lock()
-	defer pc.mu.Unlock()
-	return pc.sess
+// tellPeersLocked has every peer told this hub's claim on node; h.mu must be held.
+func (h *Hub) tellPeersLocked(node string) {
+	for _, pc := range h.peers {
+		if pc.sess != nil {
+			pc.dirty[node] = struct{}{}
+			pc.wakeUp()
+		}
+	}
 }
 
-func (pc *peerClient) run(ctx context.Context) {
-	bo := tunnel.Backoff{Min: 500 * time.Millisecond, Max: 10 * time.Second}
-	for ctx.Err() == nil {
-		start := time.Now()
-		err := pc.connect(ctx)
-		if ctx.Err() != nil {
-			return
-		}
-		if time.Since(start) > 30*time.Second {
-			bo.Reset()
-		}
-		pc.h.log.Warn("peer connection down", "peer", pc.name, "addr", pc.addr, "err", err)
-		select {
-		case <-ctx.Done():
-		case <-time.After(bo.Next()):
-		}
+func (pc *peerClient) wakeUp() {
+	select {
+	case pc.wake <- struct{}{}:
+	default:
 	}
 }
 
@@ -132,54 +103,53 @@ func (pc *peerClient) connect(ctx context.Context) error {
 		return err
 	}
 	defer sess.Close()
-	stop := context.AfterFunc(ctx, func() { _ = sess.Close() })
-	defer stop()
+	defer context.AfterFunc(ctx, func() { _ = sess.Close() })()
 	ctl, err := tunnel.Open(ctx, sess, tunnel.Header{Target: tunnel.TargetControl})
 	if err != nil {
 		return err
 	}
-	sub := &subscription{ch: make(chan peerMsg, subQueue)}
-	h.mu.Lock()
-	claims := h.reg.LocalClaims()
-	h.subs[sub] = struct{}{}
-	h.mu.Unlock()
-	defer func() {
-		h.mu.Lock()
-		delete(h.subs, sub)
-		h.mu.Unlock()
-	}()
-	enc := json.NewEncoder(ctl)
-	if err := enc.Encode(peerMsg{Type: msgSync, Hub: h.cfg.Name, Claims: claims}); err != nil {
+	w := bufio.NewWriter(ctl)
+	enc := json.NewEncoder(w)
+	if err := enc.Encode(peerMsg{Hub: h.cfg.Name}); err != nil {
 		return err
 	}
-	pc.mu.Lock()
-	pc.sess = sess
-	pc.mu.Unlock()
+
+	h.mu.Lock()
+	pc.sess, pc.dirty = sess, map[string]struct{}{}
+	for node := range h.byNode {
+		pc.dirty[node] = struct{}{}
+	}
+	h.mu.Unlock()
+	pc.wakeUp()
 	defer func() {
-		pc.mu.Lock()
-		pc.sess = nil
-		pc.mu.Unlock()
+		h.mu.Lock()
+		pc.sess, pc.dirty = nil, nil
+		h.mu.Unlock()
 	}()
-	h.log.Info("peer connected", "peer", pc.name)
 	for {
 		select {
 		case <-sess.CloseChan():
 			return errors.New("session closed")
-		case m, ok := <-sub.ch:
-			if !ok {
-				return errors.New("peer too slow, resyncing")
-			}
-			if err := enc.Encode(m); err != nil {
+		case <-pc.wake:
+		}
+		h.mu.Lock()
+		nodes := pc.dirty
+		pc.dirty = map[string]struct{}{}
+		h.mu.Unlock()
+		for node := range nodes {
+			if err := enc.Encode(peerMsg{Node: node, Since: h.reg.Local(node)}); err != nil {
 				return err
 			}
+		}
+		if err := w.Flush(); err != nil {
+			return err
 		}
 	}
 }
 
-// ServePeers accepts peer hubs' connections on ln until it is closed.
+// ServePeers accepts peer hubs' connections on ln until the hub is closed.
 func (h *Hub) ServePeers(ln net.Listener) error {
-	stop := context.AfterFunc(h.ctx, func() { _ = ln.Close() })
-	defer stop()
+	defer context.AfterFunc(h.ctx, func() { _ = ln.Close() })()
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
@@ -198,29 +168,15 @@ func (h *Hub) servePeerConn(conn net.Conn) {
 		_ = conn.Close()
 		return
 	}
-	stop := context.AfterFunc(h.ctx, func() { _ = sess.Close() })
-	defer stop()
 	defer sess.Close()
-	for {
-		st, err := sess.AcceptStream()
-		if err != nil {
+	defer context.AfterFunc(h.ctx, func() { _ = sess.Close() })()
+	_ = tunnel.Serve(sess, func(hd tunnel.Header, st net.Conn) {
+		if hd.Target == tunnel.TargetControl {
+			h.serveControl(st)
 			return
 		}
-		go h.servePeerStream(st)
-	}
-}
-
-func (h *Hub) servePeerStream(st net.Conn) {
-	hd, err := tunnel.ReadHeader(st)
-	if err != nil {
-		_ = st.Close()
-		return
-	}
-	if hd.Target == tunnel.TargetControl {
-		h.serveControl(st)
-		return
-	}
-	h.forwardToEdge(st, hd)
+		h.forwardToEdge(hd, st)
+	})
 }
 
 // serveControl applies a peer's registry messages until its control stream ends,
@@ -231,65 +187,35 @@ func (h *Hub) serveControl(st net.Conn) {
 		return
 	}
 	dec := json.NewDecoder(st)
-	var m peerMsg
-	if err := dec.Decode(&m); err != nil || m.Type != msgSync || m.Hub == "" || m.Hub == h.cfg.Name {
-		h.log.Warn("bad peer hello", "err", err, "hub", m.Hub)
+	var hello peerMsg
+	if err := dec.Decode(&hello); err != nil || hello.Hub == "" || hello.Hub == h.cfg.Name {
+		h.log.Warn("bad peer hello", "err", err, "peer", hello.Hub)
 		return
 	}
-	peer, gen := m.Hub, h.gen.Add(1)
-	h.reg.SyncRemote(peer, gen, m.Claims)
-	h.m.Peers.Inc()
-	h.log.Info("peer joined", "peer", peer, "claims", len(m.Claims))
-	for node := range m.Claims {
-		h.resolve(node)
-	}
+	rh, old := h.reg.Join(hello.Hub)
+	h.settle(old...)
+	h.log.Info("peer joined", "peer", hello.Hub)
 	defer func() {
-		h.m.Peers.Dec()
-		nodes := h.reg.DropRemote(peer, gen)
-		h.log.Info("peer left", "peer", peer, "claims", len(nodes))
-		for _, n := range nodes {
-			h.conditionChanged(n)
-		}
+		nodes := h.reg.Leave(rh)
+		h.log.Info("peer left", "peer", hello.Hub, "claims", len(nodes))
+		h.settle(nodes...)
 	}()
 	for {
-		m = peerMsg{}
-		if err := dec.Decode(&m); err != nil {
+		var m peerMsg
+		if dec.Decode(&m) != nil {
 			return
 		}
-		switch m.Type {
-		case msgClaim:
-			if h.reg.ClaimRemote(peer, gen, m.Node, m.Since) {
-				h.resolve(m.Node)
-			}
-		case msgRelease:
-			if h.reg.ReleaseRemote(peer, gen, m.Node, m.Since) {
-				h.conditionChanged(m.Node)
-			}
-		default:
-			h.log.Warn("unknown peer message", "peer", peer, "type", m.Type)
-		}
+		h.reg.SetRemote(rh, m.Node, m.Since)
+		h.settle(m.Node)
 	}
 }
 
 // forwardToEdge carries a peer's stream to the edge whose tunnel this hub holds.
-func (h *Hub) forwardToEdge(st net.Conn, hd tunnel.Header) {
-	h.mu.Lock()
-	t := h.byNode[hd.Node]
-	h.mu.Unlock()
-	if t == nil {
-		tunnel.Refuse(st, fmt.Sprintf("node %q not held by %s", hd.Node, h.cfg.Name))
-		return
-	}
-	ctx, cancel := context.WithTimeout(h.ctx, tunnel.HandshakeTimeout)
-	edge, err := tunnel.Open(ctx, t.sess, tunnel.Header{Target: hd.Target})
-	cancel()
+func (h *Hub) forwardToEdge(hd tunnel.Header, st net.Conn) {
+	edge, err := tunnel.Relay(h.ctx, st, func(ctx context.Context) (net.Conn, error) {
+		return h.dialLocal(ctx, hd.Node, hd.Target)
+	})
 	if err != nil {
-		tunnel.Refuse(st, err.Error())
-		return
-	}
-	if tunnel.Admit(st) != nil {
-		_ = st.Close()
-		_ = edge.Close()
 		return
 	}
 	h.m.PeerForwards.WithLabelValues("in").Inc()

@@ -2,12 +2,15 @@ package hub
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/hashicorp/yamux"
 
 	"github.com/2youio/2k8s-edge/internal/tunnel"
 	"github.com/2youio/2k8s-edge/internal/tunnel/tunneltest"
@@ -77,14 +80,14 @@ func TestAPIServerUnreachable(t *testing.T) {
 func TestTunnelAuthentication(t *testing.T) {
 	p := newPKI(t)
 	a := startHub(t, p, "core-a", hubOpts{})
-	foreign := tunneltest.NewCA(t, "foreign").Issue(t, tunneltest.Leaf{CN: "system:node:edge-x", Orgs: []string{nodesGroup}}).TLS
+	foreign := tunneltest.NewCA(t, "foreign").Issue(t, tunneltest.NodeLeaf("edge-x")).TLS
 	expired := p.clusterCA.Issue(t, tunneltest.Leaf{CN: "system:node:edge-x", Orgs: []string{nodesGroup},
 		NotAfter: time.Now().Add(-time.Hour)}).TLS
 	notNode := p.clusterCA.Issue(t, tunneltest.Leaf{CN: "admin", Orgs: []string{"system:masters"}}).TLS
 
 	cases := []struct {
 		name  string
-		cert  *tlsCert
+		cert  *tls.Certificate
 		token string
 		want  string
 	}{
@@ -107,7 +110,7 @@ func TestTunnelAuthentication(t *testing.T) {
 	if got := metric(a.m.AuthFailures); got != 4 {
 		t.Fatalf("auth failures %v", got)
 	}
-	if n := len(a.reg_().LocalClaims()); n != 0 {
+	if n := len(a.reg.local); n != 0 {
 		t.Fatalf("claims %d", n)
 	}
 }
@@ -128,7 +131,7 @@ func TestBootstrapTunnel(t *testing.T) {
 	if metric(a.m.Tunnels.WithLabelValues("bootstrap")) != 1 {
 		t.Fatal("bootstrap tunnel not counted")
 	}
-	if n := len(a.reg_().LocalClaims()); n != 0 {
+	if n := len(a.reg.local); n != 0 {
 		t.Fatalf("bootstrap tunnel registered: %d claims", n)
 	}
 	if _, err := a.DialNode(context.Background(), "system:bootstrap:abcdef", tunnel.TargetKubelet); !errors.Is(err, ErrNotConnected) {
@@ -154,12 +157,12 @@ func TestSameNodeAgainReplacesOldTunnel(t *testing.T) {
 	p := newPKI(t)
 	a := startHub(t, p, "core-a", hubOpts{})
 	old := nodeEdge(t, p, a, "edge-0001")
-	_, since, _ := a.reg_().Holder("edge-0001")
+	since := a.reg.Local("edge-0001")
 	nodeEdge(t, p, a, "edge-0001")
-	eventually(t, func() bool { return closed(old) })
+	eventually(t, func() bool { return old.IsClosed() })
 	eventually(t, func() bool { return metric(a.m.Disconnects.WithLabelValues(reasonReplaced)) == 1 })
-	holder, now, ok := a.reg_().Holder("edge-0001")
-	if !ok || holder != "core-a" || !now.After(since) {
+	holder, ok := a.reg.Holder("edge-0001")
+	if now := a.reg.Local("edge-0001"); !ok || holder != "core-a" || !now.After(since) {
 		t.Fatalf("holder %s %v %v", holder, now, ok)
 	}
 	if metric(a.m.NodeTunnelUp.WithLabelValues("edge-0001")) != 1 {
@@ -172,7 +175,7 @@ func TestDisconnectReleasesClaim(t *testing.T) {
 	a := startHub(t, p, "core-a", hubOpts{})
 	s := nodeEdge(t, p, a, "edge-0001")
 	s.Close()
-	eventually(t, func() bool { return !a.held("edge-0001") })
+	eventually(t, func() bool { return !held(a, "edge-0001") })
 	eventually(t, func() bool { return metric(a.m.Disconnects.WithLabelValues(reasonClosed)) == 1 })
 	if metric(a.m.NodeTunnelUp.WithLabelValues("edge-0001")) != 0 {
 		t.Fatal("node not shown down")
@@ -198,7 +201,7 @@ func TestNotFoundPath(t *testing.T) {
 func TestDrain(t *testing.T) {
 	p := newPKI(t)
 	a := startHub(t, p, "core-a", hubOpts{})
-	var sessions []*session
+	var sessions []*yamux.Session
 	for _, n := range []string{"edge-1", "edge-2", "edge-3", "edge-4"} {
 		sessions = append(sessions, nodeEdge(t, p, a, n))
 	}
@@ -236,7 +239,7 @@ func TestDrainContextEndsClosesRest(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	a.Drain(ctx, time.Hour)
-	eventually(t, func() bool { return closed(s1) && closed(s2) })
+	eventually(t, func() bool { return s1.IsClosed() && s2.IsClosed() })
 }
 
 func TestDrainEmpty(t *testing.T) {
@@ -253,6 +256,6 @@ func TestCloseEndsTunnels(t *testing.T) {
 	a := startHub(t, p, "core-a", hubOpts{})
 	s := nodeEdge(t, p, a, "edge-1")
 	a.Close()
-	eventually(t, func() bool { return closed(s) })
+	eventually(t, func() bool { return s.IsClosed() })
 	eventually(t, func() bool { return metric(a.m.Disconnects.WithLabelValues(reasonShutdown)) == 1 })
 }

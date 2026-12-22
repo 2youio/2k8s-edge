@@ -2,8 +2,6 @@ package tunnel
 
 import (
 	"crypto/tls"
-	"crypto/x509"
-	"fmt"
 	"os"
 	"sync"
 	"time"
@@ -39,17 +37,4 @@ func KeyPairLoader(certFile, keyFile string) func() (*tls.Certificate, error) {
 		cached, stamp = &c, now
 		return cached, nil
 	}
-}
-
-// LoadCAPool reads a PEM bundle of CA certificates.
-func LoadCAPool(file string) (*x509.CertPool, error) {
-	b, err := os.ReadFile(file)
-	if err != nil {
-		return nil, err
-	}
-	p := x509.NewCertPool()
-	if !p.AppendCertsFromPEM(b) {
-		return nil, fmt.Errorf("%s: no PEM certificates", file)
-	}
-	return p, nil
 }

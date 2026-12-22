@@ -128,3 +128,24 @@ func Write(t testing.TB, dir, name string, b []byte) string {
 func Localhost(cn string) Leaf {
 	return Leaf{CN: cn, DNS: []string{"localhost", cn}, IPs: []net.IP{net.IPv4(127, 0, 0, 1)}}
 }
+
+// NodeLeaf is the client certificate of a node's kubelet.
+func NodeLeaf(node string) Leaf {
+	return Leaf{CN: "system:node:" + node, Orgs: []string{"system:nodes"}}
+}
+
+// Write writes the certificate and key to dir as name.crt and name.key.
+func (i Issued) Write(t testing.TB, dir, name string) (cert, key string) {
+	t.Helper()
+	return Write(t, dir, name+".crt", i.CertPEM), Write(t, dir, name+".key", i.KeyPEM)
+}
+
+// Eventually fails t unless cond becomes true within 10 seconds.
+func Eventually(t testing.TB, cond func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); !cond(); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("condition not reached")
+		}
+	}
+}
