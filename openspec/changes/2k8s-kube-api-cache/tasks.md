@@ -24,6 +24,7 @@
 
 - [ ] 4.1 Unit tests against envtest's apiserver: each scenario of the spec
 - [ ] 4.2 Ghost test: delete during a cut, reconnect, no row left (the AT-C10-D6 case)
+- [ ] 4.3 Conformance: refused and offline reads, field selectors, Tables, subresources, access reviews and watches sent to a real apiserver and through `2k8s-kube-api`, online and offline; every difference is fixed or listed
 
 ## 5. Live check on dev
 
