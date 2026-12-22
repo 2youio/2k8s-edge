@@ -173,6 +173,38 @@ func TestDefaultRange(t *testing.T) {
 	}
 }
 
+func TestNoDefaultRange(t *testing.T) {
+	bare, sited := edgeNode("n1", ""), edgeNode("n3", "berlin")
+	bare.Spec.Taints = []corev1.Taint{{Key: edgev1.TaintPodCIDRPending, Effect: corev1.TaintEffectNoSchedule}}
+	e := newEnv(t, newSite("berlin", "10.65.0.0/20", 0), newSite("bare", "", 0), bare, edgeNode("n2", "bare"), sited)
+	e.a.DefaultRange = netip.Prefix{}
+	for _, name := range []string{"n1", "n2"} {
+		if got, res := e.allocate(name); got != "" || res.RequeueAfter != time.Minute {
+			t.Fatalf("%s: podCIDR %q, %v", name, got, res)
+		}
+		if ev := <-e.rec.Events; !strings.Contains(ev, "no --default-pod-cidr") {
+			t.Fatalf("event %q", ev)
+		}
+	}
+	if taints := e.node("n1").Spec.Taints; len(taints) != 1 {
+		t.Fatalf("pods may start without a podCIDR: taints %v", taints)
+	}
+	if got, _ := e.allocate("n3"); got != "10.65.0.0/26" {
+		t.Fatalf("node of a Site with a range: %q", got)
+	}
+}
+
+func TestParseRange(t *testing.T) {
+	if p, err := ParseRange("10.64.0.1/16"); err != nil || p != pfx("10.64.0.0/16") {
+		t.Fatalf("%v %v", p, err)
+	}
+	for _, s := range []string{"", "10.64.0.0", "10.64.0.0/27", "fd00::/48"} {
+		if _, err := ParseRange(s); err == nil {
+			t.Errorf("%q accepted", s)
+		}
+	}
+}
+
 func TestSiteNotCreatedYet(t *testing.T) {
 	e := newEnv(t, edgeNode("n1", "berlin"))
 	if got, res := e.allocate("n1"); got != "" || res.RequeueAfter == 0 {

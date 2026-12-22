@@ -95,6 +95,15 @@ func SiteRange(s *edgev1.Site) (netip.Prefix, bool) {
 	return parseIPv4(s.Spec.PodCIDR)
 }
 
+// ParseRange parses a default edge range: IPv4, with room for a node's block.
+func ParseRange(s string) (netip.Prefix, error) {
+	p, ok := parseIPv4(s)
+	if !ok || !fits(p, int(edgev1.DefaultNodeCIDRMaskSize)) {
+		return netip.Prefix{}, fmt.Errorf("%q is not an IPv4 range of /%d or more", s, edgev1.DefaultNodeCIDRMaskSize)
+	}
+	return p, nil
+}
+
 func parseIPv4(s string) (netip.Prefix, bool) {
 	p, err := netip.ParsePrefix(s)
 	if err != nil || !p.Addr().Is4() {

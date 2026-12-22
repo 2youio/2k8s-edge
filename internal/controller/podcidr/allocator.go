@@ -25,7 +25,8 @@ import (
 type Allocator struct {
 	Client   client.Client
 	Recorder events.EventRecorder
-	// DefaultRange serves nodes in no site, or in a Site without a range.
+	// DefaultRange serves nodes in no site, or in a Site without a range. Without one they
+	// get no podCIDR: they keep the pending taint, and an event says why.
 	DefaultRange netip.Prefix
 	Reserved     Reserved
 	// Retry is the requeue interval of a node left without a podCIDR.
@@ -107,6 +108,9 @@ func (a *Allocator) pick(ctx context.Context, n *corev1.Node) (netip.Prefix, str
 			}
 			rng, mask, name, ownRange = r, s.Spec.MaskSize(), "the range of Site "+site, true
 		}
+	}
+	if !rng.IsValid() {
+		return netip.Prefix{}, "the node has no Site with a podCIDR range, and 2k8s-hub has no --default-pod-cidr", nil
 	}
 	var all corev1.NodeList
 	if err := a.Client.List(ctx, &all, client.UnsafeDisableDeepCopy); err != nil {
