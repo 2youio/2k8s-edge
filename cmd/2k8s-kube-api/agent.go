@@ -26,6 +26,7 @@ const (
 	// agentRequestTimeout ends the agent's reads and writes when the tunnel is gone.
 	agentRequestTimeout = 30 * time.Second
 	certPoll            = 5 * time.Second
+	nodeUserPrefix      = "system:node:"
 )
 
 type certLoader = func() (*tls.Certificate, error)
@@ -62,7 +63,7 @@ func rollback(ctx context.Context, args []string) error {
 
 // runAgent runs the node agent until ctx ends, once the kubelet has a certificate.
 func runAgent(ctx context.Context, cfg agentConfig) {
-	node, err := awaitNode(ctx, cfg.cert)
+	node, err := awaitNode(ctx, "node agent", cfg.cert)
 	if err != nil {
 		return // ctx ended
 	}
@@ -87,22 +88,17 @@ func runAgent(ctx context.Context, cfg agentConfig) {
 	wg.Wait()
 }
 
-// awaitNode returns the node's name, the subject of the kubelet's certificate, as soon as
-// there is one: a node that joins has none yet.
-func awaitNode(ctx context.Context, cert certLoader) (node string, err error) {
-	subject := cache.CommonName(cert)
+// awaitNode returns the node's name as soon as the kubelet has a certificate: a node that joins
+// has none yet. who waits is logged.
+func awaitNode(ctx context.Context, who string, cert certLoader) (node string, err error) {
 	logged := false
 	err = wait.PollUntilContextCancel(ctx, certPoll, true, func(context.Context) (bool, error) {
-		cn, err := subject()
-		if err == nil {
-			var ok bool
-			if node, ok = strings.CutPrefix(cn, "system:node:"); ok && node != "" {
-				return true, nil
-			}
-			err = fmt.Errorf("its subject %q is not a node", cn)
+		var err error
+		if node, err = nodeName(cert); err == nil {
+			return true, nil
 		}
 		if !logged {
-			slog.Info("node agent waits for the kubelet's certificate", "err", err)
+			slog.Info(who+" waits for the kubelet's certificate", "err", err)
 		}
 		logged = true
 		return false, nil
@@ -110,22 +106,35 @@ func awaitNode(ctx context.Context, cert certLoader) (node string, err error) {
 	return node, err
 }
 
+// nodeName is the node's name, from the subject of the kubelet's certificate.
+func nodeName(cert certLoader) (string, error) {
+	cn, err := cache.CommonName(cert)()
+	if err != nil {
+		return "", err
+	}
+	node, ok := strings.CutPrefix(cn, nodeUserPrefix)
+	if !ok || node == "" {
+		return "", fmt.Errorf("its subject %q is not a node", cn)
+	}
+	return node, nil
+}
+
 // healthChecks tells the agent how the kubelet and this process are: for the latter, whether
 // a request of the kubelet's gets through to the apiserver and back, and is not answered here.
 func healthChecks(kubeletURL, listen string, cert certLoader) agent.Health {
 	return agent.HTTPHealth{
-		Client: &http.Client{Transport: noCache{&http.Transport{
-			DisableKeepAlives: true,
-			TLSClientConfig: &tls.Config{
-				InsecureSkipVerify: true, // it is this process, on loopback
-				GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
-					return cert()
-				},
-			},
-		}}},
+		Client: &http.Client{Transport: noCache{loopback(cert, false)}},
 		URLs: map[agent.Component]string{
 			agent.Kubelet: kubeletURL,
 			agent.KubeAPI: "https://" + listen + "/version",
 		},
 	}
+}
+
+// loopback is a transport to the local listener as the kubelet.
+func loopback(cert certLoader, keepAlive bool) http.RoundTripper {
+	return cache.KubeletTransport(cert, &http.Transport{
+		DisableKeepAlives: !keepAlive,
+		TLSClientConfig:   &tls.Config{InsecureSkipVerify: true}, // it is this process
+	})
 }

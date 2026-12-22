@@ -23,6 +23,7 @@ import (
 	"github.com/2youio/2k8s-edge/internal/agent"
 	"github.com/2youio/2k8s-edge/internal/kubeapi/cache"
 	"github.com/2youio/2k8s-edge/internal/kubeapi/discovery"
+	"github.com/2youio/2k8s-edge/internal/kubeapi/sitelocal"
 	"github.com/2youio/2k8s-edge/internal/kubeapi/upstream"
 	"github.com/2youio/2k8s-edge/internal/logs"
 	"github.com/2youio/2k8s-edge/internal/tunnel"
@@ -139,11 +140,17 @@ func serve(ctx context.Context, args []string) error {
 		Store:            store,
 		Offline:          func() bool { return tun.DownFor() > offlineAfter },
 		NonResource:      docs.Serve,
+		View:             sitelocal.View{}, // no endpoints, until the node is known
 	})
 	if err != nil {
 		return err
 	}
 	defer c.Close()
+	node, err := nodeName(kubelet)
+	restored := err == nil
+	if restored {
+		restoreSite(c, node)
+	}
 
 	agentCtx, stopAgent := context.WithCancel(ctx)
 	var wg sync.WaitGroup
@@ -154,6 +161,7 @@ func serve(ctx context.Context, args []string) error {
 		})
 	})
 	wg.Go(func() { docs.Run(agentCtx, c) })
+	wg.Go(func() { watchSite(agentCtx, c, ln.Addr().String(), kubelet, restored) })
 	defer wg.Wait()
 	defer stopAgent()
 	srv := &http.Server{Handler: withHealth(c, store, tun), TLSConfig: servingTLS, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}

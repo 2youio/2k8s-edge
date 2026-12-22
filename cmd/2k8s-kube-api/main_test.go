@@ -19,9 +19,11 @@ import (
 
 	authnv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
+	discoveryv1 "k8s.io/api/discovery/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 
@@ -251,6 +253,72 @@ func TestReadsGoThroughTheCache(t *testing.T) {
 	e.start()
 	if _, err := cms.Get(ctx, "a", metav1.GetOptions{}); err != nil {
 		t.Fatalf("after a restart on the same store: %v", err)
+	}
+}
+
+func TestSiteLocalEndpoints(t *testing.T) {
+	e := newEdge(t)
+	node := func(site string) *corev1.Node {
+		return &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "edge-1", Labels: map[string]string{edgev1.LabelSite: site}}}
+	}
+	e.api.Put(node("a"))
+	e.api.Put(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "edge-2"}})
+	slice := &discoveryv1.EndpointSlice{ObjectMeta: metav1.ObjectMeta{Namespace: "apps", Name: "web"}, AddressType: discoveryv1.AddressTypeIPv4}
+	for _, at := range [][2]string{{"edge-1", ""}, {"edge-2", "a"}, {"edge-3", "b"}} {
+		ep := discoveryv1.Endpoint{Addresses: []string{at[0]}, NodeName: &at[0]}
+		if at[1] != "" {
+			ep.Zone = &at[1]
+		}
+		slice.Endpoints = append(slice.Endpoints, ep)
+	}
+	e.api.Put(slice)
+	client := e.client(saToken, nil).DiscoveryV1().EndpointSlices("")
+	shown := func() string {
+		l, err := client.List(t.Context(), metav1.ListOptions{})
+		if err != nil {
+			return err.Error()
+		}
+		var out []string
+		for _, ep := range l.Items[0].Endpoints {
+			out = append(out, ep.Addresses...)
+		}
+		return strings.Join(out, " ")
+	}
+
+	stop := e.start()
+	if got := shown(); got != "" {
+		t.Fatalf("shown before the node is known: %q", got)
+	}
+	e.join()
+	tunneltest.Eventually(t, func() bool { return shown() == "edge-1 edge-2" })
+	list, err := client.List(t.Context(), metav1.ListOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := client.Watch(t.Context(), metav1.ListOptions{ResourceVersion: list.ResourceVersion})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Stop()
+	e.api.Put(node("b"))
+	if ev := <-w.ResultChan(); ev.Type != watch.Modified || len(ev.Object.(*discoveryv1.EndpointSlice).Endpoints) != 2 {
+		t.Fatalf("after the node moved: %+v", ev)
+	}
+	if got := shown(); got != "edge-1 edge-3" {
+		t.Fatalf("after the node moved: %q", got)
+	}
+	for _, r := range e.api.Requests() {
+		if r.User == nodeUser && r.Resource == "nodes" && r.Name != "edge-1" {
+			t.Errorf("reads other Nodes: %s", r)
+		}
+	}
+
+	// Offline after a restart it still knows the site, from the first answer on.
+	stop()
+	e.stopHub()
+	e.start()
+	if got := shown(); got != "edge-1 edge-3" {
+		t.Fatalf("offline after a restart: %q", got)
 	}
 }
 

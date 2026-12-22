@@ -223,6 +223,15 @@ func (t *rotatingTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	return rt.RoundTrip(r)
 }
 
+// CloseIdleConnections is for http.Client's method of that name.
+func (t *rotatingTransport) CloseIdleConnections() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.cur != nil {
+		t.cur.CloseIdleConnections()
+	}
+}
+
 func (t *rotatingTransport) current() (*http.Transport, error) {
 	cert, err := t.load()
 	if err != nil {
