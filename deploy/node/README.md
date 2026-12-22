@@ -5,13 +5,9 @@
 
 ## The cluster, once
 
-- kube-apiserver: `--enable-bootstrap-token-auth`, `--authorization-mode=Node,RBAC`, and the admission
-  plugin `NodeRestriction`. kube-controller-manager: the cluster's signing certificate and key, and
-  `--node-monitor-grace-period=180s`.
-- The namespace `2k8s-edge`, then `deploy/crds`, `deploy/hub`, `deploy/node/rbac.yaml` and
-  `deploy/node/bootstrap-rbac.yaml`. In the DaemonSet set the image, and `--tunnel-names` to the
-  names and addresses in the edges' `HUB_URL`, and that of `--kubelet-proxy-listen` if it is used.
-- The ConfigMap `2k8s-edge/kubelet-config`, with `kubelet-config.yaml` under the key `kubelet`.
+- The flags of its control plane, see [requirements.md](../../docs/requirements.md#control-plane).
+- 2k8s-edge itself, see [install.md](../../docs/install.md). It includes this directory's RBAC and the ConfigMap
+  `2k8s-edge/kubelet-config`, with `kubelet-config.yaml` under the key `kubelet`.
 
 The hubs make their CAs themselves, in the Secrets `2k8s-hub-ca` and `2k8s-kube-api-ca`, and publish
 the certificates in ConfigMaps of the same names, key `ca.crt`. Do not delete these Secrets: the

@@ -2,7 +2,7 @@
 
 | Tag | Workflow | What it publishes |
 |---|---|---|
-| `v<version>` | `release.yaml` | GitHub release with `2k8s-kube-api-<version>-linux-{amd64,arm64}`, `SHA256SUMS` and `2k8s-hub-image.txt`; image `ghcr.io/2youio/2k8s-hub:<version>` |
+| `v<version>` | `release.yaml` | GitHub release with `2k8s-kube-api-<version>-linux-{amd64,arm64}`, `SHA256SUMS`, `2k8s-hub-image.txt` and the manifests that [install.md](install.md) names; image `ghcr.io/2youio/2k8s-hub:<version>` |
 | `kubelet-v<version>` | `kubelet.yaml` | GitHub release with the upstream kubelet as `kubelet-v<version>-linux-{amd64,arm64}`, and `SHA256SUMS` |
 
 A workflow that failed can be run again on the same tag: it finishes the release, and replaces
@@ -11,8 +11,8 @@ binaries on any machine, with the Go version in `.go-version`.
 
 ## What a cluster needs
 
-**The image.** `deploy/hub/daemonset.yaml` has the placeholder `image: 2k8s-hub`. Replace it by the
-line in `2k8s-hub-image.txt`, which has the digest. With kustomize:
+**The image.** The released manifests name it with its digest. In `deploy/` it is the placeholder
+`2k8s-hub`: replace it by the line in `2k8s-hub-image.txt`, with kustomize:
 
 ```yaml
 images:

@@ -1,0 +1,179 @@
+# Installing 2k8s-edge on a cluster
+
+First see [what it needs](requirements.md). A release has:
+
+| File | |
+|---|---|
+| `2k8s-edge-<preset>.yaml` | everything for the core, for `kubeadm` (kind too), `k3s` or `microk8s` |
+| `2k8s-edge-daemonsets.yaml` | CNI config, kube-proxy and DNS of the edge nodes |
+| `2k8s-edge-deploy-<version>.tar.gz` | the sources of both, for kustomize, the files below, and `node/`, with which a host joins |
+| `2k8s-kube-api-<version>-linux-<arch>` | the binary of the edge nodes; `SHA256SUMS` has its sum |
+
+The kubelet is the upstream one, from `dl.k8s.io` or a release `kubelet-v<version>`.
+
+## 1. The control plane
+
+**kubeadm:** nothing.
+
+**k3s**, on every server. k3s's own egress selector knows only k3s agents, so it is replaced.
+
+```sh
+install -d -o 65532 -g 65532 -m 0700 /var/lib/2k8s-hub
+install -D -m 0644 presets/k3s/egress-selector.yaml /etc/rancher/k3s/2k8s-edge-egress-selector.yaml
+install -D -m 0644 presets/k3s/config.yaml /etc/rancher/k3s/config.yaml.d/2k8s-edge.yaml
+systemctl restart k3s
+```
+
+**MicroK8s**, on every control plane node: `microk8s enable rbac`, the flags in
+`presets/microk8s/apiserver-args`, and
+
+```sh
+install -d -o 65532 -g 65532 -m 0700 /var/snap/microk8s/common/2k8s-hub
+install -m 0644 presets/microk8s/egress-selector.yaml /var/snap/microk8s/common/2k8s-hub.yaml
+snap restart microk8s.daemon-kubelite
+```
+
+With an egress selector the apiserver reaches **all** kubelets, webhooks and aggregated APIs through the
+hub on its host. Until the hub runs there, `kubectl logs` and `exec` do not work on any node. Webhooks
+with `failurePolicy: Fail` must leave out the namespace `2k8s-edge`.
+
+**Another distribution:** make an overlay of `hub/` like one of `presets/`, with `--apiserver` and
+one of the two ways to the kubelets.
+
+## 2. The core
+
+```sh
+kubectl apply -f 2k8s-edge-kubeadm.yaml
+kubectl -n 2k8s-edge create configmap 2k8s-hub-settings --from-literal=tunnel-names=edge.example.com
+```
+
+`tunnel-names` has the names and addresses, comma-separated, by which edge nodes reach the hubs: a
+load balancer in front of port 10443 of the control plane's nodes, or such a node itself. After a change:
+`kubectl -n 2k8s-edge rollout restart daemonset 2k8s-hub`.
+
+If 198.18.0.0/16 is used in your network, change it in both containers, before the first node joins.
+If kube-controller-manager gives no podCIDRs, add `--default-pod-cidr`.
+
+**Settings of your own** belong in a kustomization over the release's file. A change made only in the
+cluster is lost when the next release is applied; for the kubelets' config that restarts every edge kubelet.
+
+```yaml
+# kustomization.yaml; kubectl apply -k .
+resources: [2k8s-edge-kubeadm.yaml]
+patches:
+  - target: {kind: DaemonSet, name: 2k8s-hub}
+    patch: |
+      - {op: add, path: /spec/template/spec/containers/0/args/-, value: --default-pod-cidr=10.200.0.0/16}
+  - target: {kind: ConfigMap, name: kubelet-config}
+    patch: |
+      - op: replace
+        path: /data/kubelet
+        value: |
+          # all of node/kubelet-config.yaml, with your changes
+```
+
+Keep the cluster's own DaemonSets off the edge: kube-proxy, the CNI, whatever is not made for it.
+[keep-off-edge.yaml](../deploy/keep-off-edge.yaml) is a patch; if a DaemonSet has a node affinity already, add the
+expression to it instead, as the patch replaces it.
+
+```sh
+kubectl -n kube-system patch daemonset kube-proxy --patch-file keep-off-edge.yaml
+```
+
+Then the edge's:
+
+```sh
+kubectl apply -f 2k8s-edge-daemonsets.yaml
+```
+
+They are simple on purpose: pods of one node reach each other, the outside, and Services whose pods
+are on the same node. For sites of several nodes use a CNI that connects their pods, and leave out
+`edge/cni.yaml`. The kube-proxy in it, 1.35, serves clusters up to 1.38.
+
+Look at what the hub found: see [requirements.md](requirements.md#control-plane).
+
+## 3. Sites, if you need them
+
+An edge node in no site sees all endpoints of a Service, as in plain Kubernetes. Where its pods cannot
+reach those of other nodes, put it in a site: it then sees only the endpoints there. A site is a group of
+nodes whose pods reach each other; with the CNI config of `2k8s-edge-daemonsets.yaml`, that is one node.
+The label `edge.2you.io/site-local`, `true` or `false`, sets this for a node either way.
+
+```sh
+kubectl apply -f - <<END
+apiVersion: edge.2you.io/v1alpha1
+kind: Site
+metadata: {name: site-1}
+spec: {}
+END
+```
+
+A node has its site in two labels with the same value, `topology.2you.io/site` and
+`topology.kubernetes.io/zone`. Set them when it joins: Kubernetes writes the zone into the endpoints
+of a pod when it starts, and does not correct it later. After a change, restart the node's pods. No
+core node may have a zone with the name of a site.
+
+A Service with the label `service.2you.io/site-local: "false"` keeps all its endpoints. This does not
+work for `kubernetes.default`: pods on an edge node use `https://127.0.0.1:10550` on the host's network, or an
+address of the apiserver that they can reach.
+
+## 4. The first edge node
+
+The values that are the same for every node:
+
+```sh
+kubectl -n kube-system get configmap kube-root-ca.crt -o 'jsonpath={.data.ca\.crt}' >cluster-ca.crt
+kubectl -n kube-system get configmap extension-apiserver-authentication -o 'jsonpath={.data.client-ca-file}' >client-ca.crt
+kubectl -n 2k8s-edge get configmap 2k8s-hub-ca -o 'jsonpath={.data.ca\.crt}' >hub-ca.crt
+```
+
+A token for one hour. Whoever has it can join as any node name, so make one for each node and do not keep it:
+
+```sh
+id=$(openssl rand -hex 3) secret=$(openssl rand -hex 8)
+end=$(date -u -d '+1 hour' +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -v+1H +%Y-%m-%dT%H:%M:%SZ)
+kubectl apply -f - <<END
+apiVersion: v1
+kind: Secret
+metadata: {namespace: kube-system, name: bootstrap-token-$id}
+type: bootstrap.kubernetes.io/token
+stringData:
+  token-id: "$id"
+  token-secret: "$secret"
+  usage-bootstrap-authentication: "true"
+  auth-extra-groups: system:bootstrappers:2k8s-edge
+  expiration: "${end:?}"
+END
+(umask 077 && echo "$id.$secret" >token)
+```
+
+Copy these files, `node/` of the archive and the two binaries to the host, and there, as root:
+
+```sh
+./join.sh NODE_NAME=edge-1 HUB_URL=wss://edge.example.com:10443/tunnel HUB_CA=hub-ca.crt \
+    CLUSTER_CA=cluster-ca.crt CLIENT_CA=client-ca.crt \
+    KUBELET=kubelet KUBE_API=2k8s-kube-api TOKEN_FILE=token
+```
+
+For a node in a site add `NODE_LABELS=topology.2you.io/site=site-1,topology.kubernetes.io/zone=site-1`.
+
+[deploy/node/README.md](../deploy/node/README.md) has all values. The node is `Ready` once it has a
+podCIDR and the CNI config; it has the taint `node-role.kubernetes.io/edge:NoSchedule`, which its pods must tolerate.
+`kubectl logs` and `exec` work once the node agent has applied the virtual address or, with an egress
+selector, at once.
+
+## Removal
+
+A node: `join.sh reset` on the host, then `kubectl delete node <name>`. Then delete
+`/etc/cni/net.d/10-2k8s-edge.conflist` on the host and reboot it: the CNI's network interfaces and rules go with that.
+
+2k8s-edge, after the last node:
+
+```sh
+kubectl delete -f 2k8s-edge-daemonsets.yaml -f 2k8s-edge-kubeadm.yaml
+```
+
+This deletes the CRDs with all `Site`s and `EdgeNodeUpgrade`s, and the hubs' CAs. With an egress selector **first**
+take its flags out of the apiserver and restart it: without the hub it would reach no kubelet and no
+webhook. The redirect of virtual addresses is gone with the hub's pods. Remove the affinity from the
+cluster's DaemonSets or leave it: it matches no node.
