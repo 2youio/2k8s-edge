@@ -94,6 +94,24 @@ func Condition(n *corev1.Node, t corev1.NodeConditionType) *corev1.NodeCondition
 	return nil
 }
 
+// SetCondition gives n a condition, whose times are set to now, and reports whether anything but the
+// times is new. A transition is a change of the status only.
+func SetCondition(n *corev1.Node, want corev1.NodeCondition, now metav1.Time) (changed bool) {
+	want.LastHeartbeatTime, want.LastTransitionTime = now, now
+	c := Condition(n, want.Type)
+	switch {
+	case c == nil:
+		n.Status.Conditions = append(n.Status.Conditions, want)
+		return true
+	case c.Status == want.Status && c.Reason == want.Reason && c.Message == want.Message:
+		return false
+	case c.Status == want.Status:
+		want.LastTransitionTime = c.LastTransitionTime
+	}
+	*c = want
+	return true
+}
+
 // HasTaint reports whether a node has a taint of the same key and effect.
 func HasTaint(n *corev1.Node, t *corev1.Taint) bool {
 	return slices.ContainsFunc(n.Spec.Taints, func(o corev1.Taint) bool { return o.MatchTaint(t) })

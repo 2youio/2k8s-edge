@@ -534,20 +534,10 @@ func (a *Agent) report(ctx context.Context, n *corev1.Node, st *state, problem *
 // setCondition writes EdgeSoftwareCurrent when it changes; the strategic patch leaves the
 // kubelet's own conditions alone.
 func (a *Agent) setCondition(ctx context.Context, n *corev1.Node, s corev1.ConditionStatus, reason, msg string) error {
-	now := metav1.NewTime(a.Clock.Now())
-	want := corev1.NodeCondition{Type: edgev1.ConditionEdgeSoftwareCurrent, Status: s, Reason: reason, Message: msg,
-		LastHeartbeatTime: now, LastTransitionTime: now}
 	orig := n.DeepCopy()
-	if c := nodes.Condition(n, want.Type); c == nil {
-		n.Status.Conditions = append(n.Status.Conditions, want)
-	} else {
-		if c.Status == s && c.Reason == reason && c.Message == msg {
-			return nil
-		}
-		if c.Status == s {
-			want.LastTransitionTime = c.LastTransitionTime
-		}
-		*c = want
+	want := corev1.NodeCondition{Type: edgev1.ConditionEdgeSoftwareCurrent, Status: s, Reason: reason, Message: msg}
+	if !nodes.SetCondition(n, want, metav1.NewTime(a.Clock.Now())) {
+		return nil
 	}
 	return a.Client.Status().Patch(ctx, n, client.StrategicMergeFrom(orig))
 }
