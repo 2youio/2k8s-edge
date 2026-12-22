@@ -64,7 +64,7 @@ func (v View) Apply(obj runtime.Object) runtime.Object {
 
 // all reports whether o is shown whole. The endpoint controllers copy a Service's labels to its
 // EndpointSlices and Endpoints, so its opt-out is there. Those of default/kubernetes, which the
-// apiserver writes, have only their own, and no node or zone either: it has no backends here.
+// apiserver writes, have only their own, and no node or zone either: package podaccess replaces them.
 func (v View) all(o metav1.Object) bool {
 	return v.off || o.GetLabels()[edgev1.LabelServiceSiteLocal] == "false"
 }

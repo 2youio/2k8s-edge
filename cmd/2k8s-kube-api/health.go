@@ -13,16 +13,12 @@ import (
 )
 
 // withHealth answers /healthz, /livez and /readyz, in the apiserver's format and to
-// anyone, the metrics at metricsPath, and leaves all else to next. The tunnel and the kubelet's
+// anyone, and leaves all else to next. The tunnel and the kubelet's
 // certificate are shown but fail nothing: the node works without them.
 func withHealth(next http.Handler, store *cache.Store, tun *tunnel.Client, kubelet certLoader) http.Handler {
-	metrics := metricsHandler(kubelet)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/healthz", "/livez", "/readyz":
-		case metricsPath:
-			metrics.ServeHTTP(w, r)
-			return
 		default:
 			next.ServeHTTP(w, r)
 			return

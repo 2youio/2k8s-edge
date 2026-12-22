@@ -97,10 +97,35 @@ nodes with the label `capability.2you.io/edge-agent` alone; if it cannot, do not
 ## An edge node
 
 - Linux with systemd, containerd with the systemd cgroup driver, `iptables`, `ip`; the kernel module
-  `dummy` for virtual addresses and the node's DNS.
+  `dummy` for the pods' way to the API, virtual addresses and the node's DNS.
 - A CNI that works without the core and takes the pod's addresses from the node's podCIDR, a kube-proxy
   and a DNS server on the node. `2k8s-edge-daemonsets.yaml` has simple ones, which need the standard CNI
   plugins `ptp`, `host-local`, `portmap` and `loopback` in `/opt/cni/bin`.
 - They must reach the API at `https://127.0.0.1:10550`, with the CA in the ConfigMap `2k8s-kube-api-ca`: this is what
   answers without the core.
+- Pods must be able to connect to 169.254.20.11:10550 on their host, which is where `kubernetes.default` leads on
+  an edge node: a firewall on the host, or a CNI that closes the host to its pods, must let them. The host must use the
+  address for nothing else; `--pod-listen` of `2k8s-kube-api` changes it.
 - Outgoing TCP to the hub. Nothing incoming.
+
+## Pods that use the API
+
+A pod with in-cluster configuration needs no change. The Service `default/kubernetes` keeps its address,
+and on an edge node its only endpoint is the node's `2k8s-kube-api`, whether the node is in a site or not. The pod
+sends its own token, and reads what it has read before when the node is offline.
+
+- Each node has a CA of its own for this, whose key does not leave it. The node's kubelet adds it to the `ca.crt` of
+  the pods it starts; the ConfigMap `kube-root-ca.crt` in the cluster has the cluster's CA alone.
+- **A program that has the cluster's CA from elsewhere** does not trust the node. It must read `ca.crt`, or use an address
+  of the apiserver that it can reach.
+- **Do not copy an edge pod's `ca.crt` to other machines:** they would trust that node as if it were the apiserver.
+  In a ConfigMap `2k8s-kube-api` refuses it; in a Secret or elsewhere it cannot tell.
+- **After an upgrade from a version without this**, the kubelet corrects `ca.crt` in running pods within a few minutes.
+  client-go 0.36 and newer reads it again by itself; other programs that run since before must be restarted before
+  they can open new connections to the API.
+- **To replace a node's CA**, delete `pods-ca.crt` and `pods-ca.key` in `/var/lib/2k8s-kube-api/pki` and restart
+  `2k8s-kube-api`; running programs are affected as above. It is good for 30 years, and renewed with the same key.
+- A NetworkPolicy that allows egress to the apiserver by address must allow 169.254.20.11 on edge nodes.
+- Requests without a token get `401`, also those that the apiserver answers to anyone, such as `/version`;
+  `/healthz`, `/livez` and `/readyz` are those of `2k8s-kube-api`.
+- A cluster whose `default/kubernetes` has an IPv6 address has no such way.

@@ -277,6 +277,7 @@ reset() {
         ip link delete dummy-edge-dns 2>/dev/null || : # with --keep-pods the DNS's pod still needs it
     fi
     ip link delete dummy-2k8s-edge 2>/dev/null || : # of the node's virtual address
+    ip link delete dummy-edge-api 2>/dev/null || : # where pods reach 2k8s-kube-api
     for dir in "$state" "$etc" "$opt"; do
         clear "$dir"
     done

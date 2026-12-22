@@ -143,6 +143,11 @@ func (a *Agent) linkPath(c Component) string {
 	return filepath.Join(a.Dir, dir, string(c))
 }
 
+// KubeletConfigFile is the kubelet's config file as last applied, with the agent's directory dir.
+func KubeletConfigFile(dir string) string {
+	return filepath.Join((&Agent{Dir: dir}).linkPath(KubeletConfig), configFile)
+}
+
 // path is where a version of a component is installed, beside its link.
 func (a *Agent) path(c Component, version string) string { return a.linkPath(c) + "-" + version }
 

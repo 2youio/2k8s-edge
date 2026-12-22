@@ -116,9 +116,8 @@ A node has its site in two labels with the same value, `topology.2you.io/site` a
 of a pod when it starts, and does not correct it later. After a change, restart the node's pods. No
 core node may have a zone with the name of a site.
 
-A Service with the label `service.2you.io/site-local: "false"` keeps all its endpoints. This does not
-work for `kubernetes.default`: pods on an edge node use `https://127.0.0.1:10550` on the host's network, or an
-address of the apiserver that they can reach.
+A Service with the label `service.2you.io/site-local: "false"` keeps all its endpoints. `kubernetes.default` leads
+to the node's own `2k8s-kube-api` in any case, see [requirements.md](requirements.md#pods-that-use-the-api).
 
 ## 4. The first edge node
 

@@ -14,6 +14,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -28,7 +29,6 @@ import (
 const (
 	// LocalCAFile is the certificate the kubelet's kubeconfig trusts.
 	LocalCAFile = "local-ca.crt"
-	localCAKey  = "local-ca.key"
 	// storeName starts the names of the files with the edge CA's certificates.
 	storeName = "serving"
 )
@@ -48,10 +48,7 @@ type Certs struct {
 // New loads from dir the node's CA, which it makes if there is none, and the certificate
 // issued last. Run gets the next ones with client.
 func New(dir string, client kubernetes.Interface) (*Certs, error) {
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, err
-	}
-	local, err := localCA(dir)
+	local, err := LoadCA(dir, LocalCAFile, "2k8s-kube-api local CA", pki.LoopbackOnly)
 	if err != nil {
 		return nil, err
 	}
@@ -129,12 +126,17 @@ func (c *Certs) withLocalCA(cert *tls.Certificate) (*tls.Certificate, error) {
 	return &out, nil
 }
 
-// localCA renews the CA only here: a kubelet keeps the one it read, and both are good.
-func localCA(dir string) (*pki.CA, error) {
-	certFile, keyFile := filepath.Join(dir, LocalCAFile), filepath.Join(dir, localCAKey)
+// LoadCA returns the node's own CA in file, a .crt with a .key beside it, which it makes if there is
+// none. It renews the CA only here: clients keep the one they read, and both are good.
+func LoadCA(dir, file, name string, c pki.Constraint) (*pki.CA, error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	certFile := filepath.Join(dir, file)
+	keyFile := strings.TrimSuffix(certFile, ".crt") + ".key"
 	cert, err := os.ReadFile(certFile)
 	if errors.Is(err, fs.ErrNotExist) {
-		ca, err := pki.NewCA("2k8s-kube-api local CA", pki.LoopbackOnly)
+		ca, err := pki.NewCA(name, c)
 		if err != nil {
 			return nil, err
 		}

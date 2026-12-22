@@ -1,5 +1,5 @@
-// Command 2k8s-kube-api is the edge's caching API proxy on 127.0.0.1:10550, which reaches
-// the kube-apiserver through the hub tunnel, and the node's agent.
+// Command 2k8s-kube-api is the edge's caching API proxy on 127.0.0.1:10550, and for pods at
+// --pod-listen, which reaches the kube-apiserver through the hub tunnel, and the node's agent.
 package main
 
 import (
@@ -21,6 +21,7 @@ import (
 	"github.com/2youio/2k8s-edge/internal/agent"
 	"github.com/2youio/2k8s-edge/internal/kubeapi/cache"
 	"github.com/2youio/2k8s-edge/internal/kubeapi/discovery"
+	"github.com/2youio/2k8s-edge/internal/kubeapi/podaccess"
 	"github.com/2youio/2k8s-edge/internal/kubeapi/serving"
 	"github.com/2youio/2k8s-edge/internal/kubeapi/sitelocal"
 	"github.com/2youio/2k8s-edge/internal/logs"
@@ -79,13 +80,14 @@ func serve(ctx context.Context, args []string) error {
 	tf := addTunnelFlags(fs)
 	var (
 		listen        = fs.String("listen", defaultListen, "local listener")
-		pkiDir        = fs.String("pki-dir", defaultPKIDir, "directory of the local listener's certificates, and of "+serving.LocalCAFile+", which the kubelet trusts")
+		pkiDir        = fs.String("pki-dir", defaultPKIDir, "directory of the listeners' certificates and the node's CAs, and of "+serving.LocalCAFile+", which the kubelet trusts")
 		clientCA      = fs.String("client-ca", defaultClientCA, "CA that signs the cluster's client certificates, the kubelet's too")
 		af            = addAPIServerFlags(fs)
 		storePath     = fs.String("store", "/var/lib/2k8s-kube-api/cache.db", "cache file")
 		agentDir      = agentDirFlag(fs)
 		kubeletAddr   = fs.String("kubelet-address", "127.0.0.1:10250", "the kubelet's API, for the core's exec, logs, port-forward and metrics")
 		kubeletHealth = fs.String("kubelet-health-url", "http://127.0.0.1:10248/healthz", "the kubelet's health endpoint")
+		podListen     = fs.String("pod-listen", podaccess.DefaultListen, "where pods reach this API as kubernetes.default: a link-local IPv4 address of no other use, and a port; empty for not at all")
 		releasesURL   = fs.String("releases-url", agent.ReleasesURL, "https:// URL of the releases' files or a mirror, with <tag>/<file> below it")
 	)
 	if err := fs.Parse(args); err != nil {
@@ -120,6 +122,11 @@ func serve(ctx context.Context, args []string) error {
 	defer store.Close()
 	kubeletTransport := cache.KubeletTransport(kubelet, transport)
 	docs := discovery.New(discovery.Config{Store: store, Tunnel: tun.State})
+	pods, err := podaccess.New(podaccess.Config{Listen: *podListen, PKIDir: *pkiDir, KubeletConfig: agent.KubeletConfigFile(*agentDir),
+		Node: func() (string, error) { return nodeName(kubelet) }})
+	if err != nil {
+		return err
+	}
 	c, err := cache.New(cache.Config{
 		Server:           apiserver,
 		Transport:        transport,
@@ -128,7 +135,7 @@ func serve(ctx context.Context, args []string) error {
 		Store:            store,
 		Offline:          func() bool { return tun.DownFor() > offlineAfter },
 		NonResource:      docs.Serve,
-		View:             sitelocal.View{}, // no endpoints, until the node is known
+		View:             pods.View(sitelocal.View{}), // no endpoints, until the node is known
 	})
 	if err != nil {
 		return err
@@ -137,7 +144,7 @@ func serve(ctx context.Context, args []string) error {
 	node, err := nodeName(kubelet)
 	restored := err == nil
 	if restored {
-		restoreSite(c, node)
+		restoreSite(c, pods, node)
 	}
 
 	nodeClient, err := kubernetes.NewForConfig(nodeConfig(apiserver, kubeletTransport))
@@ -173,10 +180,13 @@ func serve(ctx context.Context, args []string) error {
 		})
 	})
 	wg.Go(func() { docs.Run(agentCtx, c) })
-	wg.Go(func() { watchSite(agentCtx, c, ln.Addr().String(), kubelet, restored) })
+	wg.Go(func() { watchSite(agentCtx, c, pods, ln.Addr().String(), kubelet, restored) })
+	// Each listener has limits of its own.
+	api := func() http.Handler { return withHealth(pods.KeepCA(c), store, tun, kubelet) }
+	wg.Go(func() { pods.Run(agentCtx, c.Stored, api(), serveHTTP) })
 	defer wg.Wait()
 	defer stopAgent()
-	srv := &http.Server{Handler: withHealth(c, store, tun, kubelet), TLSConfig: tunnel.ServerTLS(certs.Get, clientCAs), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
+	srv := &http.Server{Handler: withMetrics(api(), kubelet), TLSConfig: tunnel.ServerTLS(certs.Get, clientCAs), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
 	srv.RegisterOnShutdown(c.EndWatches)
 	return serveHTTP(ctx, ln, srv)
 }

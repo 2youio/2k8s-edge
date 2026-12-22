@@ -58,6 +58,7 @@ type edge struct {
 	podToken  string // the answer to a TokenRequest
 	dir       string
 	addr      string // the local listener's
+	podAddr   string // the pods' listener's
 	args      []string
 	stopHub   func()
 }
@@ -90,13 +91,13 @@ func newEdge(t *testing.T) *edge {
 		t.Fatal(err)
 	}
 	hubURL, stopHub := hubtest.Start(t, hubCA, e.clusterCA, hubClient, apiserver.Listener.Addr().String())
-	e.stopHub, e.addr = stopHub, tunneltest.FreeAddr(t)
+	e.stopHub, e.addr, e.podAddr = stopHub, tunneltest.FreeAddr(t), tunneltest.FreeAddr(t)
 	e.args = []string{
 		"-hub-url", hubURL,
 		"-hub-ca", tunneltest.Write(t, e.dir, "hub-ca.crt", hubCA.PEM),
 		"-cert", e.kubeletCert(), "-key", e.kubeletCert(),
 		"-bootstrap-token-file", tunneltest.Write(t, e.dir, "token", []byte(bootstrapToken+"\n")),
-		"-listen", e.addr, "-pki-dir", e.pkiDir(),
+		"-listen", e.addr, "-pod-listen", e.podAddr, "-pki-dir", e.pkiDir(),
 		"-client-ca", clusterCAFile, "-apiserver-ca", clusterCAFile,
 		"-store", filepath.Join(e.dir, "cache.db"), "-agent-dir", e.agentDir(),
 	}
@@ -577,6 +578,13 @@ func TestRunRefusesBadFlags(t *testing.T) {
 	}
 	if err := run(t.Context(), append(slices.Clone(e.args), "-releases-url", "http://mirror")); err == nil || !strings.Contains(err.Error(), "releases-url") {
 		t.Errorf("a mirror without TLS: %v", err)
+	}
+	for _, addr := range []string{"0.0.0.0:10550", "10.0.0.1:10550", "[fe80::1]:10550", "169.254.20.11", "169.254.20.11:0"} {
+		args := slices.Clone(e.args)
+		setArg(t, args, "-pod-listen", addr)
+		if err := run(t.Context(), args); err == nil || !strings.Contains(err.Error(), "the pods' API address") {
+			t.Errorf("-pod-listen %s: %v", addr, err)
+		}
 	}
 	for _, f := range []string{"-hub-ca", "-client-ca", "-apiserver-ca", "-store"} {
 		args := slices.Clone(e.args)

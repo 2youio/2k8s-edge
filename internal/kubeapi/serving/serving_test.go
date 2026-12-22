@@ -159,7 +159,7 @@ func TestFromTheFirstStartToTheEdgeCA(t *testing.T) {
 	if !f.trusted(c, kubelet) || !f.trusted(c, ca.Pool()) || n.Load() != 1 {
 		t.Fatalf("a restart lost the certificate, or requested another: %d", n.Load())
 	}
-	if st, _ := os.Stat(filepath.Join(f.dir, localCAKey)); st.Mode() != 0o600 {
+	if st, _ := os.Stat(filepath.Join(f.dir, "local-ca.key")); st.Mode() != 0o600 {
 		t.Errorf("mode of the CA's key: %s", st.Mode())
 	}
 }
@@ -219,7 +219,7 @@ func TestLocalCA(t *testing.T) {
 	f := newFiles(t)
 	f.new()
 	old := f.localCA()
-	certFile, keyFile := filepath.Join(f.dir, LocalCAFile), filepath.Join(f.dir, localCAKey)
+	certFile, keyFile := filepath.Join(f.dir, LocalCAFile), filepath.Join(f.dir, "local-ca.key")
 	cert, _ := os.ReadFile(certFile)
 	key, _ := os.ReadFile(keyFile)
 	ca, err := pki.ParseCA(cert, key)

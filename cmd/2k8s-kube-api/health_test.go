@@ -26,7 +26,8 @@ func TestHealthFollowsTheCache(t *testing.T) {
 	var cert *tls.Certificate
 	certErr := error(fs.ErrNotExist)
 	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) })
-	h := withHealth(next, store, tunnel.NewClient(tunnel.ClientConfig{}), func() (*tls.Certificate, error) { return cert, certErr })
+	load := func() (*tls.Certificate, error) { return cert, certErr }
+	h := withMetrics(withHealth(next, store, tunnel.NewClient(tunnel.ClientConfig{}), load), load)
 	ask := func(path string) (int, string) {
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
