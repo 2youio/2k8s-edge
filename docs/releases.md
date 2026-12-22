@@ -2,8 +2,10 @@
 
 | Tag | Workflow | What it publishes |
 |---|---|---|
-| `v<version>` | `release.yaml` | GitHub release with `2k8s-kube-api-<version>-linux-{amd64,arm64}`, `SHA256SUMS`, `2k8s-hub-image.txt`, `2k8s-edge-convert-image.txt` and the manifests that [install.md](install.md) names; images `ghcr.io/2youio/2k8s-hub:<version>` and `2k8s-edge-convert:<version>` |
+| `v<version>` | `release.yaml` | GitHub release with `2k8s-kube-api-<version>-linux-{amd64,arm64}`, `SHA256SUMS`, `2k8s-hub-image.txt`, `2k8s-edge-convert-image.txt`, `2k8s-edge-licenses-<version>.tar.gz` with the licenses of what is in the binaries, and the manifests that [install.md](install.md) names; images `ghcr.io/2youio/2k8s-hub:<version>` and `2k8s-edge-convert:<version>` |
 | `kubelet-v<version>` | `kubelet.yaml` | GitHub release with the upstream kubelet as `kubelet-v<version>-linux-{amd64,arm64}`, unchanged and with its signature checked, `SHA256SUMS`, and the licenses of what is in it |
+
+Versions are `<year>.<month>.<patch>`, such as 26.12.0; no part has a leading zero.
 
 A workflow that failed can be run again on the same tag: it finishes the release, and replaces
 nothing that is published. A mistake gets a new version. `hack/build.sh <version>` gives the same
@@ -39,8 +41,8 @@ metadata:
   namespace: 2k8s-edge
 data:
   "2027.01": |
-    <sha256>  2k8s-kube-api-0.9.0-linux-amd64
-    <sha256>  2k8s-kube-api-0.9.0-linux-arm64
+    <sha256>  2k8s-kube-api-26.12.0-linux-amd64
+    <sha256>  2k8s-kube-api-26.12.0-linux-arm64
     <sha256>  kubelet-v1.34.2-linux-amd64
     <sha256>  kubelet-v1.34.2-linux-arm64
 ```
@@ -48,7 +50,7 @@ data:
 - The format is that of `sha256sum`: 64 lower-case hex digits, two spaces, the file name. An empty
   or other line, or a name that is there twice, makes the whole build invalid.
 - A build lists one version of each binary. What upgrades a cluster can take `spec.versions` from the
-  file names: `kubelet: v1.34.2` and `kubeApi: 0.9.0` here.
+  file names: `kubelet: v1.34.2` and `kubeApi: 26.12.0` here.
 - Add a build before the `EdgeNodeUpgrade` that names it, and keep the old one until no node needs
   to go back to it.
 - Take the sums when the build is made and keep them with it. Sums read from the release at install

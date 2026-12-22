@@ -1,5 +1,6 @@
 #!/bin/sh
-# Builds the files of a release into dist/: 2k8s-kube-api with its sums, and 2k8s-hub for the image.
+# Builds the files of a release into dist/: 2k8s-kube-api with its sums, 2k8s-hub for the image, and
+# the licenses of what is in both.
 # The same commit gives the same bytes on every machine.
 set -eu
 
@@ -22,6 +23,10 @@ for arch in amd64 arm64; do
 	build "2k8s-kube-api-$version-linux-$arch" 2k8s-kube-api "-X main.version=$version"
 	build "2k8s-hub-linux-$arch" 2k8s-hub
 done
+hack/licenses.sh dist/licenses
 cd dist
+# The same bytes each time, for publish.sh
+tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -cf - licenses |
+	gzip -n >"2k8s-edge-licenses-$version.tar.gz"
 sha256sum "2k8s-kube-api-$version"-linux-* >SHA256SUMS
 cat SHA256SUMS
