@@ -52,6 +52,8 @@ type Reconciler struct {
 	CA func() *pki.CA
 	// APIServer returns the apiserver's serving certificate: no node gets one for a name in it.
 	APIServer func(ctx context.Context) (*x509.Certificate, error)
+	// Virtual is the range of the virtual node addresses, if there are any.
+	Virtual netip.Prefix
 }
 
 // denied is why a request is refused for good, waiting why it is not answered yet.
@@ -74,7 +76,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if !pending(&csr) {
 		return ctrl.Result{}, nil
 	}
-	approved := has(&csr, certv1.CertificateApproved)
+	approved := Has(&csr, certv1.CertificateApproved)
 	log := log.FromContext(ctx).WithValues("signer", csr.Spec.SignerName, "requester", csr.Spec.Username)
 
 	cr, err := r.check(ctx, &csr)
@@ -113,11 +115,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 
 // pending reports whether a request is for this controller, and still to be answered.
 func pending(csr *certv1.CertificateSigningRequest) bool {
-	if len(csr.Status.Certificate) > 0 || has(csr, certv1.CertificateDenied) || has(csr, certv1.CertificateFailed) {
+	if len(csr.Status.Certificate) > 0 || Has(csr, certv1.CertificateDenied) || Has(csr, certv1.CertificateFailed) {
 		return false
 	}
 	return csr.Spec.SignerName == edgev1.SignerKubeAPIServing ||
-		csr.Spec.SignerName == certv1.KubeletServingSignerName && !has(csr, certv1.CertificateApproved)
+		csr.Spec.SignerName == certv1.KubeletServingSignerName && !Has(csr, certv1.CertificateApproved)
 }
 
 // sign issues the certificate of a 2k8s-kube-api. Only the public key is the requester's.
@@ -254,6 +256,9 @@ func (r *Reconciler) checkKubelet(ctx context.Context, csr *certv1.CertificateSi
 		if slices.ContainsFunc(apiserver.IPAddresses, raw.Equal) {
 			return deny("IP %s is the apiserver's", ip)
 		}
+		if mine, _ := nodes.VirtualIP(node); r.Virtual.Contains(ip) && mine != ip {
+			return deny("IP %s is another node's virtual address", ip)
+		}
 		if !own.Has(ip) {
 			err := fmt.Errorf("IP %s is not among the InternalIPs of Node %s", ip, node.Name)
 			if age(csr) < addressGrace {
@@ -310,7 +315,8 @@ func age(csr *certv1.CertificateSigningRequest) time.Duration {
 	return time.Since(csr.CreationTimestamp.Time)
 }
 
-func has(csr *certv1.CertificateSigningRequest, t certv1.RequestConditionType) bool {
+// Has reports whether a request has a condition.
+func Has(csr *certv1.CertificateSigningRequest, t certv1.RequestConditionType) bool {
 	return slices.ContainsFunc(csr.Status.Conditions, func(c certv1.CertificateSigningRequestCondition) bool { return c.Type == t })
 }
 

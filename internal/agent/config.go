@@ -49,7 +49,7 @@ func (a *Agent) applyConfig(ctx context.Context, n *corev1.Node, st *state) erro
 	var cm corev1.ConfigMap
 	err := a.Client.Get(ctx, client.ObjectKey{Namespace: ConfigNamespace, Name: ConfigName}, &cm)
 	if apierrors.IsNotFound(err) {
-		return a.setConfigFailure(st, nil) // the core install has not made it yet: keep the installer's config
+		return a.setConfigFailure(st, nil) // there is none yet: keep the config of the join
 	}
 	if err != nil {
 		return err
@@ -129,19 +129,27 @@ func render(config string, labels map[string]string) (configFiles, error) {
 	if dns != "" {
 		c["clusterDNS"] = []string{dns}
 	}
-	ip, err := addressLabel(labels, edgev1.LabelNodeIP)
+	// The virtual address goes first: the core has no other way to this kubelet.
+	ip, err := addressLabel(labels, edgev1.LabelVirtualIP)
+	if err == nil && ip == "" {
+		ip, err = addressLabel(labels, edgev1.LabelNodeIP)
+	}
 	if err != nil {
 		return nil, err
-	}
-	args := ""
-	if ip != "" {
-		args = "--node-ip=" + ip
 	}
 	b, err := yaml.Marshal(c)
 	if err != nil {
 		return nil, err
 	}
-	return configFiles{configFile: b, envFile: []byte(ArgsVariable + "=" + args + "\n")}, nil
+	return configFiles{configFile: b, envFile: kubeletArgs(ip)}, nil
+}
+
+// kubeletArgs is the environment file of a kubelet with a node IP, if there is one.
+func kubeletArgs(ip string) []byte {
+	if ip != "" {
+		ip = "--node-ip=" + ip
+	}
+	return []byte(ArgsVariable + "=" + ip + "\n")
 }
 
 func addressLabel(labels map[string]string, key string) (string, error) {

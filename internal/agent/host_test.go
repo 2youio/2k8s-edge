@@ -54,10 +54,10 @@ func TestSystemctl(t *testing.T) {
 }
 
 func TestSystemctlRunsCommands(t *testing.T) {
-	if out, err := (Systemctl{}).run(t.Context(), "sh", "-c", "echo hi"); err != nil || out != "hi\n" {
+	if out, err := runner(nil).run(t.Context(), "sh", "-c", "echo hi"); err != nil || out != "hi\n" {
 		t.Fatalf("%q %v", out, err)
 	}
-	if _, err := (Systemctl{}).run(t.Context(), "sh", "-c", "echo why; exit 3"); err == nil || !strings.Contains(err.Error(), "why") {
+	if _, err := runner(nil).run(t.Context(), "sh", "-c", "echo why; exit 3"); err == nil || !strings.Contains(err.Error(), "why") {
 		t.Fatalf("error %v", err)
 	}
 }

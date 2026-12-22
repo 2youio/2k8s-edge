@@ -91,7 +91,9 @@ type Agent struct {
 	Fetcher Fetcher
 	Systemd Systemd
 	Health  Health
-	Clock   clock.Clock
+	// Link holds the node's virtual addresses.
+	Link  Link
+	Clock clock.Clock
 	// HealthTimeout is how long a new binary or config may take to be healthy.
 	HealthTimeout, HealthPoll time.Duration
 	// FetchTimeout is how long the downloads of one pass may take; nothing else happens meanwhile.
@@ -115,6 +117,9 @@ const (
 // Run reconciles at the start, on each wake-up and every Interval, until ctx ends.
 func (a *Agent) Run(ctx context.Context, wake <-chan struct{}) error {
 	removeAll(ctx, tempFiles(filepath.Dir(a.linkPath(Kubelet)))) // of a process killed in a download
+	if err := a.restoreVirtualIPs(ctx); err != nil {
+		log.FromContext(ctx).Error(err, "virtual address")
+	}
 	for {
 		if err := a.Reconcile(ctx); err != nil && ctx.Err() == nil {
 			log.FromContext(ctx).Error(err, "node agent")
@@ -157,7 +162,7 @@ func (a *Agent) Reconcile(ctx context.Context) error {
 	}
 	var cfgErr error
 	if st.Pending == nil { // else a switch hit an error: the next pass undoes it first
-		cfgErr = a.applyConfig(ctx, &n, st)
+		cfgErr = a.applyNode(ctx, &n, st)
 	}
 	if cfgErr != nil && problem == nil {
 		problem = &verdict{edgev1.ReasonInstallFailed, fmt.Sprintf("kubelet config: %v", cfgErr)}

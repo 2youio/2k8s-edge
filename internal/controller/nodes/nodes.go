@@ -3,6 +3,7 @@ package nodes
 
 import (
 	"encoding/json"
+	"net/netip"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -33,6 +34,20 @@ var EdgeSelector = client.MatchingLabels{edgev1.LabelEdgeAgent: edgev1.EdgeAgent
 // IsEdge reports whether a node is a 2k8s-edge node.
 func IsEdge(n *corev1.Node) bool {
 	return n.Labels[edgev1.LabelEdgeAgent] == edgev1.EdgeAgent2k8sEdge
+}
+
+// VirtualIP returns the virtual address 2k8s-hub gave an edge node.
+func VirtualIP(n *corev1.Node) (netip.Addr, bool) {
+	ip, err := netip.ParseAddr(n.Labels[edgev1.LabelVirtualIP])
+	return ip, err == nil && ip.Is4() && IsEdge(n)
+}
+
+// VirtualIPKeys are a node's keys in an index by VirtualIP.
+func VirtualIPKeys(n *corev1.Node) []string {
+	if ip, ok := VirtualIP(n); ok {
+		return []string{ip.String()}
+	}
+	return nil
 }
 
 // Condition returns a node condition, or nil.

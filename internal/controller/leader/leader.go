@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/netip"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -34,6 +35,7 @@ import (
 	"github.com/2youio/2k8s-edge/internal/controller/podcidr"
 	"github.com/2youio/2k8s-edge/internal/controller/site"
 	"github.com/2youio/2k8s-edge/internal/controller/upgrade"
+	"github.com/2youio/2k8s-edge/internal/controller/virtualip"
 	"github.com/2youio/2k8s-edge/internal/pki"
 	"github.com/2youio/2k8s-edge/internal/tunnel"
 )
@@ -45,7 +47,7 @@ const (
 	upgradePoll        = 5 * time.Second
 	upgradePendingPoll = 30 * time.Second
 	sitePeriod         = 30 * time.Second
-	podCIDRRetry       = time.Minute
+	addressRetry       = time.Minute
 	// stopTimeout is how long reconciles may take to end before the Lease is released.
 	stopTimeout = 10 * time.Second
 )
@@ -65,6 +67,8 @@ type Config struct {
 	APIServer func(ctx context.Context) (*x509.Certificate, error)
 	// DefaultRange gives podCIDRs to nodes without a Site's range; without it they get none.
 	DefaultRange netip.Prefix
+	// VirtualRange gives the edge nodes their virtual addresses; without it they get none.
+	VirtualRange netip.Prefix
 	// Settle delays the first start: to a hub that has just started, edges on their way back
 	// to it, and those its peers hold, look disconnected. Certificates wait for it too.
 	Settle time.Duration
@@ -144,6 +148,12 @@ func (cfg Config) setup(mgr ctrl.Manager) error {
 		return err
 	}
 	reserved := podcidr.CalicoPools(mgr.GetAPIReader(), clock.RealClock{})
+	if pools := reserved; cfg.VirtualRange.IsValid() {
+		reserved = func(ctx context.Context) ([]netip.Prefix, error) {
+			ranges, err := pools(ctx)
+			return append(slices.Clip(ranges), cfg.VirtualRange), err
+		}
+	}
 	for _, r := range []interface{ SetupWithManager(ctrl.Manager) error }{
 		&upgrade.Reconciler{
 			Client: mgr.GetClient(), Pods: mgr.GetAPIReader(), Clock: clock.RealClock{}, Tunnels: cfg.Tunnels,
@@ -153,10 +163,11 @@ func (cfg Config) setup(mgr ctrl.Manager) error {
 		&site.SettingsReconciler{Client: mgr.GetClient()},
 		&podcidr.Allocator{
 			Client: mgr.GetClient(), Recorder: mgr.GetEventRecorder("edge-podcidr"),
-			DefaultRange: cfg.DefaultRange, Reserved: reserved, Retry: podCIDRRetry,
+			DefaultRange: cfg.DefaultRange, Reserved: reserved, Retry: addressRetry,
 		},
 		&autonomy.Reconciler{Nodes: mgr.GetClient(), Pods: pods, MinBackoff: time.Second, MaxBackoff: time.Minute},
-		&csr.Reconciler{Client: mgr.GetClient(), CA: ca.Load, APIServer: cfg.APIServer},
+		&virtualip.Allocator{Client: mgr.GetClient(), Recorder: mgr.GetEventRecorder("edge-virtual-ip"), Range: cfg.VirtualRange, Retry: addressRetry},
+		&csr.Reconciler{Client: mgr.GetClient(), CA: ca.Load, APIServer: cfg.APIServer, Virtual: cfg.VirtualRange},
 		&csr.NodeReconciler{Client: mgr.GetClient(), Tunnels: cfg.Tunnels},
 	} {
 		if err := r.SetupWithManager(mgr); err != nil {

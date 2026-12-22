@@ -8,7 +8,6 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
@@ -25,27 +24,23 @@ import (
 type Allocator struct {
 	Client   client.Client
 	Recorder events.EventRecorder
-	// DefaultRange serves nodes in no site, or in a Site without a range. Without one they
-	// get no podCIDR: they keep the pending taint, and an event says why.
+	// DefaultRange serves nodes in no site, or in a Site without a range. Without one they get no
+	// podCIDR here.
 	DefaultRange netip.Prefix
 	Reserved     Reserved
 	// Retry is the requeue interval of a node left without a podCIDR.
 	Retry time.Duration
 
 	// assumed holds blocks given to nodes that the cache may not show yet.
-	assumed map[string]assumption
+	assumed nodes.Assumed[netip.Prefix]
 }
 
-type assumption struct {
-	uid  types.UID
-	cidr netip.Prefix
-}
+// eventGrace is how old a node without a podCIDR gets before an event says so: its Site may be
+// made meanwhile, or kube-controller-manager may give it one.
+const eventGrace = time.Minute
 
 // Reconcile implements reconcile.Reconciler for Nodes.
 func (a *Allocator) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	if a.assumed == nil {
-		a.assumed = map[string]assumption{}
-	}
 	var n corev1.Node
 	if err := a.Client.Get(ctx, req.NamespacedName, &n); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
@@ -59,13 +54,16 @@ func (a *Allocator) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resul
 		if err != nil {
 			return ctrl.Result{}, err
 		}
+		if young := eventGrace - time.Since(n.CreationTimestamp.Time); problem != "" && young > 0 {
+			return ctrl.Result{RequeueAfter: young}, nil
+		}
 		if problem != "" {
 			a.Recorder.Eventf(&n, nil, corev1.EventTypeWarning, "NoPodCIDR", "Allocate", "%s", problem)
 			return ctrl.Result{RequeueAfter: a.Retry}, nil
 		}
 		n.Spec.PodCIDR = cidr.String()
 		n.Spec.PodCIDRs = []string{cidr.String()}
-		a.assumed[n.Name] = assumption{uid: n.UID, cidr: cidr}
+		a.assumed.Put(&n, cidr)
 	}
 	n.Spec.Taints = slices.DeleteFunc(n.Spec.Taints, isPending)
 	// On an error the block stays assumed: the write may have reached the apiserver.
@@ -82,8 +80,8 @@ func isPending(t corev1.Taint) bool { return t.Key == edgev1.TaintPodCIDRPending
 
 // pick returns a free block for a node, or the problem that leaves it without one.
 func (a *Allocator) pick(ctx context.Context, n *corev1.Node) (netip.Prefix, string, error) {
-	if as, ok := a.assumed[n.Name]; ok && as.uid == n.UID {
-		return as.cidr, "", nil // an earlier write of this node failed or is not in the cache yet
+	if cidr, ok := a.assumed.Get(n); ok {
+		return cidr, "", nil
 	}
 	var sites edgev1.SiteList
 	if err := a.Client.List(ctx, &sites, client.UnsafeDisableDeepCopy); err != nil {
@@ -116,7 +114,7 @@ func (a *Allocator) pick(ctx context.Context, n *corev1.Node) (netip.Prefix, str
 	if err := a.Client.List(ctx, &all, client.UnsafeDisableDeepCopy); err != nil {
 		return netip.Prefix{}, "", err
 	}
-	used := a.usedWithAssumed(all.Items)
+	used := append(Used(all.Items), a.assumed.Others(n, all.Items, func(o *corev1.Node, _ netip.Prefix) bool { return o.Spec.PodCIDR != "" })...)
 	if !ownRange {
 		used = append(used, reserved...)
 		for i := range sites.Items {
@@ -130,25 +128,6 @@ func (a *Allocator) pick(ctx context.Context, n *corev1.Node) (netip.Prefix, str
 		return netip.Prefix{}, fmt.Sprintf("no free /%d in %s (%s)", mask, name, rng), nil
 	}
 	return cidr, "", nil
-}
-
-// usedWithAssumed returns the podCIDRs in use, with the assumed ones not yet in the cache.
-func (a *Allocator) usedWithAssumed(all []corev1.Node) []netip.Prefix {
-	live := map[string]*corev1.Node{}
-	for i := range all {
-		if _, ok := a.assumed[all[i].Name]; ok {
-			live[all[i].Name] = &all[i]
-		}
-	}
-	used := Used(all)
-	for name, as := range a.assumed {
-		if n := live[name]; n == nil || n.UID != as.uid || n.Spec.PodCIDR != "" {
-			delete(a.assumed, name)
-			continue
-		}
-		used = append(used, as.cidr)
-	}
-	return used
 }
 
 // SetupWithManager registers the allocator, one node at a time.

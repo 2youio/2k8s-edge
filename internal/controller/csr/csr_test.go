@@ -9,6 +9,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"net"
+	"net/netip"
 	"net/url"
 	"strings"
 	"testing"
@@ -108,6 +109,11 @@ func kubeAPI(change func(*request)) request {
 	return q
 }
 
+func withVirtual(n *corev1.Node, ip string) *corev1.Node {
+	n.Labels[edgev1.LabelVirtualIP] = ip
+	return n
+}
+
 type env struct {
 	r  *Reconciler
 	ca *pki.CA
@@ -131,10 +137,12 @@ func newEnv(t *testing.T, objs ...client.Object) *env {
 		node("a.default.svc", "10.1.0.7", edgev1.LabelEdgeAgent),
 		node("greedy", "10.9.0.1", edgev1.LabelEdgeAgent),
 		node("greedier", "10.152.183.1", edgev1.LabelEdgeAgent),
+		withVirtual(node("virtual", "198.18.0.1", edgev1.LabelEdgeAgent), "198.18.0.1"),
+		withVirtual(node("thief", "198.18.0.1", edgev1.LabelEdgeAgent), "198.18.0.2"),
 		node("loop", "127.0.0.1", edgev1.LabelEdgeAgent),
 	)
 	c := fake.NewClientBuilder().WithScheme(nodes.Scheme()).WithStatusSubresource(&certv1.CertificateSigningRequest{}).WithObjects(objs...).Build()
-	return &env{ca: ca, r: &Reconciler{Client: c, APIServer: func(context.Context) (*x509.Certificate, error) {
+	return &env{ca: ca, r: &Reconciler{Client: c, Virtual: netip.MustParsePrefix("198.18.0.0/16"), APIServer: func(context.Context) (*x509.Certificate, error) {
 		return &x509.Certificate{DNSNames: []string{"kubernetes", "kubernetes.default.svc"}, IPAddresses: []net.IP{net.IPv4(10, 152, 183, 1)}}, nil
 	},
 		CA: func() *pki.CA { return ca }}}
@@ -196,6 +204,8 @@ func TestAnswers(t *testing.T) {
 		{"a core node's IP", kubelet(asNode("greedy", "10.9.0.1")), "of core node core-1"},
 		{"a core node's ExternalIP", kubelet(asNode("outside", "198.51.100.1")), "of core node core-1"},
 		{"the apiserver's IP", kubelet(asNode("greedier", "10.152.183.1")), "the apiserver's"},
+		{"its virtual address", kubelet(asNode("virtual", "198.18.0.1")), approved},
+		{"another node's virtual address", kubelet(asNode("thief", "198.18.0.1")), "another node's virtual"},
 		{"loopback", kubelet(asNode("loop", "127.0.0.1")), "not a node's"},
 		{"an address not reported yet", kubelet(func(q *request) { q.ips = []string{"10.1.0.9"} }), waits},
 		{"an address never reported", kubelet(func(q *request) { q.ips, q.age = []string{"10.1.0.9"}, addressGrace }), "not among the InternalIPs"},
@@ -269,7 +279,7 @@ func TestSigns(t *testing.T) {
 // An approval by hand does not make up for a request that is wrong.
 func TestApprovedByHand(t *testing.T) {
 	csr, _ := newEnv(t).answer(t, kubeAPI(func(q *request) { q.ips, q.approved = []string{"10.9.0.1"}, true }))
-	if !has(csr, certv1.CertificateFailed) || len(csr.Status.Certificate) > 0 {
+	if !Has(csr, certv1.CertificateFailed) || len(csr.Status.Certificate) > 0 {
 		t.Fatalf("%+v", csr.Status)
 	}
 }

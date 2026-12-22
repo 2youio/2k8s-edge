@@ -10,15 +10,12 @@ import (
 	"time"
 )
 
-// Systemctl is Systemd through systemctl and systemd-run.
-type Systemctl struct {
-	// Run runs a command and returns its output; nil runs it on the host.
-	Run func(ctx context.Context, name string, args ...string) (string, error)
-}
+// runner runs a command and returns its output; nil runs it on the host.
+type runner func(ctx context.Context, name string, args ...string) (string, error)
 
-func (s Systemctl) run(ctx context.Context, name string, args ...string) (string, error) {
-	if s.Run != nil {
-		return s.Run(ctx, name, args...)
+func (r runner) run(ctx context.Context, name string, args ...string) (string, error) {
+	if r != nil {
+		return r(ctx, name, args...)
 	}
 	out, err := exec.CommandContext(ctx, name, args...).CombinedOutput()
 	if err != nil {
@@ -26,6 +23,9 @@ func (s Systemctl) run(ctx context.Context, name string, args ...string) (string
 	}
 	return string(out), err
 }
+
+// Systemctl is Systemd through systemctl and systemd-run.
+type Systemctl struct{ Run runner }
 
 // Restart implements Systemd.
 func (s Systemctl) Restart(ctx context.Context, unit string) error {
@@ -39,14 +39,14 @@ func (s Systemctl) RestartSoon(ctx context.Context, unit string) error {
 
 func (s Systemctl) restart(ctx context.Context, args ...string) error {
 	// A unit that hit its start limit does not start again without reset-failed.
-	_, _ = s.run(ctx, "systemctl", "reset-failed", args[len(args)-1])
-	_, err := s.run(ctx, "systemctl", append([]string{"restart"}, args...)...)
+	_, _ = s.Run.run(ctx, "systemctl", "reset-failed", args[len(args)-1])
+	_, err := s.Run.run(ctx, "systemctl", append([]string{"restart"}, args...)...)
 	return err
 }
 
 // Failed implements Systemd.
 func (s Systemctl) Failed(ctx context.Context, unit string) (bool, error) {
-	out, err := s.run(ctx, "systemctl", "show", "--property=ActiveState", "--value", unit)
+	out, err := s.Run.run(ctx, "systemctl", "show", "--property=ActiveState", "--value", unit)
 	return strings.TrimSpace(out) == "failed", err
 }
 
@@ -57,13 +57,13 @@ func (s Systemctl) RunAfter(ctx context.Context, name string, after time.Duratio
 	}
 	args := []string{"--unit=" + name, fmt.Sprintf("--on-active=%ds", int(after.Seconds())),
 		"--timer-property=AccuracySec=1s", "--collect", "--"}
-	_, err := s.run(ctx, "systemd-run", append(args, argv...)...)
+	_, err := s.Run.run(ctx, "systemd-run", append(args, argv...)...)
 	return err
 }
 
 // Cancel implements Systemd.
 func (s Systemctl) Cancel(ctx context.Context, name string) error {
-	out, err := s.run(ctx, "systemctl", "stop", name+".timer")
+	out, err := s.Run.run(ctx, "systemctl", "stop", name+".timer")
 	if err != nil && strings.Contains(out, "not loaded") {
 		return nil
 	}

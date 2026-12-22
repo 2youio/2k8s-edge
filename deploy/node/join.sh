@@ -257,6 +257,9 @@ reset() {
     mounts_below "$real" | while IFS= read -r dir; do
         umount "$dir" || die "cannot unmount $dir; nothing was deleted"
     done
+    for link in dummy-2k8s-edge dummy-edge-dns; do # the node's virtual address and its DNS's
+        ip link delete "$link" 2>/dev/null || :
+    done
     for dir in "$kubelet_dir" "$state" "$etc" "$opt"; do
         clear "$dir"
     done

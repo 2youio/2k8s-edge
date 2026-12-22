@@ -41,6 +41,10 @@ const (
 	LabelClusterDNS = "edge.2you.io/cluster-dns"
 	LabelNodeIP     = "edge.2you.io/node-ip"
 
+	// LabelVirtualIP is the address at which the core dials the node's kubelet, given by 2k8s-hub
+	// where kube-apiserver has no egress selector. NodeRestriction keeps kubelets from writing it.
+	LabelVirtualIP = "edge.2you.io.node-restriction.kubernetes.io/virtual-ip"
+
 	// TaintPodCIDRPending keeps pods off a node until 2k8s-hub has set its podCIDR.
 	TaintPodCIDRPending = "edge.2you.io/pod-cidr-pending"
 

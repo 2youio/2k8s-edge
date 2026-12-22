@@ -194,6 +194,25 @@ func TestNoDefaultRange(t *testing.T) {
 	}
 }
 
+func TestPodCIDROfAnotherAllocator(t *testing.T) {
+	n := edgeNode("n1", "")
+	n.CreationTimestamp = metav1.Now()
+	n.Spec.Taints = []corev1.Taint{{Key: edgev1.TaintPodCIDRPending, Effect: corev1.TaintEffectNoSchedule}}
+	e := newEnv(t, n)
+	e.a.DefaultRange = netip.Prefix{}
+	if _, res := e.allocate("n1"); res.RequeueAfter <= 0 || res.RequeueAfter > eventGrace || len(e.rec.Events) > 0 {
+		t.Fatalf("a new node: %v, %d events", res, len(e.rec.Events))
+	}
+	n = e.node("n1")
+	n.Spec.PodCIDR = "10.244.7.0/24" // by kube-controller-manager
+	if err := e.c.Update(t.Context(), n); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := e.allocate("n1"); got != "10.244.7.0/24" || len(e.node("n1").Spec.Taints) > 0 {
+		t.Fatalf("podCIDR %s, taints %v", got, e.node("n1").Spec.Taints)
+	}
+}
+
 func TestParseRange(t *testing.T) {
 	if p, err := ParseRange("10.64.0.1/16"); err != nil || p != pfx("10.64.0.0/16") {
 		t.Fatalf("%v %v", p, err)
