@@ -2,7 +2,7 @@ schema: spec-driven
 
 context: |
   2k8s-edge replaces KubeEdge on the edge nodes of 2k8s clusters. The plan, its decisions (D1-D15)
-  and its stages (S1-S12) are in openspec/reference/2k8s-edge/README.md. One change per stage;
+  and its stages (S1-S13) are in openspec/reference/2k8s-edge/README.md. One change per stage;
   main specs state only what is built.
 
   Paths under ke/, docs/, backend/, jenkins/, cli/ and envs/ are in the 2k8s repository.
