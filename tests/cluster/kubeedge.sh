@@ -205,12 +205,15 @@ completes there Succeeded
 is_converted
 
 step "the way back"
-kubectl apply -f - <<END
+revert() {
+    kubectl apply -f - <<END
 apiVersion: edge.2you.io/v1alpha1
 kind: EdgeNodeUpgrade
-metadata: {name: back}
+metadata: {name: $1}
 spec: {mode: Revert, nodes: [edge-1], settleTime: 10s, drainTimeout: 3m, nodeTimeout: 15m}
 END
+}
+revert back
 completes back Succeeded
 is_kubeedge
 wait_for 60 count 1
@@ -218,5 +221,15 @@ wait_for 60 count 1
 step "once more"
 convert again test
 completes again Succeeded
+is_converted
+
+# Each begins as soon as the hub says that the one before has ended, whatever the host still does.
+step "back and forth without a pause"
+for i in 1 2 3; do
+    revert "back-$i"
+    completes "back-$i" Succeeded
+    convert "there-$i" test
+    completes "there-$i" Succeeded
+done
 is_converted
 echo "=== passed: a conversion from KubeEdge $keadm_version"

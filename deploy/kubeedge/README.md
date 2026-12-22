@@ -71,7 +71,8 @@ stops its group.
 
 The Job downloads the binaries, checks their sums, and tries the hub with a bootstrap token that expires with
 `nodeTimeout`, all while `edgecore` still runs. Then a systemd unit on the host does the switch: the end of the Job's
-pod does not stop it. If the node is not Ready in time, or the host reboots half way, the host runs `edgecore` again.
+pod does not stop it, and a pod that is started again waits for it. If another switch is still at work on the host, the Job
+waits for that one first. If the node is not Ready in time, or the host reboots half way, the host runs `edgecore` again.
 `nodeTimeout`, 20 minutes when unset and 10 at the least, includes the way back; raise it for slow links.
 
 A selector had better not name a label that a switch changes, such as `capability.2you.io/edge-agent` or

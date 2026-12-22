@@ -91,11 +91,11 @@ func bootstrapToken(node string, expires time.Time) (string, *corev1.Secret) {
 }
 
 func (s *Settings) job(u *edgev1.EdgeNodeUpgrade, n *corev1.Node, now, deadline time.Time) *batchv1.Job {
-	env := map[string]string{"NODE_NAME": n.Name, "DEADLINE": strconv.FormatInt(deadline.Unix(), 10)}
+	key := key(u, n)
+	env := map[string]string{"NODE_NAME": n.Name, "SWITCH": key.Name, "DEADLINE": strconv.FormatInt(deadline.Unix(), 10)}
 	volumes := []corev1.Volume{{Name: "host", VolumeSource: corev1.VolumeSource{
 		HostPath: &corev1.HostPathVolumeSource{Path: hostDir, Type: ptr.To(corev1.HostPathDirectoryOrCreate)}}}}
 	mounts := []corev1.VolumeMount{{Name: "host", MountPath: "/host"}}
-	key := key(u, n)
 	if u.Spec.Mode == edgev1.ModeConvert {
 		maps.Copy(env, s.env)
 		env["NODE_LABELS"] = s.nodeLabels(n)

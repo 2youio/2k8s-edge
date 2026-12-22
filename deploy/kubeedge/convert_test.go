@@ -167,13 +167,15 @@ type host struct {
 	root, bin string
 	out       string
 	crashes   bool // then the pod may end without a message
+	job       string
+	timeout   time.Duration // of the node
 }
 
 func newHost(t *testing.T) *host {
 	if runtime.GOOS != "linux" {
 		t.Skip("convert.sh is for Linux")
 	}
-	h := &host{t: t, base: t.TempDir()}
+	h := &host{t: t, base: t.TempDir(), timeout: 20 * time.Minute}
 	h.root, h.bin = filepath.Join(h.base, "root"), filepath.Join(h.base, "bin")
 	for name, script := range map[string]string{"systemctl": systemctl, "crash": crash, "nsenter": "#!/bin/sh\nshift 4\nexec \"$@\"\n",
 		"crictl": "#!/bin/sh\necho crictl >>$CONVERT_TEST_ROOT/calls\n", "sync": "#!/bin/sh\ncrash\n", "ip": ip, "ctr": ctr} {
@@ -227,12 +229,19 @@ func (h *host) remove(name string) {
 // run runs the Job's pod, and returns the termination message.
 func (h *host) run(mode string) string {
 	h.t.Helper()
+	h.job = fmt.Sprintf("%s-%d", mode, time.Now().UnixNano())
+	return h.runAgain(mode)
+}
+
+// runAgain is what a kubelet does that does not know of the pod's container.
+func (h *host) runAgain(mode string) string {
+	h.t.Helper()
 	h.write("root/dev/termination-log", "")
 	h.remove("calls")
 	cmd := exec.Command("sh", filepath.Join(h.base, "image/convert.sh"), mode)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} // for the crash
 	cmd.Env = append(os.Environ(), "PATH="+h.bin+":"+os.Getenv("PATH"), "CONVERT_TEST_ROOT="+h.root, "JOIN_TEST_ROOT="+h.root, "CONVERT_TEST_STEADY=0",
-		"DEADLINE="+strconv.FormatInt(time.Now().Add(20*time.Minute).Unix(), 10), "NODE_NAME=edge-1", "HUB_URL=wss://hub.example:443/tunnel",
+		"DEADLINE="+strconv.FormatInt(time.Now().Add(h.timeout).Unix(), 10), "SWITCH="+h.job, "NODE_NAME=edge-1", "HUB_URL=wss://hub.example:443/tunnel",
 		"NODE_LABELS=topology.2you.io/site=berlin", "NODE_TAINTS=node-role.kubernetes.io/edge:NoSchedule", "KUBELET_VERSION=v1.34.2", "KUBE_API_VERSION=0.9.0")
 	out, err := cmd.CombinedOutput()
 	h.out = string(out)
@@ -506,13 +515,78 @@ func TestMissingFiles(t *testing.T) {
 	}
 }
 
+// TestSwitchAtWork: a switch waits for that of another Job.
 func TestSwitchAtWork(t *testing.T) {
 	h := newHost(t)
+	h.must("convert")
 	h.write("root/state/switch", "deactivating")
 	h.write("root/"+work+"/files/join.sh", "")
-	if msg := h.run("convert"); !strings.Contains(msg, "another switch is at work") || !h.exists(work+"/files/join.sh") {
+	other := h.job
+	h.timeout = 7*time.Minute + 3*time.Second // 5 are kept for the way back, and 2 are needed
+	if msg := h.run("revert"); msg != "failed: the switch of the Job "+other+" is still at work on this host\n" || !h.exists(work+"/files/join.sh") {
 		t.Errorf("%q", msg)
 	}
+	h.timeout = 20 * time.Minute
+	defer h.endsSoon("")()
+	h.must("revert")
+	if !strings.Contains(h.out, "waits for the switch of the Job "+other) {
+		t.Error(h.out)
+	}
+	h.settled("edgecore")
+}
+
+// endsSoon ends the switch at work in a second, with a result. What it returns waits for that.
+func (h *host) endsSoon(result string) func() {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		time.Sleep(time.Second)
+		if result != "" {
+			_ = os.WriteFile(h.path(work+"/result"), []byte(result+"\n"), 0o600)
+		}
+		_ = os.WriteFile(h.path("state/switch"), []byte("inactive"), 0o600)
+	}()
+	return func() { <-done }
+}
+
+// TestPodStartedAgain: an edgecore that has just started kills the pod, and then starts it once more.
+func TestPodStartedAgain(t *testing.T) {
+	for _, mode := range []string{"convert", "revert"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			h := newHost(t)
+			if mode == "revert" {
+				h.must("convert")
+			}
+			h.must(mode)
+			h.timeout = time.Minute // less than a switch needs
+			if msg := h.runAgain(mode); msg != "" || strings.Contains(h.read("calls"), "systemctl start") {
+				t.Errorf("after the end: %q\n%s", msg, h.read("calls"))
+			}
+			for result, want := range map[string]string{"ok": "", "no network": "failed: no network\n"} {
+				h.remove(work + "/result")
+				h.write("root/state/switch", "active")
+				wait := h.endsSoon(result)
+				if msg := h.runAgain(mode); msg != want || strings.Contains(h.read("calls"), "systemctl start") {
+					t.Errorf("while it is at work: %q\n%s", msg, h.read("calls"))
+				}
+				wait()
+			}
+			h.settled(sideAfter[mode])
+		})
+	}
+}
+
+// TestPodStartedAgainTooEarly: the pod was killed before it could start the switch.
+func TestPodStartedAgainTooEarly(t *testing.T) {
+	h := newHost(t)
+	h.write("root/state/no-start", "")
+	h.run("convert")
+	h.remove("state/no-start")
+	if msg := h.runAgain("convert"); msg != "" {
+		t.Fatal(msg)
+	}
+	h.settled("2k8s-edge")
 }
 
 // TestSharedDaemonSets: what KubeEdge's nodes have already stays when a conversion goes back.

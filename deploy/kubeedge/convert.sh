@@ -55,11 +55,12 @@ input() {
     (umask 077 && cat "$inputs/$1" >"$host/files/$1")
 }
 
-# time_left sets left to the seconds that the switch may take.
-time_left() {
+# has_time sets left to the seconds that the switch may take, and reports whether they will do.
+has_time() {
     left=$((DEADLINE - $(date +%s) - settle_time))
-    [ "$left" -ge 120 ] || fail "too little time is left for the switch: raise nodeTimeout"
+    [ "$left" -ge 120 ]
 }
+time_left() { has_time || fail "too little time is left for the switch: raise nodeTimeout"; }
 
 prepare_convert() {
     for f in token hub-ca.crt cluster-ca.crt client-ca.crt kubelet-config.yaml; do
@@ -98,14 +99,49 @@ ended() {
     return 1
 }
 
+# owner prints the Job of the last switch since the host started, which its unit names.
+owner() { on_host sed -n 's/^Description=.* of the Job //p' "$ROOT/run/systemd/system/$unit" 2>/dev/null || :; }
+
+# wait_for_other waits for the switch of another Job: it may end after its node is Ready.
+wait_for_other() {
+    ended || log "waits for the switch of the Job $(owner), which is still at work on this host"
+    until ended; do
+        has_time || fail "the switch of the Job $(owner) is still at work on this host"
+        sleep 2
+    done
+}
+
+# report waits until this Job's switch has ended, and says how.
+report() {
+    until ended; do sleep 2; done
+    [ -e "$host/log" ] || {
+        prepared=yes
+        fail "the switch did not start: $err"
+    }
+    cat "$host/log" >&2
+    result=$(cat "$host/result" 2>/dev/null) || {
+        log "no result: the switch may still be at work" # so not with fail
+        exit 1
+    }
+    [ "$result" = ok ] || fail "$result"
+    log "done"
+}
+
 pod() {
-    mode=$1
+    mode=$1 err=
     for v in "${KUBELET_VERSION:-}" "${KUBE_API_VERSION:-}"; do
         case $v in *[!A-Za-z0-9.+_-]*) fail "not a version: $v" ;; esac
     done
-    time_left
     on_host systemctl --version >/dev/null || fail "the host has no systemd"
-    ended || fail "another switch is at work on this host"
+    # A kubelet that does not know of this pod's container, such as an edgecore that has just started,
+    # makes it again: the switch has begun then, or is over.
+    if [ -n "${SWITCH:-}" ] && [ "$(owner)" = "$SWITCH" ] && { ! ended || [ -e "$host/result" ]; }; then
+        log "this pod was started again; its switch has begun already"
+        report
+        return
+    fi
+    wait_for_other
+    time_left
 
     chmod 700 "$host"
     rm -rf "$host/files" "$host/result" "$host/log"
@@ -119,7 +155,7 @@ pod() {
     # Not with systemd-run: an older one does not know ExecStopPost.
     on_host sh -c "mkdir -p $ROOT/run/systemd/system && cat >$ROOT/run/systemd/system/$unit" <<END
 [Unit]
-Description=Switch between KubeEdge and 2k8s-edge
+Description=Switch between KubeEdge and 2k8s-edge of the Job ${SWITCH:-}
 
 [Service]
 ExecStart=/bin/sh $ROOT$dir/files/convert.sh switch $mode $((DEADLINE - settle_time)) ${KUBELET_VERSION:-}
@@ -132,18 +168,7 @@ END
     log "switching; this pod may be killed meanwhile, which changes nothing"
     # Not with --wait: that needs a D-Bus daemon, which a host may not have.
     err=$(on_host systemctl start "$unit" 2>&1) || :
-    until ended; do sleep 2; done
-    [ -e "$host/log" ] || {
-        prepared=yes
-        fail "the switch did not start: $err"
-    }
-    cat "$host/log" >&2
-    result=$(cat "$host/result" 2>/dev/null) || {
-        log "no result: the switch may still be at work" # so not with fail
-        exit 1
-    }
-    [ "$result" = ok ] || fail "$result"
-    log "done"
+    report
 }
 
 # --- on the host ---
