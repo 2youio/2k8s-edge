@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -807,8 +808,9 @@ func TestRevokedAccess(t *testing.T) {
 	path := configMaps
 	e.expect(http.StatusOK, tok, path)
 	e.expect(http.StatusOK, tok, path+"/one")
-	e.api.denyFor(userA, "list", "/v1/configmaps")
-	e.api.denyFor(userA, "get", "/v1/configmaps")
+	for _, verb := range []string{"get", "list", "watch"} {
+		e.api.denyFor(userA, verb, "/v1/configmaps")
+	}
 	// The set is stored, but no upstream watch vouches for it.
 	if w := e.watch(tok, path+"?watch=1"); w.resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("watch: %d", w.resp.StatusCode)
@@ -902,11 +904,8 @@ func TestRestoredClusterReplacesNewerSet(t *testing.T) {
 }
 
 func TestPrune(t *testing.T) {
-	var ahead atomic.Int64
-	e := newEnv(t, func(c *Config) {
-		c.Retention = 10 * time.Hour
-		c.Now = func() time.Time { return time.Now().Add(time.Duration(ahead.Load())) }
-	})
+	var ahead clock
+	e := newEnv(t, func(c *Config) { c.Retention, c.Now = 10*time.Hour, ahead.now })
 	tok := jwt(map[string]any{"sub": userA})
 	e.accept(tok, userA)
 	for _, n := range []string{"one", "two"} {
@@ -918,13 +917,13 @@ func TestPrune(t *testing.T) {
 	e.expect(http.StatusOK, e.token("kube-system:b"), configMaps)
 	w := e.watch(tok, "/api/v1/namespaces/default/pods?watch=1")
 
-	ahead.Store(int64(6 * time.Hour))
+	ahead.set(6 * time.Hour)
 	e.expect(http.StatusOK, tok, configMaps+"/two") // renewed
 	e.cache.prune(e.cache.ctx)
 	if ms, _ := e.store.metas(userA); len(ms) != 4 {
 		t.Fatalf("pruned early: %+v", ms)
 	}
-	ahead.Store(int64(12 * time.Hour))
+	ahead.set(12 * time.Hour)
 	e.cache.prune(e.cache.ctx)
 	var left []string
 	ms, err := e.store.metas(userA)
@@ -1044,7 +1043,7 @@ func TestBackend401KeepsToken(t *testing.T) {
 		next := c.Transport
 		c.Transport = roundTripperFunc(func(r *http.Request) (*http.Response, error) {
 			if strings.HasSuffix(r.URL.Path, "/proxy/") {
-				return &http.Response{StatusCode: http.StatusUnauthorized, Header: http.Header{}, Body: http.NoBody, Request: r}, nil
+				return answer(r, http.StatusUnauthorized, http.NoBody), nil
 			}
 			return next.RoundTrip(r)
 		})
@@ -1067,33 +1066,181 @@ func TestRefusedClientsLeaveNothing(t *testing.T) {
 	}
 	e.api.denyFor(userA, "list", "/v1/configmaps")
 	e.expect(http.StatusForbidden, e.token("kube-system:a"), configMaps)
-	e.cache.mu.Lock()
-	defer e.cache.mu.Unlock()
-	if len(e.cache.sels) != 0 {
-		t.Fatalf("%d selections left", len(e.cache.sels))
+	if n := e.selections(); n != 0 {
+		t.Fatalf("%d selections left", n)
 	}
 }
 
 func TestExpiredOpaqueTokenTakesItsData(t *testing.T) {
-	var ahead atomic.Int64
-	e := newEnv(t, func(c *Config) {
-		c.Now = func() time.Time { return time.Now().Add(time.Duration(ahead.Load())) }
-	})
+	var ahead clock
+	e := newEnv(t, func(c *Config) { c.Now = ahead.now })
 	tok := jwt(map[string]any{"iss": "oidc", "sub": "joe", "exp": time.Now().Add(time.Hour).Unix()})
 	e.accept(tok, "joe")
 	sa := jwt(map[string]any{"sub": userA, "exp": time.Now().Add(time.Hour).Unix()})
 	e.accept(sa, userA)
 	e.expect(http.StatusOK, tok, configMaps)
 	e.expect(http.StatusOK, sa, configMaps)
-	ahead.Store(int64(2 * time.Hour))
+	ahead.set(2 * time.Hour)
 	e.cache.prune(e.cache.ctx)
 	left, err := e.store.unused(time.Now().Add(100 * time.Hour))
 	if err != nil || len(left) != 1 || left[0].id != userA {
 		t.Fatalf("left %v %+v", err, left)
 	}
-	e.cache.mu.Lock()
-	defer e.cache.mu.Unlock()
-	if len(e.cache.sels) != 1 {
-		t.Fatalf("%d selections in memory", len(e.cache.sels))
+	if n := e.selections(); n != 1 {
+		t.Fatalf("%d selections in memory", n)
+	}
+}
+
+func TestWatchAllowedListForbidden(t *testing.T) {
+	e := newEnv(t)
+	tok := e.token("kube-system:a")
+	e.api.denyFor(userA, "list", "/v1/configmaps")
+	rv := e.api.put(configMap("kube-system", "one", nil)).(*corev1.ConfigMap).ResourceVersion
+	w := e.watch(tok, configMaps+"?watch=1&resourceVersion="+rv)
+	e.api.put(configMap("kube-system", "two", nil))
+	if ev := w.next(); ev.Type != "ADDED" || eventMeta(t, ev).Name != "two" {
+		t.Fatalf("event: %+v", ev)
+	}
+}
+
+func TestRestoreDropsOlderHistoryElsewhere(t *testing.T) {
+	e := newEnv(t)
+	tok, other := e.token("kube-system:a"), e.token("kube-system:b")
+	for range 5 {
+		e.api.put(configMap("kube-system", "lost", nil))
+	}
+	const all = "/api/v1/configmaps"
+	e.expect(http.StatusOK, tok, configMaps)
+	e.expect(http.StatusOK, tok, all)
+	e.expect(http.StatusOK, tok, configMaps+"/lost")
+	e.expect(http.StatusOK, other, all)
+	e.expect(http.StatusOK, other, "/api/v1/namespaces/default/pods")
+	e.api.restore(50)
+	e.expect(http.StatusOK, tok, configMaps)
+	e.tun.set(true)
+	if list := e.expect(http.StatusOK, tok, configMaps); bytes.Contains(list, []byte("lost")) {
+		t.Fatalf("from before the restore: %s", list)
+	}
+	e.expect(http.StatusNotFound, tok, configMaps+"/lost")
+	e.expect(http.StatusServiceUnavailable, tok, all)
+	e.expect(http.StatusServiceUnavailable, other, all)
+	e.expect(http.StatusOK, other, "/api/v1/namespaces/default/pods")
+}
+
+// answer is an upstream answer made up by a test's transport.
+func answer(r *http.Request, code int, body io.ReadCloser) *http.Response {
+	return &http.Response{StatusCode: code, Header: http.Header{"Content-Type": {mediaJSON}}, Body: body, Request: r}
+}
+
+func TestSilentUpstreamWatchIsRenewed(t *testing.T) {
+	var watches atomic.Int64
+	e := newEnv(t, func(c *Config) {
+		c.WatchTimeout, c.UpstreamTimeout = 20*time.Millisecond, 20*time.Millisecond
+		next := c.Transport
+		c.Transport = roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+			if r.URL.Query().Get("watch") == "" {
+				return next.RoundTrip(r)
+			}
+			watches.Add(1)
+			return answer(r, http.StatusOK, &stalledBody{http.NoBody, r.Context()}), nil
+		})
+	})
+	e.watch(e.token("kube-system:a"), configMaps+"?watch=1")
+	waitFor(t, 3*time.Second, "another watch", func() bool { return watches.Load() > 1 })
+}
+
+func TestRepeatedRelistsBackOff(t *testing.T) {
+	e := newEnv(t, func(c *Config) { c.MaxBackoff = 10 * time.Second })
+	e.api.mu.Lock()
+	e.api.compacted = 1 << 40
+	e.api.mu.Unlock()
+	e.watch(e.token("kube-system:a"), configMaps+"?watch=1")
+	time.Sleep(600 * time.Millisecond)
+	if n := e.api.lists(configMaps); n < 2 || n > 12 {
+		t.Fatalf("%d lists", n)
+	}
+}
+
+func TestClockAheadOfToken(t *testing.T) {
+	e := newEnv(t, func(c *Config) { c.Now = func() time.Time { return time.Now().Add(2 * time.Hour) } })
+	tok := e.token("kube-system:a")
+	e.expect(http.StatusOK, tok, configMaps)
+	w := e.watch(tok, configMaps+"?watch=1&resourceVersion=100")
+	e.api.put(configMap("kube-system", "one", nil))
+	if ev := w.next(); ev.Type != "ADDED" {
+		t.Fatalf("event: %+v", ev)
+	}
+}
+
+func TestListWithoutUsableVersion(t *testing.T) {
+	for _, version := range []string{"", `"resourceVersion":"opaque"`} {
+		var logged atomic.Int64
+		e := newEnv(t, func(c *Config) {
+			c.Logf = func(string, ...any) { logged.Add(1) }
+			c.Transport = roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+				if r.URL.Query().Get("watch") != "" {
+					return answer(r, http.StatusMethodNotAllowed, io.NopCloser(strings.NewReader("{}"))), nil
+				}
+				return answer(r, http.StatusOK, io.NopCloser(strings.NewReader(
+					`{"kind":"PodMetricsList","apiVersion":"metrics.k8s.io/v1beta1","metadata":{`+version+`},"items":[]}`))), nil
+			})
+		})
+		tok := e.token("kube-system:a")
+		e.expect(http.StatusOK, tok, "/apis/metrics.k8s.io/v1beta1/pods")
+		e.expect(http.StatusMethodNotAllowed, tok, "/apis/metrics.k8s.io/v1beta1/pods?watch=1")
+		if logged.Load() != 0 {
+			t.Fatal("logged")
+		}
+	}
+}
+
+func TestPruneFreesSelectionsInMemory(t *testing.T) {
+	var ahead clock
+	e := newEnv(t, func(c *Config) { c.Now = ahead.now })
+	tok := jwt(map[string]any{"sub": userA})
+	e.accept(tok, userA)
+	e.expect(http.StatusOK, tok, configMaps)
+	e.cache.prune(e.cache.ctx)
+	if e.selections() != 1 {
+		t.Fatal("selection in use freed")
+	}
+	ahead.set(100 * 24 * time.Hour)
+	e.cache.prune(e.cache.ctx)
+	if e.selections() != 0 {
+		t.Fatal("dropped selection kept in memory")
+	}
+}
+
+func TestUpgradeOverHTTP1(t *testing.T) {
+	up := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Upgrade") == "" {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		conn, _, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			w.WriteHeader(http.StatusHTTPVersionNotSupported)
+			return
+		}
+		defer conn.Close()
+		_, _ = io.WriteString(conn, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: "+
+			r.Header.Get("Upgrade")+"\r\n\r\n")
+	}))
+	up.EnableHTTP2 = true
+	up.StartTLS()
+	defer up.Close()
+	e := newEnv(t, func(c *Config) {
+		c.Server, _ = url.Parse(up.URL)
+		c.Transport = up.Client().Transport
+	})
+	const exec = "/api/v1/namespaces/a/pods/p/exec"
+	if resp, _ := e.do(http.MethodPost, "t", exec, "", nil); resp.StatusCode != http.StatusNoContent {
+		t.Fatal(resp.Status) // now there is an HTTP/2 connection
+	}
+	for path, proto := range map[string]string{exec: "SPDY/3.1", "/api/v1/pods?watch=1": "websocket"} {
+		resp, _ := e.do(http.MethodGet, "t", path, "", nil, "Connection", "Upgrade", "Upgrade", proto)
+		if resp.StatusCode != http.StatusSwitchingProtocols {
+			t.Fatalf("%s: %s", proto, resp.Status)
+		}
 	}
 }

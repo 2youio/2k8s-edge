@@ -2,6 +2,7 @@ package cache
 
 import (
 	"cmp"
+	"errors"
 	"net/http"
 	"slices"
 	"strconv"
@@ -40,7 +41,7 @@ func (c *Cache) serveRead(w http.ResponseWriter, r *http.Request, cl *client, re
 	answer, err := c.fetch(r.Context(), cl, sel, q, false)
 	switch {
 	case err == nil:
-		if serr := c.storeRead(cl.id, sel, answer, base); serr != nil {
+		if serr := c.storeRead(cl.id, sel, answer, base); serr != nil && !errors.Is(serr, errUncacheable) {
 			c.cfg.Logf("cache: storing %s for %s: %v", sel.path(), cl.id, serr)
 		}
 		if req.verb == verbList {
@@ -79,6 +80,10 @@ func (c *Cache) touch(id Identity, sel selector) {
 // storeRead stores an online answer under the client's identity (see
 // supersededBy for base).
 func (c *Cache) storeRead(id Identity, sel selector, obj runtime.Object, base uint64) error {
+	rv, err := objectRV(obj)
+	if err != nil {
+		return err
+	}
 	if !sel.Get {
 		s, err := c.selection(id, sel)
 		if err != nil {
@@ -86,16 +91,16 @@ func (c *Cache) storeRead(id Identity, sel selector, obj runtime.Object, base ui
 		}
 		return c.storeList(s, obj, base)
 	}
-	rv, err := objectRV(obj)
-	if err != nil || rv == base {
-		return err
+	if rv == base {
+		return nil
 	}
 	o, err := toStored(obj)
 	if err != nil {
 		return err
 	}
 	m := newMeta(sel, obj.GetObjectKind().GroupVersionKind(), rv)
-	_, _, err = c.cfg.Store.replace(string(id), sel.key(), m, []storedObject{o}, base, c.now())
+	r, err := c.cfg.Store.replace(string(id), sel.key(), m, []storedObject{o}, base, c.now())
+	c.outdate(r.stale)
 	return err
 }
 
@@ -261,6 +266,11 @@ func (c *Cache) unavailable() error {
 // by the selection's upstream watch.
 func (c *Cache) serveWatch(w http.ResponseWriter, r *http.Request, cl *client, req *request) {
 	s, wch, first, err := c.openWatch(r, cl, req)
+	if apierrors.IsForbidden(err) || errors.Is(err, errUncacheable) {
+		// There is no list to watch from; the apiserver may still allow the watch.
+		c.passthrough(w, r, cl)
+		return
+	}
 	if err != nil {
 		if isOffline(err) {
 			err = c.unavailable()

@@ -18,6 +18,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/util/httpstream"
 	"k8s.io/apimachinery/pkg/util/wait"
 )
 
@@ -28,9 +29,10 @@ type Config struct {
 	// Server is the apiserver's base URL.
 	Server *url.URL
 	// Transport carries bearer-token clients' requests, their token as sent.
+	// Upgrades need it to be an *http.Transport, or to speak HTTP/1.1.
 	Transport http.RoundTripper
-	// KubeletTransport presents the kubelet's current client certificate
-	// (tunnel.KeyPairLoader); nil when kubelet clients are not served.
+	// KubeletTransport presents the kubelet's current client certificate (see
+	// the function of that name); nil when kubelet clients are not served.
 	KubeletTransport http.RoundTripper
 	// KubeletName returns the kubelet certificate's subject: a verified local
 	// client certificate with this common name is the kubelet. See CommonName.
@@ -58,6 +60,8 @@ type Config struct {
 	// UpstreamTimeout is how long a cacheable request waits for the apiserver's
 	// answer to begin or go on before the cache answers as offline.
 	UpstreamTimeout time.Duration
+	// WatchTimeout is the least time an upstream watch runs before it is renewed.
+	WatchTimeout time.Duration
 	// Retention is how long a get, list or watch nobody repeats stays stored.
 	Retention time.Duration
 	// RetryAfter is the Retry-After of 503 answers.
@@ -70,6 +74,8 @@ type Config struct {
 type Cache struct {
 	cfg   Config
 	proxy *httputil.ReverseProxy
+	// upgrade is Config.Transport for requests to switch protocols.
+	upgrade http.RoundTripper
 
 	ctx  context.Context
 	stop context.CancelFunc
@@ -98,6 +104,7 @@ func New(cfg Config) (*Cache, error) {
 	cfg.MinBackoff = cmp.Or(cfg.MinBackoff, 500*time.Millisecond)
 	cfg.MaxBackoff = cmp.Or(cfg.MaxBackoff, 30*time.Second)
 	cfg.UpstreamTimeout = cmp.Or(cfg.UpstreamTimeout, 10*time.Second)
+	cfg.WatchTimeout = cmp.Or(cfg.WatchTimeout, 5*time.Minute)
 	cfg.Retention = cmp.Or(cfg.Retention, 30*24*time.Hour)
 	cfg.RetryAfter = cmp.Or(cfg.RetryAfter, 5*time.Second)
 	if cfg.Logf == nil {
@@ -111,7 +118,7 @@ func New(cfg Config) (*Cache, error) {
 		creds: map[Identity][]*client{}, sels: map[selKey]*selection{},
 	}
 	c.ctx, c.stop = context.WithCancel(context.Background())
-	c.proxy = c.newProxy()
+	c.proxy, c.upgrade = c.newProxy(), http1Only(cfg.Transport)
 	c.wg.Go(func() { wait.UntilWithContext(c.ctx, c.prune, time.Hour) })
 	return c, nil
 }
@@ -130,18 +137,41 @@ func (c *Cache) prune(context.Context) {
 	cutoff := now.Add(-c.cfg.Retention)
 	unused, err := c.cfg.Store.unused(cutoff)
 	for _, u := range unused {
-		if u.sel.Get {
-			_, err = c.cfg.Store.dropUnused(string(u.id), u.sel.key(), cutoff)
-		} else if s, serr := c.selection(u.id, u.sel); serr == nil {
-			err = s.dropUnused(cutoff)
-		}
-		if err != nil {
-			break
-		}
+		err = errors.Join(err, c.dropUnused(u, cutoff))
 	}
+	c.forgetIdle()
 	if err != nil {
 		c.cfg.Logf("cache: pruning: %v", err)
 	}
+}
+
+// dropUnused drops u unless it was used since cutoff.
+func (c *Cache) dropUnused(u storedSelection, cutoff time.Time) error {
+	if u.sel.Get {
+		_, err := c.cfg.Store.dropUnused(string(u.id), u.sel.key(), cutoff)
+		return err
+	}
+	s, err := c.selection(u.id, u.sel)
+	if err != nil {
+		return err
+	}
+	return s.dropUnused(cutoff)
+}
+
+// http1Only is rt without HTTP/2, which cannot switch protocols, as exec over
+// SPDY does.
+func http1Only(rt http.RoundTripper) http.RoundTripper {
+	t, ok := rt.(*http.Transport)
+	if !ok {
+		return rt
+	}
+	t = t.Clone()
+	t.Protocols = new(http.Protocols)
+	t.Protocols.SetHTTP1(true)
+	if t.TLSClientConfig != nil {
+		t.TLSClientConfig.NextProtos = nil // Clone leaves h2 in it
+	}
+	return t
 }
 
 // Close stops every upstream watch and waits for them.
@@ -166,7 +196,8 @@ func (c *Cache) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	req, ok := parseRequest(r)
 	switch {
-	case !ok || impersonating(r.Header):
+	case !ok || impersonating(r.Header) || cl.expired(c.now()):
+		// Expired by this clock: the apiserver's decides.
 		c.passthrough(w, r, cl)
 	case req.verb == verbWatch:
 		c.serveWatch(w, r, cl, req)
@@ -199,6 +230,9 @@ func (c *Cache) send(cl *client, r *http.Request) (*http.Response, error) {
 		r.Header.Del("Authorization")
 	} else {
 		r.Header.Set("Authorization", "Bearer "+cl.token)
+		if httpstream.IsUpgradeRequest(r) {
+			rt = c.upgrade
+		}
 	}
 	resp, err := rt.RoundTrip(r)
 	if err != nil {

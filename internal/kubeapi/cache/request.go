@@ -13,6 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/util/httpstream"
 )
 
 const (
@@ -110,7 +111,7 @@ func splitPath(p string) (gv schema.GroupVersion, rest []string, ok bool) {
 // parseRequest returns the request if the cache can answer it, else false.
 func parseRequest(r *http.Request) (*request, bool) {
 	gv, parts, ok := splitPath(r.URL.Path)
-	if r.Method != http.MethodGet || !ok || parts[0] == "watch" || parts[0] == "proxy" {
+	if r.Method != http.MethodGet || httpstream.IsUpgradeRequest(r) || !ok || parts[0] == "watch" || parts[0] == "proxy" {
 		return nil, false
 	}
 	req := &request{}

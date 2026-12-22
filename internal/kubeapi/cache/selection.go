@@ -3,7 +3,9 @@ package cache
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"sync"
@@ -55,6 +57,9 @@ type selection struct {
 	linger *time.Timer
 }
 
+// errHistoryReplaced ends watches when the apiserver's store went back.
+var errHistoryReplaced = apierrors.NewResourceExpired("the apiserver's history was replaced")
+
 type selKey struct {
 	id  Identity
 	key string
@@ -94,13 +99,21 @@ func parseRV(s string) (uint64, error) {
 	return strconv.ParseUint(s, 10, 64)
 }
 
-// objectRV is obj's resourceVersion as a number.
+// errUncacheable is of answers without a usable resourceVersion, as an
+// aggregated API's may be.
+var errUncacheable = errors.New("not cacheable")
+
+// objectRV is the resourceVersion of an object or list as a number.
 func objectRV(obj runtime.Object) (uint64, error) {
-	acc, err := meta.Accessor(obj)
+	acc, err := meta.CommonAccessor(obj)
 	if err != nil {
 		return 0, err
 	}
-	return parseRV(acc.GetResourceVersion())
+	rv, err := parseRV(acc.GetResourceVersion())
+	if err != nil {
+		return 0, fmt.Errorf("%w: resourceVersion: %w", errUncacheable, err)
+	}
+	return rv, nil
 }
 
 func objectKey(namespace, name string) string {
@@ -120,14 +133,15 @@ func toStored(obj runtime.Object) (storedObject, error) {
 }
 
 // replace makes items, current at rv, the selection's set and sends watchers
-// the differences, if rv supersedes the set (see supersededBy for base).
-func (s *selection) replace(gvk schema.GroupVersionKind, items []runtime.Object, rv, base uint64) error {
+// the differences (see supersededBy for base). It returns the selections that
+// Store.replace dropped, for Cache.outdate once s.mu is free.
+func (s *selection) replace(gvk schema.GroupVersionKind, items []runtime.Object, rv, base uint64) ([]storedSelection, error) {
 	objs := make([]storedObject, 0, len(items))
 	byKey := make(map[string]runtime.Object, len(items))
 	for _, it := range items {
 		o, err := toStored(it)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		objs = append(objs, o)
 		byKey[o.Key] = it
@@ -135,17 +149,17 @@ func (s *selection) replace(gvk schema.GroupVersionKind, items []runtime.Object,
 	m := newMeta(s.sel, gvk, rv)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	changes, replaced, err := s.c.cfg.Store.replace(string(s.id), s.key, m, objs, base, s.c.now())
-	if err != nil || !replaced {
-		return err
+	r, err := s.c.cfg.Store.replace(string(s.id), s.key, m, objs, base, s.c.now())
+	if err != nil {
+		return nil, err
 	}
 	prev := s.meta
-	s.meta = m
-	if !prev.stored() || rv < prev.RV {
+	s.meta = r.meta
+	if !prev.stored() || s.meta.RV < prev.RV {
 		// No history leads up to this set.
-		s.ring, s.floor = nil, rv
-		s.endWatches(apierrors.NewResourceExpired("the apiserver's history was replaced"))
-		return nil
+		s.ring, s.floor = nil, s.meta.RV
+		s.endWatches(errHistoryReplaced)
+		return r.stale, nil
 	}
 	// A client cut half way resumes from its last object's resourceVersion, so
 	// they ascend to rv, deletes at the previous set's.
@@ -156,17 +170,19 @@ func (s *selection) replace(gvk schema.GroupVersionKind, items []runtime.Object,
 		n, _ := parseRV(ch.Obj.RV)
 		return n
 	}
-	slices.SortStableFunc(changes, func(a, b change) int { return cmp.Compare(objRV(a), objRV(b)) })
-	events := make([]event, 0, len(changes))
-	for _, ch := range changes {
-		ev := event{typ: ch.Type, obj: byKey[ch.Obj.Key], rv: rv}
-		if ch.Type == watch.Deleted {
+	slices.SortStableFunc(r.changes, func(a, b change) int { return cmp.Compare(objRV(a), objRV(b)) })
+	events := make([]event, 0, len(r.changes))
+	for _, ch := range r.changes {
+		ev := event{typ: ch.Type, rv: rv}
+		if ch.Type != watch.Deleted {
+			ev.obj = byKey[ch.Obj.Key].DeepCopyObject() // or it keeps the whole list
+		} else {
 			if ev.obj, err = decode(ch.Obj.Data); err != nil {
-				return err
+				return nil, err
 			}
 			acc, err := meta.Accessor(ev.obj)
 			if err != nil {
-				return err
+				return nil, err
 			}
 			acc.SetResourceVersion(strconv.FormatUint(prev.RV, 10))
 		}
@@ -175,7 +191,7 @@ func (s *selection) replace(gvk schema.GroupVersionKind, items []runtime.Object,
 	for _, ev := range events {
 		s.publish(ev)
 	}
-	return nil
+	return nil, nil
 }
 
 // apply stores one upstream event newer than the set and sends it to watchers.
@@ -212,7 +228,7 @@ func (s *selection) bookmark(rv uint64) error {
 	}
 	m := s.meta
 	m.RV = rv
-	if err := s.c.cfg.Store.setMeta(string(s.id), s.key, m); err != nil {
+	if err := s.c.cfg.Store.apply(string(s.id), s.key, m); err != nil {
 		return err
 	}
 	s.meta = m
@@ -283,7 +299,7 @@ func (s *selection) subscribe(from uint64, bookmarks, initial bool) (*watcher, [
 	var first []event
 	switch {
 	case !s.meta.stored():
-		return nil, nil, apierrors.NewResourceExpired("the cached set is gone")
+		return nil, nil, errSetGone
 	case from > s.meta.RV:
 		return nil, nil, apierrors.NewResourceExpired(fmt.Sprintf("resourceVersion %d is newer than the cache's %d", from, s.meta.RV))
 	case from == 0 || initial:
@@ -346,15 +362,28 @@ func (s *selection) refuse(err error) {
 	s.endWatches(err)
 }
 
-// forbid is refuse for an identity that may not read the selection any more:
-// the stored set goes too.
-func (s *selection) forbid(err error) error {
+// discard is refuse for a set that may not be served any more: it goes too.
+func (s *selection) discard(err error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.forget(err)
+	return s.c.cfg.Store.drop(string(s.id), s.key)
+}
+
+// outdate is refuse for a set the store dropped at rv, unless it is another now.
+func (s *selection) outdate(rv uint64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.meta.RV == rv {
+		s.forget(errHistoryReplaced)
+	}
+}
+
+// forget ends what uses the set in memory, and it. s.mu is held.
+func (s *selection) forget(err error) {
 	s.stopUpstream()
 	s.endWatches(err)
 	s.reset()
-	return s.c.cfg.Store.drop(string(s.id), s.key)
 }
 
 // dropUnused drops the set if it was not used since cutoff.
@@ -373,6 +402,22 @@ func (s *selection) dropUnused(cutoff time.Time) error {
 
 // reset forgets the set in memory. s.mu is held.
 func (s *selection) reset() { s.meta, s.ring, s.floor = selMeta{}, nil, 0 }
+
+// idle reports whether nothing is lost with s. It does not wait: one in use is not.
+func (s *selection) idle() bool {
+	if !s.mu.TryLock() {
+		return false
+	}
+	defer s.mu.Unlock()
+	return !s.meta.stored() && s.cancel == nil
+}
+
+// forgetIdle frees the selections in memory that hold nothing.
+func (c *Cache) forgetIdle() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	maps.DeleteFunc(c.sels, func(_ selKey, s *selection) bool { return s.idle() })
+}
 
 // state returns the set's meta and whether an upstream watch keeps it current.
 func (s *selection) state() (m selMeta, live bool) {

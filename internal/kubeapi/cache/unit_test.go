@@ -2,17 +2,22 @@ package cache
 
 import (
 	"bytes"
+	"crypto/tls"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	edgetunnel "github.com/2youio/2k8s-edge/internal/tunnel"
 	"github.com/2youio/2k8s-edge/internal/tunnel/tunneltest"
+	bolt "go.etcd.io/bbolt"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -241,30 +246,30 @@ func TestStoreReplaceApplyAndReopen(t *testing.T) {
 	}
 	m := selMeta{Selector: selector{Version: "v1", Resource: "pods"}, RV: 10, APIVersion: "v1", Kind: "PodList"}
 	key := m.Selector.key()
-	ch, _, err := s.replace("id", key, m, []storedObject{stored(t, "a", "1"), stored(t, "b", "2")}, 0, time.Now())
-	if err != nil || len(ch) != 2 {
-		t.Fatalf("first replace: %v %v", err, ch)
+	r, err := s.replace("id", key, m, []storedObject{stored(t, "a", "1"), stored(t, "b", "2")}, 0, time.Now())
+	if err != nil || len(r.changes) != 2 {
+		t.Fatalf("first replace: %v %v", err, r.changes)
 	}
 	m.RV = 20
-	ch, _, err = s.replace("id", key, m, []storedObject{stored(t, "b", "3"), stored(t, "c", "4")}, 0, time.Now())
+	r, err = s.replace("id", key, m, []storedObject{stored(t, "b", "3"), stored(t, "c", "4")}, 0, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
 	types := map[string]watch.EventType{}
-	for _, c := range ch {
+	for _, c := range r.changes {
 		types[c.Obj.Key] = c.Type
 	}
 	if types["a/a"] != watch.Deleted || types["a/b"] != watch.Modified || types["a/c"] != watch.Added || len(types) != 3 {
 		t.Fatalf("diff %v", types)
 	}
-	if _, replaced, err := s.replace("id", key, m, nil, 0, time.Now()); err != nil || replaced {
+	if r, err := s.replace("id", key, m, nil, 0, time.Now()); err != nil || r.changes != nil {
 		t.Fatalf("set replaced by one as old: %v", err)
 	}
 	m.RV = 21
 	if err := s.apply("id", key, m, change{Type: watch.Deleted, Obj: stored(t, "c", "21")}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.setMeta("id", key, selMeta{Selector: m.Selector, RV: 25, APIVersion: "v1", Kind: "PodList"}); err != nil {
+	if err := s.apply("id", key, selMeta{Selector: m.Selector, RV: 25, APIVersion: "v1", Kind: "PodList"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.putToken("h", tokenRecord{Identity: "x", Expiry: time.Now().Add(time.Hour)}); err != nil {
@@ -317,23 +322,64 @@ func TestStoreReplaceApplyAndReopen(t *testing.T) {
 	if err := s.drop("nobody", key); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.setMeta("nobody", key, m); err != nil {
-		t.Fatal(err)
+	if err := s.apply("nobody", key, m); err == nil {
+		t.Fatal("bookmark stored without its set")
 	}
 }
 
 func TestOpenDamagedStore(t *testing.T) {
-	for name, data := range map[string][]byte{"garbage": bytes.Repeat([]byte("x"), 1<<16), "truncated": []byte("x")} {
+	page := os.Getpagesize()
+	flip := func(data []byte, from int) []byte {
+		for i := from; i < len(data); i++ {
+			data[i] ^= 0xff
+		}
+		return data
+	}
+	for name, tc := range map[string]struct {
+		unclean bool
+		harm    func(data []byte) []byte
+	}{
+		"garbage":       {harm: func([]byte) []byte { return bytes.Repeat([]byte("x"), 1<<16) }},
+		"no meta pages": {harm: func(data []byte) []byte { return data[:1] }},
+		"no more":       {harm: func(data []byte) []byte { return data[:2*page] }},
+		"cut off":       {harm: func(data []byte) []byte { return data[:3*page] }},
+		"all pages":     {harm: func(data []byte) []byte { return flip(data, 2*page) }},
+		// bbolt itself would find this one only once it reads the page.
+		"token page": {unclean: true, harm: func(data []byte) []byte {
+			return flip(data, bytes.LastIndex(data, []byte("xxxx"))/page*page)
+		}},
+	} {
 		t.Run(name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "c.db")
-			if err := os.WriteFile(path, data, 0o600); err != nil {
-				t.Fatal(err)
-			}
 			s, err := OpenStore(path)
 			if err != nil {
 				t.Fatal(err)
 			}
+			for i := range 100 {
+				if err := s.putToken(strconv.Itoa(i), tokenRecord{Identity: strings.Repeat("x", 500)}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.unclean {
+				s.db.Close()
+			} else if err := s.Close(); err != nil {
+				t.Fatal(err)
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			data = tc.harm(data)
+			if err := os.WriteFile(path, data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if s, err = OpenStore(path); err != nil {
+				t.Fatal(err)
+			}
 			defer s.Close()
+			if _, found, err := s.token("1"); found || err != nil {
+				t.Fatalf("not started empty: %v", err)
+			}
 			if got, err := os.ReadFile(path + ".damaged"); err != nil || !bytes.Equal(got, data) {
 				t.Fatalf("damaged file not kept: %v", err)
 			}
@@ -341,6 +387,25 @@ func TestOpenDamagedStore(t *testing.T) {
 	}
 	if _, err := OpenStore(filepath.Join(t.TempDir(), "missing", "c.db")); err == nil {
 		t.Fatal("opened in a missing directory")
+	}
+}
+
+func TestOpenAfterUncleanStop(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "c.db")
+	s, err := OpenStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.putToken("h", tokenRecord{Identity: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	s.db.Close()
+	if s, err = OpenStore(path); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, found, err := s.token("h"); !found || err != nil {
+		t.Fatalf("sound file not kept: %v", err)
 	}
 }
 
@@ -370,24 +435,80 @@ func TestTokenIdentity(t *testing.T) {
 	}
 }
 
-func TestKubeletNameFollowsRotation(t *testing.T) {
-	dir, ca := t.TempDir(), tunneltest.NewCA(t, "ca")
+// kubeletCert returns the path of a kubelet certificate file, missing at
+// first, and a func writing node's certificate to it, dated age ago.
+func kubeletCert(t *testing.T, ca *tunneltest.CA) (path string, rotate func(node string, age time.Duration)) {
 	const file = "kubelet-client-current.pem"
-	path := filepath.Join(dir, file)
+	dir := t.TempDir()
+	path = filepath.Join(dir, file)
+	return path, func(node string, age time.Duration) {
+		t.Helper()
+		cert := ca.Issue(t, tunneltest.NodeLeaf(node))
+		tunneltest.Write(t, dir, file, append(cert.CertPEM, cert.KeyPEM...))
+		mod := time.Now().Add(-age)
+		if err := os.Chtimes(path, mod, mod); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestKubeletNameFollowsRotation(t *testing.T) {
+	path, rotate := kubeletCert(t, tunneltest.NewCA(t, "ca"))
 	name := CommonName(edgetunnel.KeyPairLoader(path, path))
 	if _, err := name(); err == nil {
 		t.Fatal("missing file read")
 	}
 	for i, node := range []string{"a", "b"} {
-		cert := ca.Issue(t, tunneltest.NodeLeaf(node))
-		tunneltest.Write(t, dir, file, append(cert.CertPEM, cert.KeyPEM...))
-		mod := time.Now().Add(time.Duration(i-2) * time.Minute)
-		if err := os.Chtimes(path, mod, mod); err != nil {
-			t.Fatal(err)
-		}
+		rotate(node, time.Duration(2-i)*time.Minute)
 		if cn, err := name(); err != nil || cn != "system:node:"+node {
 			t.Fatal(cn, err)
 		}
+	}
+}
+
+func TestKubeletTransportFollowsRotation(t *testing.T) {
+	ca := tunneltest.NewCA(t, "ca")
+	path, rotate := kubeletCert(t, ca)
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, r.TLS.PeerCertificates[0].Subject.CommonName)
+		_ = http.NewResponseController(w).Flush()
+		if r.URL.Path == "/watch" {
+			<-r.Context().Done()
+		}
+	}))
+	srv.EnableHTTP2 = true
+	srv.TLS = &tls.Config{ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: ca.Pool()}
+	srv.StartTLS()
+	defer srv.Close()
+	defer srv.CloseClientConnections()
+	base := srv.Client().Transport.(*http.Transport)
+	hc := &http.Client{Transport: KubeletTransport(edgetunnel.KeyPairLoader(path, path), base)}
+	if _, err := hc.Get(srv.URL); err == nil {
+		t.Fatal("request without a certificate")
+	}
+	who := func() string {
+		t.Helper()
+		resp, err := hc.Get(srv.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		data, _ := io.ReadAll(resp.Body)
+		return string(data)
+	}
+	rotate("a", 2*time.Minute)
+	// A watch keeps the first connection busy.
+	resp, err := hc.Get(srv.URL + "/watch")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if cn := who(); cn != "system:node:a" {
+		t.Fatal(cn)
+	}
+	rotate("b", time.Minute)
+	if cn := who(); cn != "system:node:b" {
+		t.Fatalf("after the rotation: %s", cn)
 	}
 }
 
@@ -458,7 +579,7 @@ func TestReplaceHistory(t *testing.T) {
 	s := offlineSelection(e)
 	set := func(rv, base uint64, objs ...runtime.Object) {
 		t.Helper()
-		if err := s.replace(configMapList, objs, rv, base); err != nil {
+		if _, err := s.replace(configMapList, objs, rv, base); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -538,7 +659,7 @@ func TestCoversAndMatches(t *testing.T) {
 func TestSelectionHistoryAndSlowWatchers(t *testing.T) {
 	e := newEnv(t, func(c *Config) { c.History = 3; c.WatcherBuffer = 1 })
 	s := offlineSelection(e)
-	if err := s.replace(configMapList, []runtime.Object{cm("x", "5")}, 10, 0); err != nil {
+	if _, err := s.replace(configMapList, []runtime.Object{cm("x", "5")}, 10, 0); err != nil {
 		t.Fatal(err)
 	}
 	for i, rv := range []string{"11", "12", "13", "14"} {
@@ -575,4 +696,78 @@ func TestSelectionHistoryAndSlowWatchers(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.unsubscribe(w)
+}
+
+func TestExpiredTokenIsNotRecorded(t *testing.T) {
+	e := newEnv(t)
+	cl := &client{id: "x", token: "t", tokenHash: "h", expiry: time.Now().Add(-time.Minute)}
+	e.cache.accepted(cl)
+	if _, found, err := e.store.token("h"); found || err != nil || cl.known {
+		t.Fatal("expired token recorded", err)
+	}
+}
+
+func openTestStore(t *testing.T) *Store {
+	t.Helper()
+	s, err := OpenStore(filepath.Join(t.TempDir(), "c.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	return s
+}
+
+func TestStoreCrashesOnDamageInUse(t *testing.T) {
+	s := openTestStore(t)
+	var got any
+	s.crash = func(r any) { got = r }
+	_ = s.view(func(*bolt.Tx) error { panic("bad page") })
+	if got != "bad page" {
+		t.Fatal(got)
+	}
+	got = nil
+	err := s.update(func(tx *bolt.Tx) error { return tx.Bucket(bucketTokens).Put([]byte("h"), []byte("bad")) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _ = s.token("h"); got == nil {
+		t.Fatal("undecodable record passed over")
+	}
+}
+
+// TestCrash runs itself in another process, which must die and leave no file.
+func TestCrash(t *testing.T) {
+	if path := os.Getenv("CRASH_STORE"); path != "" {
+		s, err := OpenStore(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = recover() }()
+		_ = s.view(func(*bolt.Tx) error { panic("bad page") })
+		return
+	}
+	path := filepath.Join(t.TempDir(), "c.db")
+	cmd := exec.Command(os.Args[0], "-test.run=^TestCrash$")
+	cmd.Env = append(os.Environ(), "CRASH_STORE="+path)
+	out, err := cmd.CombinedOutput()
+	if err == nil || !bytes.Contains(out, []byte("damaged cache file: bad page")) {
+		t.Fatalf("%v: %s", err, out)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal("file left in place", err)
+	}
+	if _, err := os.Stat(path + ".damaged"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestApplyNeedsTheStoredSet(t *testing.T) {
+	s := openTestStore(t)
+	m := selMeta{Selector: selector{Version: "v1", Resource: "pods"}, RV: 10, APIVersion: "v1", Kind: "PodList"}
+	if err := s.apply("id", m.Selector.key(), m, change{Type: watch.Added, Obj: stored(t, "a", "10")}); err == nil {
+		t.Fatal("event stored without its set")
+	}
+	if ms, err := s.metas("id"); err != nil || len(ms) != 0 {
+		t.Fatal(ms, err)
+	}
 }

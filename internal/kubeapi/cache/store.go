@@ -2,10 +2,14 @@ package cache
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"log"
 	"os"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -13,6 +17,7 @@ import (
 
 	bolt "go.etcd.io/bbolt"
 	berrors "go.etcd.io/bbolt/errors"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/watch"
 )
@@ -20,6 +25,7 @@ import (
 var (
 	bucketTokens  = []byte("tokens")
 	bucketIDs     = []byte("ids")
+	bucketOpen    = []byte("open") // there while the file is in use
 	bucketObjects = []byte("o")
 	keyMeta       = []byte("meta")
 	keyUsed       = []byte("used")
@@ -29,6 +35,32 @@ var (
 // last answer kept current by watch events. Identities never share buckets.
 type Store struct {
 	db *bolt.DB
+	// crash ends the process on damage met while the file is in use.
+	crash func(any)
+}
+
+// crash moves the file at path aside, for an empty start, and panics where no
+// one recovers, as net/http does in handlers.
+func crash(path string) func(any) {
+	return func(r any) {
+		stack := debug.Stack()
+		err := os.Rename(path, path+".damaged")
+		go panic(fmt.Sprintf("%v: %v (moving it aside: %v)\n%s", errDamaged, r, err, stack))
+		select {}
+	}
+}
+
+func (s *Store) view(fn func(*bolt.Tx) error) error { return s.run(s.db.View, fn) }
+
+func (s *Store) update(fn func(*bolt.Tx) error) error { return s.run(s.db.Update, fn) }
+
+func (s *Store) run(tx func(func(*bolt.Tx) error) error, fn func(*bolt.Tx) error) error {
+	defer func() {
+		if r := recover(); r != nil {
+			s.crash(r)
+		}
+	}()
+	return tx(fn)
 }
 
 // tokenRecord is a bearer token the apiserver has accepted, by its hash.
@@ -70,56 +102,106 @@ type change struct {
 	Obj  storedObject
 }
 
-// damaged reports whether bbolt's err says that the file is not a sound one.
-func damaged(err error) bool {
-	return errors.Is(err, berrors.ErrInvalid) || errors.Is(err, berrors.ErrChecksum) ||
-		errors.Is(err, berrors.ErrVersionMismatch) || strings.Contains(err.Error(), "file size too small")
+// errDamaged says that a cache file cannot be used any more.
+var errDamaged = errors.New("damaged cache file")
+
+// openSound opens the file and creates its buckets. After an unclean stop it
+// checks all of the file: bbolt panics on a bad page, or faults past its end.
+func openSound(path string) (db *bolt.DB, err error) {
+	defer debug.SetPanicOnFault(debug.SetPanicOnFault(true))
+	defer func() {
+		if r := recover(); r != nil {
+			db, err = nil, fmt.Errorf("%w: %v", errDamaged, r)
+		}
+	}()
+	db, err = bolt.Open(path, 0o600, &bolt.Options{Timeout: 5 * time.Second})
+	if err != nil {
+		if errors.Is(err, berrors.ErrInvalid) || errors.Is(err, berrors.ErrChecksum) ||
+			errors.Is(err, berrors.ErrVersionMismatch) || strings.Contains(err.Error(), "file size too small") {
+			err = fmt.Errorf("%w: %w", errDamaged, err)
+		}
+		return nil, err
+	}
+	if err = db.View(func(tx *bolt.Tx) error { return check(tx, path) }); err == nil {
+		err = db.Update(func(tx *bolt.Tx) error {
+			for _, b := range [][]byte{bucketTokens, bucketIDs, bucketOpen} {
+				if _, err := tx.CreateBucketIfNotExists(b); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+	}
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	return db, nil
+}
+
+// check looks for damage: a cut-off file, or after an unclean stop any other.
+func check(tx *bolt.Tx, path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if st.Size() < tx.Size() {
+		return fmt.Errorf("%w: cut off at %d of %d bytes", errDamaged, st.Size(), tx.Size())
+	}
+	if tx.Bucket(bucketOpen) == nil {
+		return nil
+	}
+	// A sector the disk cannot read is an error here, but a fault in Check.
+	_, bad := io.CopyBuffer(struct{ io.Writer }{io.Discard}, io.LimitReader(f, tx.Size()), make([]byte, 1<<20))
+	if bad == nil {
+		for err := range tx.Check() { // to the end: it would block otherwise
+			bad = cmp.Or(bad, err)
+		}
+	}
+	if bad != nil {
+		return fmt.Errorf("%w: %w", errDamaged, bad)
+	}
+	return nil
 }
 
 // OpenStore opens or creates the bbolt file at path. A damaged file is moved
 // to path.damaged: the cache fills again.
 func OpenStore(path string) (*Store, error) {
-	opts := &bolt.Options{Timeout: 5 * time.Second}
-	db, err := bolt.Open(path, 0o600, opts)
-	if err != nil && damaged(err) {
+	db, err := openSound(path)
+	if errors.Is(err, errDamaged) {
 		log.Printf("cache: %s: %v; starting empty", path, err)
 		if err = os.Rename(path, path+".damaged"); err == nil {
-			db, err = bolt.Open(path, 0o600, opts)
+			db, err = openSound(path)
 		}
 	}
 	if err != nil {
 		return nil, err
 	}
-	err = db.Update(func(tx *bolt.Tx) error {
-		for _, b := range [][]byte{bucketTokens, bucketIDs} {
-			if _, err := tx.CreateBucketIfNotExists(b); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		db.Close()
-		return nil, err
-	}
-	return &Store{db: db}, nil
+	return &Store{db: db, crash: crash(path)}, nil
 }
 
-// Close closes the file.
+// Close closes the file, marked as closed cleanly.
 func (s *Store) Close() error {
-	return s.db.Close()
+	err := s.update(func(tx *bolt.Tx) error { return tx.DeleteBucket(bucketOpen) })
+	return errors.Join(err, s.db.Close())
 }
 
 func (s *Store) token(hash string) (tokenRecord, bool, error) {
 	var rec tokenRecord
 	var found bool
-	err := s.db.View(func(tx *bolt.Tx) error {
+	err := s.view(func(tx *bolt.Tx) error {
 		v := tx.Bucket(bucketTokens).Get([]byte(hash))
 		if v == nil {
 			return nil
 		}
 		found = true
-		return json.Unmarshal(v, &rec)
+		mustDecode(v, &rec)
+		return nil
 	})
 	return rec, found, err
 }
@@ -129,13 +211,13 @@ func (s *Store) putToken(hash string, rec tokenRecord) error {
 	if err != nil {
 		return err
 	}
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		return tx.Bucket(bucketTokens).Put([]byte(hash), v)
 	})
 }
 
 func (s *Store) dropToken(hash string) error {
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		return tx.Bucket(bucketTokens).Delete([]byte(hash))
 	})
 }
@@ -145,7 +227,7 @@ func (s *Store) dropToken(hash string) error {
 func (s *Store) pruneTokens(now time.Time) ([]Identity, error) {
 	var expired [][]byte
 	var gone []Identity
-	err := s.db.View(func(tx *bolt.Tx) error {
+	err := s.view(func(tx *bolt.Tx) error {
 		return tx.Bucket(bucketTokens).ForEach(func(k, v []byte) error {
 			var r tokenRecord
 			if json.Unmarshal(v, &r) == nil && (r.Expiry.IsZero() || !r.Expiry.Before(now)) {
@@ -161,7 +243,7 @@ func (s *Store) pruneTokens(now time.Time) ([]Identity, error) {
 	if err != nil || len(expired) == 0 {
 		return nil, err
 	}
-	return gone, s.db.Update(func(tx *bolt.Tx) error {
+	return gone, s.update(func(tx *bolt.Tx) error {
 		for _, k := range expired {
 			if err := tx.Bucket(bucketTokens).Delete(k); err != nil {
 				return err
@@ -213,13 +295,17 @@ func readRecord(k, v []byte) storedObject {
 	return storedObject{Key: string(k), RV: string(rv), Data: bytes.Clone(data)}
 }
 
-func readMeta(b *bolt.Bucket) (selMeta, error) {
+func readMeta(b *bolt.Bucket) selMeta {
 	var m selMeta
-	v := b.Get(keyMeta)
-	if v == nil {
-		return m, errors.New("selection without meta")
+	mustDecode(b.Get(keyMeta), &m)
+	return m
+}
+
+// mustDecode decodes a record of the store's own; one that it cannot is damage.
+func mustDecode(v []byte, into any) {
+	if err := json.Unmarshal(v, into); err != nil {
+		panic(err)
 	}
-	return m, json.Unmarshal(v, &m)
 }
 
 func writeMeta(b *bolt.Bucket, m selMeta) error {
@@ -233,15 +319,13 @@ func writeMeta(b *bolt.Bucket, m selMeta) error {
 func (s *Store) meta(id, key string) (selMeta, bool, error) {
 	var m selMeta
 	var found bool
-	err := s.db.View(func(tx *bolt.Tx) error {
+	err := s.view(func(tx *bolt.Tx) error {
 		b := selBucket(tx, id, key)
 		if b == nil {
 			return nil
 		}
-		found = true
-		var err error
-		m, err = readMeta(b)
-		return err
+		m, found = readMeta(b), true
+		return nil
 	})
 	return m, found, err
 }
@@ -249,30 +333,29 @@ func (s *Store) meta(id, key string) (selMeta, bool, error) {
 // metas lists the selections stored for id.
 func (s *Store) metas(id string) ([]selMeta, error) {
 	var out []selMeta
-	err := s.db.View(func(tx *bolt.Tx) error {
+	err := s.view(func(tx *bolt.Tx) error {
 		idb := tx.Bucket(bucketIDs).Bucket([]byte(id))
 		if idb == nil {
 			return nil
 		}
 		return idb.ForEachBucket(func(k []byte) error {
-			m, err := readMeta(idb.Bucket(k))
-			if err != nil {
-				return err
-			}
-			out = append(out, m)
+			out = append(out, readMeta(idb.Bucket(k)))
 			return nil
 		})
 	})
 	return out, err
 }
 
+// errSetGone is of a set dropped since the caller learned of it.
+var errSetGone = apierrors.NewResourceExpired("the cached set is gone")
+
 // objects returns the stored objects of a selection, ordered by key.
 func (s *Store) objects(id, key string) ([]storedObject, error) {
 	var out []storedObject
-	err := s.db.View(func(tx *bolt.Tx) error {
+	err := s.view(func(tx *bolt.Tx) error {
 		b := selBucket(tx, id, key)
 		if b == nil {
-			return nil
+			return errSetGone
 		}
 		return b.Bucket(bucketObjects).ForEach(func(k, v []byte) error {
 			out = append(out, readRecord(k, v))
@@ -286,7 +369,7 @@ func (s *Store) objects(id, key string) ([]storedObject, error) {
 func (s *Store) object(id, key, objKey string) (storedObject, bool, error) {
 	var o storedObject
 	var found bool
-	err := s.db.View(func(tx *bolt.Tx) error {
+	err := s.view(func(tx *bolt.Tx) error {
 		b := selBucket(tx, id, key)
 		if b == nil {
 			return nil
@@ -306,28 +389,38 @@ func (m selMeta) supersededBy(rv, base uint64) bool {
 	return rv > m.RV || (rv < m.RV && base == m.RV)
 }
 
+// replacement is the outcome of Store.replace.
+type replacement struct {
+	meta    selMeta // of the stored set as it is now
+	changes []change
+	// stale are other selections dropped as of a history since replaced.
+	stale []storedSelection
+}
+
 // replace makes objs, current at m.RV, the selection's whole set in one
-// transaction and returns the differences; false if m does not supersede it.
-func (s *Store) replace(id, key string, m selMeta, objs []storedObject, base uint64, now time.Time) ([]change, bool, error) {
+// transaction, if m supersedes it. When that shows that the apiserver went
+// back, what is stored of the resource from later goes too.
+func (s *Store) replace(id, key string, m selMeta, objs []storedObject, base uint64, now time.Time) (replacement, error) {
 	// Most answers change nothing: find out without the writer's lock.
 	if have, found, err := s.meta(id, key); err != nil || (found && !have.supersededBy(m.RV, base)) {
-		return nil, false, err
+		return replacement{meta: have}, err
 	}
-	var changes []change
-	replaced := false
-	err := s.db.Update(func(tx *bolt.Tx) error {
+	out := replacement{meta: m}
+	err := s.update(func(tx *bolt.Tx) error {
 		b, ob, err := createSelBucket(tx, id, key)
 		if err != nil {
 			return err
 		}
+		var have selMeta
 		if b.Get(keyMeta) == nil {
 			if err := writeUsed(b, now); err != nil {
 				return err
 			}
 		} else {
-			have, err := readMeta(b)
-			if err != nil || !have.supersededBy(m.RV, base) {
-				return err
+			have = readMeta(b)
+			if !have.supersededBy(m.RV, base) {
+				out.meta = have
+				return nil
 			}
 			if m.RV < have.RV {
 				// Another history: equal resourceVersions mean nothing.
@@ -350,26 +443,54 @@ func (s *Store) replace(id, key string, m selMeta, objs []storedObject, base uin
 				}
 				typ = watch.Modified
 			}
-			changes = append(changes, change{Type: typ, Obj: o})
+			out.changes = append(out.changes, change{Type: typ, Obj: o})
 		}
 		err = ob.ForEach(func(k, v []byte) error {
 			if _, ok := keep[string(k)]; !ok {
-				changes = append(changes, change{Type: watch.Deleted, Obj: readRecord(k, v)})
+				out.changes = append(out.changes, change{Type: watch.Deleted, Obj: readRecord(k, v)})
 			}
 			return nil
 		})
 		if err != nil {
 			return err
 		}
-		for _, ch := range changes {
+		for _, ch := range out.changes {
 			if err := applyChange(ob, ch); err != nil {
 				return err
 			}
 		}
-		replaced = true
-		return writeMeta(b, m)
+		if err := writeMeta(b, m); err != nil {
+			return err
+		}
+		if m.RV < have.RV {
+			present := m.RV // of the new history
+			if m.Selector.Get {
+				present = have.RV - 1 // m.RV is only the object's last change
+			}
+			out.stale, err = dropLater(tx, m.Selector.gvr(), present)
+		}
+		return err
 	})
-	return changes, replaced, err
+	if err != nil {
+		return replacement{}, err
+	}
+	return out, nil
+}
+
+// dropLater drops all identities' selections of gvr later than rv.
+func dropLater(tx *bolt.Tx, gvr schema.GroupVersionResource, rv uint64) ([]storedSelection, error) {
+	stale, err := selections(tx, func(_ *bolt.Bucket, m selMeta) bool {
+		return m.Selector.gvr() == gvr && m.RV > rv
+	})
+	if err != nil {
+		return nil, err
+	}
+	for _, o := range stale {
+		if err := dropBucket(tx, string(o.id), o.sel.key()); err != nil {
+			return nil, err
+		}
+	}
+	return stale, nil
 }
 
 func applyChange(ob *bolt.Bucket, ch change) error {
@@ -379,26 +500,18 @@ func applyChange(ob *bolt.Bucket, ch change) error {
 	return ob.Put([]byte(ch.Obj.Key), ch.Obj.record())
 }
 
-// apply stores one watch event and the selection's new meta.
-func (s *Store) apply(id, key string, m selMeta, ch change) error {
-	return s.db.Update(func(tx *bolt.Tx) error {
-		b, ob, err := createSelBucket(tx, id, key)
-		if err != nil {
-			return err
-		}
-		if err := applyChange(ob, ch); err != nil {
-			return err
-		}
-		return writeMeta(b, m)
-	})
-}
-
-// setMeta updates a stored selection's meta, as on a bookmark.
-func (s *Store) setMeta(id, key string, m selMeta) error {
-	return s.db.Update(func(tx *bolt.Tx) error {
+// apply stores the selection's new meta and the changes that lead to it, none
+// for a bookmark, if the set is still there.
+func (s *Store) apply(id, key string, m selMeta, changes ...change) error {
+	return s.update(func(tx *bolt.Tx) error {
 		b := selBucket(tx, id, key)
 		if b == nil {
-			return nil
+			return errSetGone
+		}
+		for _, ch := range changes {
+			if err := applyChange(b.Bucket(bucketObjects), ch); err != nil {
+				return err
+			}
 		}
 		return writeMeta(b, m)
 	})
@@ -415,36 +528,41 @@ func (s *Store) dropUnused(id, key string, cutoff time.Time) (bool, error) {
 	return s.dropIf(id, key, func(b *bolt.Bucket) bool { return readUsed(b).Before(cutoff) })
 }
 
-// dropIf removes a selection cond holds for, and its identity's bucket with
-// the last one. It writes only when there is something to remove.
+// dropIf removes a selection cond holds for. It writes only when there is
+// something to remove.
 func (s *Store) dropIf(id, key string, cond func(*bolt.Bucket) bool) (bool, error) {
 	holds := func(tx *bolt.Tx) bool {
 		b := selBucket(tx, id, key)
 		return b != nil && cond(b)
 	}
 	dropped := false
-	err := s.db.View(func(tx *bolt.Tx) error {
+	err := s.view(func(tx *bolt.Tx) error {
 		dropped = holds(tx)
 		return nil
 	})
 	if err != nil || !dropped {
 		return false, err
 	}
-	err = s.db.Update(func(tx *bolt.Tx) error {
+	err = s.update(func(tx *bolt.Tx) error {
 		if dropped = holds(tx); !dropped {
 			return nil
 		}
-		ids := tx.Bucket(bucketIDs)
-		idb := ids.Bucket([]byte(id))
-		if err := idb.DeleteBucket([]byte(key)); err != nil {
-			return err
-		}
-		if k, _ := idb.Cursor().First(); k == nil {
-			return ids.DeleteBucket([]byte(id))
-		}
-		return nil
+		return dropBucket(tx, id, key)
 	})
 	return dropped && err == nil, err
+}
+
+// dropBucket removes a stored selection, and its identity's bucket with the last.
+func dropBucket(tx *bolt.Tx, id, key string) error {
+	ids := tx.Bucket(bucketIDs)
+	idb := ids.Bucket([]byte(id))
+	if err := idb.DeleteBucket([]byte(key)); err != nil {
+		return err
+	}
+	if k, _ := idb.Cursor().First(); k == nil {
+		return ids.DeleteBucket([]byte(id))
+	}
+	return nil
 }
 
 func writeUsed(b *bolt.Bucket, t time.Time) error {
@@ -460,7 +578,7 @@ func readUsed(b *bolt.Bucket) time.Time {
 // touch records that a stored selection is in use, at most once every margin.
 func (s *Store) touch(id, key string, now time.Time, margin time.Duration) error {
 	stale := false
-	err := s.db.View(func(tx *bolt.Tx) error {
+	err := s.view(func(tx *bolt.Tx) error {
 		b := selBucket(tx, id, key)
 		stale = b != nil && now.Sub(readUsed(b)) > margin
 		return nil
@@ -468,7 +586,7 @@ func (s *Store) touch(id, key string, now time.Time, margin time.Duration) error
 	if err != nil || !stale {
 		return err
 	}
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		if b := selBucket(tx, id, key); b != nil {
 			return writeUsed(b, now)
 		}
@@ -479,24 +597,30 @@ func (s *Store) touch(id, key string, now time.Time, margin time.Duration) error
 type storedSelection struct {
 	id  Identity
 	sel selector
+	rv  uint64
 }
 
 // unused lists the selections of all identities not used since cutoff.
-func (s *Store) unused(cutoff time.Time) ([]storedSelection, error) {
+func (s *Store) unused(cutoff time.Time) (out []storedSelection, err error) {
+	err = s.view(func(tx *bolt.Tx) error {
+		out, err = selections(tx, func(b *bolt.Bucket, _ selMeta) bool { return readUsed(b).Before(cutoff) })
+		return err
+	})
+	return out, err
+}
+
+// selections lists the selections of all identities that keep.
+func selections(tx *bolt.Tx, keep func(*bolt.Bucket, selMeta) bool) ([]storedSelection, error) {
 	var out []storedSelection
-	err := s.db.View(func(tx *bolt.Tx) error {
-		ids := tx.Bucket(bucketIDs)
-		return ids.ForEachBucket(func(id []byte) error {
-			idb := ids.Bucket(id)
-			return idb.ForEachBucket(func(k []byte) error {
-				b := idb.Bucket(k)
-				if !readUsed(b).Before(cutoff) {
-					return nil
-				}
-				m, err := readMeta(b)
-				out = append(out, storedSelection{Identity(id), m.Selector})
-				return err
-			})
+	ids := tx.Bucket(bucketIDs)
+	err := ids.ForEachBucket(func(id []byte) error {
+		idb := ids.Bucket(id)
+		return idb.ForEachBucket(func(k []byte) error {
+			b := idb.Bucket(k)
+			if m := readMeta(b); keep(b, m) {
+				out = append(out, storedSelection{Identity(id), m.Selector, m.RV})
+			}
+			return nil
 		})
 	})
 	return out, err

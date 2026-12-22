@@ -1,6 +1,7 @@
 package cache
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"crypto/tls"
 	"encoding/base64"
@@ -9,6 +10,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -73,7 +75,7 @@ func (c *Cache) authenticate(r *http.Request) (*client, error) {
 
 // accepted records that the apiserver accepted cl's token.
 func (c *Cache) accepted(cl *client) {
-	if cl.known {
+	if cl.known || cl.expired(c.now()) {
 		return
 	}
 	cl.known = true
@@ -192,4 +194,56 @@ func CommonName(load func() (*tls.Certificate, error)) func() (string, error) {
 		}
 		return cert.Leaf.Subject.CommonName, nil
 	}
+}
+
+// KubeletTransport is base presenting the certificate load returns, for
+// Config.KubeletTransport. A certificate at another address gets new
+// connections: the apiserver checks a connection's on every request.
+func KubeletTransport(load func() (*tls.Certificate, error), base *http.Transport) http.RoundTripper {
+	return &rotatingTransport{load: load, base: base}
+}
+
+type rotatingTransport struct {
+	load func() (*tls.Certificate, error)
+	base *http.Transport
+
+	mu   sync.Mutex
+	cert *tls.Certificate
+	cur  *http.Transport
+}
+
+func (t *rotatingTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	rt, err := t.current()
+	if err != nil {
+		if r.Body != nil {
+			r.Body.Close()
+		}
+		return nil, err
+	}
+	return rt.RoundTrip(r)
+}
+
+func (t *rotatingTransport) current() (*http.Transport, error) {
+	cert, err := t.load()
+	if err != nil {
+		return nil, err
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if cert == t.cert {
+		return t.cur, nil
+	}
+	if t.cur != nil {
+		t.cur.CloseIdleConnections()
+	}
+	t.cert, t.cur = cert, t.base.Clone()
+	// Connections still busy close by this.
+	t.cur.IdleConnTimeout = cmp.Or(t.cur.IdleConnTimeout, 90*time.Second)
+	if t.cur.TLSClientConfig == nil {
+		t.cur.TLSClientConfig = &tls.Config{}
+	}
+	t.cur.TLSClientConfig.GetClientCertificate = func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
+		return cert, nil
+	}
+	return t.cur, nil
 }

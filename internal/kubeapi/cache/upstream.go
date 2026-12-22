@@ -17,6 +17,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/runtime/serializer/streaming"
+	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/apimachinery/pkg/watch"
 )
 
@@ -62,9 +63,17 @@ func (s selector) query() url.Values {
 	return q
 }
 
+// patience is how long upstream waits for an answer to begin or go on: longer
+// in the background, with no client waiting, as requests may queue there.
+func (c *Cache) patience(background bool) time.Duration {
+	if background {
+		return 6 * c.cfg.UpstreamTimeout
+	}
+	return c.cfg.UpstreamTimeout
+}
+
 // upstream gets sel with cl's credentials. Failing to reach the apiserver in
-// time is errOffline, answers other than 200 API errors. In the background,
-// with no client waiting, it is more patient: requests may queue there.
+// time (see patience) is errOffline, answers other than 200 API errors.
 func (c *Cache) upstream(ctx context.Context, cl *client, sel selector, q url.Values, background bool) (*http.Response, error) {
 	if c.offline() {
 		return nil, errOffline{errors.New("tunnel down")}
@@ -85,10 +94,7 @@ func (c *Cache) upstream(ctx context.Context, cl *client, sel selector, q url.Va
 		req.Header.Set("Accept", storageAccept)
 	}
 	req.Header.Set("User-Agent", userAgent)
-	patience := c.cfg.UpstreamTimeout
-	if background {
-		patience *= 6
-	}
+	patience := c.patience(background)
 	timer := time.AfterFunc(patience, func() {
 		if !background {
 			c.slowUntil.Store(time.Now().Add(c.cfg.UpstreamTimeout / 2).UnixNano())
@@ -145,21 +151,38 @@ func (c *Cache) refusedRead(id Identity, sel selector, err error) {
 	if !apierrors.IsForbidden(err) && !(sel.Get && apierrors.IsNotFound(err)) {
 		return
 	}
-	derr := func() error {
+	c.discard(id, sel, err)
+}
+
+// discard drops what is stored for id's sel, ending its watches with cause.
+func (c *Cache) discard(id Identity, sel selector, cause error) {
+	err := func() error {
 		if sel.Get {
 			return c.cfg.Store.drop(string(id), sel.key())
 		}
 		if m, _, err := c.state(id, sel); err != nil || !m.stored() {
 			return err
 		}
-		s, serr := c.selection(id, sel)
-		if serr != nil {
-			return serr
+		s, err := c.selection(id, sel)
+		if err != nil {
+			return err
 		}
-		return s.forbid(err)
+		return s.discard(cause)
 	}()
-	if derr != nil {
-		c.cfg.Logf("cache: dropping %s of %s: %v", sel.path(), id, derr)
+	if err != nil {
+		c.cfg.Logf("cache: dropping %s of %s: %v", sel.path(), id, err)
+	}
+}
+
+// outdate ends what is in memory of selections the store dropped.
+func (c *Cache) outdate(stale []storedSelection) {
+	for _, o := range stale {
+		c.mu.Lock()
+		s := c.sels[selKey{o.id, o.sel.key()}]
+		c.mu.Unlock()
+		if s != nil {
+			s.outdate(o.rv)
+		}
 	}
 }
 
@@ -210,15 +233,17 @@ func (c *Cache) relist(ctx context.Context, cl *client, s *selection) error {
 
 // storeList replaces s's set with a list answer (see supersededBy for base).
 func (c *Cache) storeList(s *selection, list runtime.Object, base uint64) error {
-	items, rvs, err := listItems(list)
+	rv, err := objectRV(list)
 	if err != nil {
 		return err
 	}
-	rv, err := parseRV(rvs)
+	items, _, err := listItems(list)
 	if err != nil {
-		return fmt.Errorf("list resourceVersion %q: %w", rvs, err)
+		return err
 	}
-	return s.replace(list.GetObjectKind().GroupVersionKind(), items, rv, base)
+	stale, err := s.replace(list.GetObjectKind().GroupVersionKind(), items, rv, base)
+	c.outdate(stale)
+	return err
 }
 
 // reflect keeps s current from one upstream watch until ctx ends: it resumes
@@ -238,8 +263,8 @@ func (c *Cache) reflect(ctx context.Context, s *selection) {
 				return
 			}
 		}
-		// A watch that held was not a failed attempt.
-		if err == nil || time.Since(start) > backoff {
+		// One that held was not a failed attempt; one that only re-listed was.
+		if time.Since(start) > backoff {
 			backoff = c.cfg.MinBackoff
 		}
 		select {
@@ -277,7 +302,11 @@ func (c *Cache) watchUpstream(ctx context.Context, cl *client, s *selection) err
 	q.Set("watch", "true")
 	q.Set("allowWatchBookmarks", "true")
 	q.Set("resourceVersion", strconv.FormatUint(m.RV, 10))
-	q.Set("timeoutSeconds", strconv.Itoa(300+rand.N(300)))
+	timeout := wait.Jitter(c.cfg.WatchTimeout, 1)
+	q.Set("timeoutSeconds", strconv.Itoa(max(1, int(timeout.Seconds()))))
+	// The apiserver ends it, or this does if the connection died silently.
+	ctx, cancel := context.WithTimeout(ctx, timeout+c.patience(true))
+	defer cancel()
 	resp, err := c.upstream(ctx, cl, s.sel, q, true)
 	if err != nil {
 		return err
