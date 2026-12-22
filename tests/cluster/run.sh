@@ -585,6 +585,34 @@ if [ -n "$sites" ]; then
             curl -fsS -m 5 -o /dev/null http://everywhere.default.svc.cluster.local/ || exit 1; done'
     }
     wait_for 90 only_own
+
+    step "two nodes with one address"
+    # reaches <node>: the apiserver reaches the node's kubelet.
+    reaches() { kubectl get --raw "/api/v1/nodes/$1/proxy/healthz"; }
+    wait_for 90 reaches edge-2
+    # Its host does not answer for the address of the other, which is on the same network.
+    docker exec "$edge-2" sh -c "echo 1 >/proc/sys/net/ipv4/conf/all/arp_ignore
+echo 2 >/proc/sys/net/ipv4/conf/all/arp_announce
+ip link add dummy-test type dummy
+ip addr add $edge_ip/32 dev dummy-test"
+    kubectl label node edge-2 "edge.2you.io/node-ip=$edge_ip"
+    wait_for 180 kubectl wait --for=condition=EdgeKubeletUnreachable node/edge-1 node/edge-2 --timeout=5s
+    for node in edge-1 edge-2; do
+        if reaches "$node"; then
+            fail "$node is reached at an address that two nodes have"
+        fi
+        kubectl get node "$node" -o 'jsonpath={.status.conditions[?(@.type=="EdgeKubeletUnreachable")].message}' |
+            grep -q "$edge_ip .*: edge-1, edge-2\$" || fail "the condition of $node does not name both"
+        has_event() { kubectl get events -A --field-selector "reason=AddressShared,involvedObject.name=$node" -o name | grep -q .; }
+        wait_for 30 has_event
+    done
+    if kubectl exec web -- true; then
+        fail "exec reaches one of two nodes with one address"
+    fi
+    wait_for 30 reaches edge-3
+    kubectl delete node edge-2
+    wait_for 60 kubectl exec web -- true
+    wait_for 60 kubectl wait --for=condition=EdgeKubeletUnreachable=False node/edge-1 --timeout=5s
 fi
 
 if [ -n "$keep" ]; then
@@ -595,7 +623,7 @@ fi
 step "removal"
 if [ -n "$sites" ]; then
     kubectl delete -f $here/sites.yaml --wait=false
-    kubectl delete node edge-2 edge-3
+    kubectl delete node edge-3
     docker rm -fv "$edge-2" "$edge-3" >/dev/null
 fi
 kubectl delete -f $here/workload.yaml --wait=false
