@@ -14,7 +14,8 @@ spec:
       queuing:
         queues: 64
         handSize: 6
-        queueLengthLimit: 50
+        # A DaemonSet is one flow: handSize times this holds a storm of 1000 edges.
+        queueLengthLimit: 400
 ---
 apiVersion: flowcontrol.apiserver.k8s.io/v1
 kind: FlowSchema
