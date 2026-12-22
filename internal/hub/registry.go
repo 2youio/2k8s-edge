@@ -98,6 +98,19 @@ func (r *Registry) Holder(node string) (hub string, ok bool) {
 	return hub, ok
 }
 
+// Held returns the nodes whose winning claim is this hub's.
+func (r *Registry) Held() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []string
+	for node := range r.local {
+		if hub, _, _ := r.holderLocked(node); hub == r.self {
+			out = append(out, node)
+		}
+	}
+	return out
+}
+
 func (r *Registry) holderLocked(node string) (hub string, since time.Time, ok bool) {
 	if s, held := r.local[node]; held {
 		hub, since, ok = r.self, s, true

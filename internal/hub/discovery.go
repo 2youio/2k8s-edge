@@ -18,7 +18,7 @@ import (
 )
 
 // WatchPeers calls set with the ready endpoints of the headless Service
-// namespace/service, as peers on port, whenever they change, until ctx ends.
+// namespace/service, as peers on port, at every EndpointSlice event until ctx ends.
 func WatchPeers(ctx context.Context, client kubernetes.Interface, namespace, service string, port int, set func([]Peer)) error {
 	sel := labels.Set{discoveryv1.LabelServiceName: service}.String()
 	f := informers.NewSharedInformerFactoryWithOptions(client, 10*time.Minute,
@@ -26,19 +26,11 @@ func WatchPeers(ctx context.Context, client kubernetes.Interface, namespace, ser
 		informers.WithTweakListOptions(func(o *metav1.ListOptions) { o.LabelSelector = sel }))
 	inf := f.Discovery().V1().EndpointSlices()
 	lister := inf.Lister()
-	var last []Peer
 	update := func() {
-		ss, err := lister.EndpointSlices(namespace).List(labels.Everything())
-		if err != nil {
-			return
-		}
-		peers := PeersFromSlices(ss, port)
-		if !slices.Equal(peers, last) {
-			last = peers
-			set(peers)
+		if ss, err := lister.EndpointSlices(namespace).List(labels.Everything()); err == nil {
+			set(PeersFromSlices(ss, port))
 		}
 	}
-	// Handlers run on one goroutine per informer, so update needs no lock.
 	_, err := inf.Informer().AddEventHandler(cache.ResourceEventHandlerFuncs{
 		AddFunc:    func(any) { update() },
 		UpdateFunc: func(any, any) { update() },

@@ -32,11 +32,6 @@ func holderIs(h *testHub, node, want string) func() bool {
 	}
 }
 
-func held(h *testHub, node string) bool {
-	_, ok := h.reg.Holder(node)
-	return ok
-}
-
 func TestEveryHubKnowsTheHolder(t *testing.T) {
 	p := newPKI(t)
 	a, b, c := startHub(t, p, "core-a", hubOpts{}), startHub(t, p, "core-b", hubOpts{}), startHub(t, p, "core-c", hubOpts{})
@@ -112,10 +107,10 @@ func TestTwoClaimsLaterConnectWins(t *testing.T) {
 	}
 	eventually(t, func() bool { return metric(a.m.Disconnects.WithLabelValues(reasonSuperseded)) == 1 })
 	eventually(t, func() bool { return a.reg.Conflicts() == 0 && b.reg.Conflicts() == 0 })
-	if got := nodeSeries(a); got != 0 {
-		t.Fatalf("loser still reports the node: %d series", got)
+	if got := a.nodeUp(t); got != "" {
+		t.Fatalf("loser still reports the node: %s", got)
 	}
-	if metric(b.m.NodeTunnelUp.WithLabelValues("edge-0001")) != 1 {
+	if b.nodeUp(t) != "edge-0001=1" {
 		t.Fatal("holder does not report the node")
 	}
 }
@@ -127,7 +122,7 @@ func TestPeerLeavingTakesItsClaims(t *testing.T) {
 	nodeEdge(t, p, a, "edge-0001")
 	eventually(t, holderIs(b, "edge-0001", "core-a"))
 	a.Close()
-	eventually(t, func() bool { return !held(b, "edge-0001") })
+	eventually(t, func() bool { return !b.HasTunnel("edge-0001") })
 	eventually(t, func() bool { return b.peerCount(t) == 0 })
 	if !b.lowest() {
 		t.Fatal("last hub not responsible")
@@ -141,14 +136,14 @@ func TestSetPeersDropsRemoved(t *testing.T) {
 	nodeEdge(t, p, a, "edge-0001")
 	eventually(t, holderIs(b, "edge-0001", "core-a"))
 	a.SetPeers(nil)
-	eventually(t, func() bool { return !held(b, "edge-0001") })
+	eventually(t, func() bool { return !b.HasTunnel("edge-0001") })
 	a.SetPeers([]Peer{b.peer(), a.peer()}) // itself is ignored
 	eventually(t, holderIs(b, "edge-0001", "core-a"))
 	if len(a.peers) != 1 {
 		t.Fatalf("peers %v", a.peers)
 	}
 	a.SetPeers([]Peer{{Name: "core-b", Addr: "127.0.0.1:1"}}) // moved: reconnect to the new address
-	eventually(t, func() bool { return !held(b, "edge-0001") })
+	eventually(t, func() bool { return !b.HasTunnel("edge-0001") })
 }
 
 func TestReleaseReachesPeers(t *testing.T) {
@@ -158,7 +153,7 @@ func TestReleaseReachesPeers(t *testing.T) {
 	s := nodeEdge(t, p, a, "edge-0001")
 	eventually(t, holderIs(b, "edge-0001", "core-a"))
 	s.Close()
-	eventually(t, func() bool { return !held(b, "edge-0001") })
+	eventually(t, func() bool { return !b.HasTunnel("edge-0001") })
 }
 
 // rawPeer opens a control stream to h as a hand-driven peer.
@@ -203,16 +198,16 @@ func TestPeerJoiningAgainReplacesItsClaims(t *testing.T) {
 
 	again, _ := rawPeer(t, a) // before a noticed that the old connection is dead
 	_ = again.Encode(peerMsg{Hub: "core-z"})
-	eventually(t, func() bool { return !held(a, "edge-1") })
+	eventually(t, func() bool { return !a.HasTunnel("edge-1") })
 	_ = again.Encode(peerMsg{Node: "edge-2", Since: time.Now()})
 	eventually(t, holderIs(a, "edge-2", "core-z"))
 	oldConn.Close()
 	time.Sleep(50 * time.Millisecond)
-	if !held(a, "edge-2") || a.peerCount(t) != 1 {
+	if !a.HasTunnel("edge-2") || a.peerCount(t) != 1 {
 		t.Fatal("the old connection's end dropped the new one's claims")
 	}
 	_ = again.Encode(peerMsg{Node: "edge-2"})
-	eventually(t, func() bool { return !held(a, "edge-2") })
+	eventually(t, func() bool { return !a.HasTunnel("edge-2") })
 }
 
 func TestServePeersStopsOnClose(t *testing.T) {

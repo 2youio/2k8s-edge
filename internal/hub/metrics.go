@@ -15,18 +15,20 @@ type metrics struct {
 	StreamsRefused *prometheus.CounterVec // target
 	Bytes          *prometheus.CounterVec // direction=up|down (edge→core, core→edge)
 	PeerForwards   *prometheus.CounterVec // direction=out|in
-	NodeTunnelUp   *prometheus.GaugeVec   // node
 }
 
-// newMetrics creates the metrics of a hub with registry r, on reg if not nil.
-func newMetrics(reg prometheus.Registerer, r *Registry) *metrics {
+// newMetrics creates the metrics of h, on reg if not nil.
+func newMetrics(reg prometheus.Registerer, h *Hub) *metrics {
 	f := promauto.With(reg)
 	f.NewGaugeFunc(prometheus.GaugeOpts{
 		Name: "edge_hub_peers", Help: "Peer hubs whose registry this hub holds."},
-		func() float64 { return float64(len(r.Hubs()) - 1) })
+		func() float64 { return float64(len(h.reg.Hubs()) - 1) })
 	f.NewGaugeFunc(prometheus.GaugeOpts{
 		Name: "edge_hub_holder_conflicts", Help: "Nodes claimed by more than one hub."},
-		func() float64 { return float64(r.Conflicts()) })
+		func() float64 { return float64(h.reg.Conflicts()) })
+	if reg != nil {
+		reg.MustRegister(nodeTunnels{h})
+	}
 	return &metrics{
 		Tunnels: f.NewGaugeVec(prometheus.GaugeOpts{
 			Name: "edge_hub_tunnels", Help: "Tunnels held by this hub."}, []string{"kind"}),
@@ -44,8 +46,33 @@ func newMetrics(reg prometheus.Registerer, r *Registry) *metrics {
 			Name: "edge_hub_stream_bytes_total", Help: "Bytes spliced; up is edge to core."}, []string{"direction"}),
 		PeerForwards: f.NewCounterVec(prometheus.CounterOpts{
 			Name: "edge_hub_peer_forwards_total", Help: "Streams forwarded between hubs."}, []string{"direction"}),
-		NodeTunnelUp: f.NewGaugeVec(prometheus.GaugeOpts{
-			Name: "edge_hub_node_tunnel_up",
-			Help: "1 if this hub holds the node's tunnel, 0 if no hub does; no series if a peer does."}, []string{"node"}),
+	}
+}
+
+var nodeTunnelUp = prometheus.NewDesc("edge_hub_node_tunnel_up",
+	"1 from the hub holding the node's tunnel; 0 from the lowest-named hub if none does.", []string{"node"}, nil)
+
+// nodeTunnels reports each node's tunnel as it is at the scrape. Down nodes are
+// known by their Nodes' EdgeConnected, which outlives the hubs but not the node.
+type nodeTunnels struct{ h *Hub }
+
+func (c nodeTunnels) Describe(ch chan<- *prometheus.Desc) { ch <- nodeTunnelUp }
+
+func (c nodeTunnels) Collect(ch chan<- prometheus.Metric) {
+	report := func(node string, v float64) {
+		ch <- prometheus.MustNewConstMetric(nodeTunnelUp, prometheus.GaugeValue, v, node)
+	}
+	up := map[string]bool{} // a node may come up or go down during the scrape
+	for _, node := range c.h.reg.Held() {
+		up[node] = true
+		report(node, 1)
+	}
+	if c.h.cfg.Conditions == nil {
+		return
+	}
+	for _, node := range c.h.cfg.Conditions.edges() {
+		if !up[node] && c.h.role(node) == roleUnheld {
+			report(node, 0)
+		}
 	}
 }

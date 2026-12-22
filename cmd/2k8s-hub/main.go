@@ -54,7 +54,6 @@ func run(ctx context.Context, args []string) error {
 		kubeconfig  = fs.String("kubeconfig", "", "kubeconfig; in-cluster config when empty")
 		drain       = fs.Duration("drain", 60*time.Second, "spread of tunnel closes on stop")
 		debounce    = fs.Duration("debounce", 30*time.Second, "time a tunnel state must hold before EdgeConnected is written")
-		autonomy    = fs.Duration("autonomy", 24*time.Hour, "autonomy of a disconnected edge")
 	)
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -100,7 +99,7 @@ func run(ctx context.Context, args []string) error {
 		DialPeer: func(ctx context.Context, addr string) (net.Conn, error) {
 			return peerDialer.DialContext(ctx, "tcp", addr)
 		},
-		Conditions: &hub.ConditionWriter{Client: client, Debounce: *debounce, Autonomy: *autonomy},
+		Conditions: &hub.ConditionWriter{Client: client, Debounce: *debounce},
 		Registerer: reg,
 		Logger:     log,
 	})

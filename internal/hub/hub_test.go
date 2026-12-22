@@ -41,7 +41,7 @@ func TestNodeTunnelReachesAPIServer(t *testing.T) {
 	if metric(a.m.Tunnels.WithLabelValues("node")) != 1 || metric(a.m.Connects.WithLabelValues("node")) != 1 {
 		t.Fatal("tunnel metrics")
 	}
-	if metric(a.m.NodeTunnelUp.WithLabelValues("edge-0001")) != 1 {
+	if a.nodeUp(t) != "edge-0001=1" {
 		t.Fatal("node up metric")
 	}
 }
@@ -166,7 +166,7 @@ func TestSameNodeAgainReplacesOldTunnel(t *testing.T) {
 	if now := a.reg.Local("edge-0001"); !ok || holder != "core-a" || !now.After(since) {
 		t.Fatalf("holder %s %v %v", holder, now, ok)
 	}
-	if metric(a.m.NodeTunnelUp.WithLabelValues("edge-0001")) != 1 {
+	if a.nodeUp(t) != "edge-0001=1" {
 		t.Fatal("node shown down after replacement")
 	}
 }
@@ -176,10 +176,10 @@ func TestDisconnectReleasesClaim(t *testing.T) {
 	a := startHub(t, p, "core-a", hubOpts{})
 	s := nodeEdge(t, p, a, "edge-0001")
 	s.Close()
-	eventually(t, func() bool { return !held(a, "edge-0001") })
+	eventually(t, func() bool { return !a.HasTunnel("edge-0001") })
 	eventually(t, func() bool { return metric(a.m.Disconnects.WithLabelValues(reasonClosed)) == 1 })
-	if metric(a.m.NodeTunnelUp.WithLabelValues("edge-0001")) != 0 {
-		t.Fatal("node not shown down")
+	if a.HasTunnel("edge-0001") || a.nodeUp(t) != "" {
+		t.Fatal("node still shown up")
 	}
 	if metric(a.m.Tunnels.WithLabelValues("node")) != 0 {
 		t.Fatal("tunnel still counted")
@@ -281,7 +281,7 @@ func TestDeadTunnelDoesNotHoldUpItsReplacement(t *testing.T) {
 	defer close(gone)
 	sess := tunnel.ServerSession(deadConn{near, gone})
 	go a.serveTunnel(&tunnelConn{id: Identity{Name: "edge-1"}, sess: sess})
-	eventually(t, func() bool { return held(a, "edge-1") })
+	eventually(t, func() bool { return a.HasTunnel("edge-1") })
 
 	s := nodeEdge(t, p, a, "edge-1")
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)

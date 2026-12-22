@@ -19,6 +19,7 @@ import (
 	"github.com/hashicorp/yamux"
 	"github.com/prometheus/client_golang/prometheus"
 
+	"github.com/2youio/2k8s-edge/internal/controller/nodes"
 	"github.com/2youio/2k8s-edge/internal/tunnel"
 )
 
@@ -89,10 +90,10 @@ func New(cfg Config) *Hub {
 		byNode:  map[string]*tunnelConn{},
 		peers:   map[string]*peerClient{},
 	}
-	h.m = newMetrics(cfg.Registerer, h.reg)
+	h.m = newMetrics(cfg.Registerer, h)
 	h.ctx, h.cancel = context.WithCancel(context.Background())
 	if cfg.Conditions != nil {
-		cfg.Conditions.start(h, h.log)
+		cfg.Conditions.start(h.role, h.log)
 	}
 	return h
 }
@@ -183,20 +184,13 @@ func (h *Hub) removeTunnel(t *tunnelConn) {
 	}
 }
 
-// settle follows up every change of claims on nodes: it reports each one's
-// tunnel, closes this hub's tunnel if a peer's claim wins, and has the
-// condition reconciled.
+// settle follows up every change of claims on nodes: it closes this hub's
+// tunnel if a peer's claim wins, and has the condition reconciled.
 func (h *Hub) settle(nodes ...string) {
 	for _, node := range nodes {
 		var lost *tunnelConn
 		h.mu.Lock()
-		switch holder, ok := h.reg.Holder(node); {
-		case !ok:
-			h.m.NodeTunnelUp.WithLabelValues(node).Set(0)
-		case holder == h.cfg.Name:
-			h.m.NodeTunnelUp.WithLabelValues(node).Set(1)
-		default:
-			h.m.NodeTunnelUp.DeleteLabelValues(node)
+		if holder, ok := h.reg.Holder(node); ok && holder != h.cfg.Name {
 			lost = h.byNode[node]
 		}
 		h.mu.Unlock()
@@ -220,6 +214,14 @@ func (h *Hub) role(node string) role {
 		return roleUnheld
 	}
 	return roleNone
+}
+
+var _ nodes.Tunnels = (*Hub)(nil)
+
+// HasTunnel reports whether any hub holds node's tunnel.
+func (h *Hub) HasTunnel(node string) bool {
+	_, ok := h.reg.Holder(node)
+	return ok
 }
 
 func (h *Hub) lowest() bool { return slices.Min(h.reg.Hubs()) == h.cfg.Name }

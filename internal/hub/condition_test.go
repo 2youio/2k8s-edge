@@ -13,12 +13,21 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
+
+	edgev1 "github.com/2youio/2k8s-edge/api/edge/v1alpha1"
 )
 
 const debounce = 60 * time.Millisecond
 
 func node(name string, conds ...corev1.NodeCondition) *corev1.Node {
 	return &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}, Status: corev1.NodeStatus{Conditions: conds}}
+}
+
+// autonomous is a node labelled with its autonomy.
+func autonomous(name, seconds string, conds ...corev1.NodeCondition) *corev1.Node {
+	n := node(name, conds...)
+	n.Labels = map[string]string{edgev1.AnnotationAutonomySeconds: seconds}
+	return n
 }
 
 func edgeConnected(c *fake.Clientset, name string) *corev1.NodeCondition {
@@ -50,11 +59,23 @@ func patches(c *fake.Clientset) int {
 	return n
 }
 
+// writesAndGets counts the calls made for single nodes.
+func writesAndGets(c *fake.Clientset) int {
+	n := 0
+	for _, a := range c.Actions() {
+		if a.GetVerb() != "list" {
+			n++
+		}
+	}
+	return n
+}
+
 // onlyNodeReadsAndStatusPatches fails if the hub wrote anything but Node status.
 func onlyNodeReadsAndStatusPatches(t *testing.T, c *fake.Clientset) {
 	t.Helper()
 	for _, a := range c.Actions() {
 		switch {
+		case a.GetVerb() == "list" && a.GetResource().Resource == "nodes":
 		case a.GetVerb() == "get" && a.GetResource().Resource == "nodes":
 		case a.GetVerb() == "patch" && a.GetResource().Resource == "nodes" && a.GetSubresource() == "status":
 		default:
@@ -63,14 +84,14 @@ func onlyNodeReadsAndStatusPatches(t *testing.T, c *fake.Clientset) {
 	}
 }
 
-func condHub(t *testing.T, p *pki, name string, c *fake.Clientset, autonomy time.Duration) *testHub {
-	return startHub(t, p, name, hubOpts{client: c, cond: &ConditionWriter{Client: c, Debounce: debounce, Autonomy: autonomy}})
+func condHub(t *testing.T, p *pki, name string, c *fake.Clientset) *testHub {
+	return startHub(t, p, name, hubOpts{client: c, cond: &ConditionWriter{Client: c, Debounce: debounce}})
 }
 
 func TestEdgeConnectedWrittenAfterDebounce(t *testing.T) {
 	p := newPKI(t)
 	c := fake.NewClientset(node("edge-1"))
-	a := condHub(t, p, "core-a", c, time.Hour)
+	a := condHub(t, p, "core-a", c)
 	nodeEdge(t, p, a, "edge-1")
 	if patches(c) != 0 {
 		t.Fatal("written before the debounce")
@@ -89,10 +110,10 @@ func TestEdgeConnectedWrittenAfterDebounce(t *testing.T) {
 func TestShortOutageNotWritten(t *testing.T) {
 	p := newPKI(t)
 	c := fake.NewClientset(node("edge-1", corev1.NodeCondition{Type: ConditionEdgeConnected, Status: corev1.ConditionTrue, Reason: ReasonTunnelUp}))
-	a := condHub(t, p, "core-a", c, time.Hour)
+	a := condHub(t, p, "core-a", c)
 	s := nodeEdge(t, p, a, "edge-1")
 	s.Close()
-	eventually(t, func() bool { return !held(a, "edge-1") })
+	eventually(t, func() bool { return !a.HasTunnel("edge-1") })
 	nodeEdge(t, p, a, "edge-1")
 	time.Sleep(4 * debounce)
 	if patches(c) != 0 {
@@ -102,13 +123,10 @@ func TestShortOutageNotWritten(t *testing.T) {
 
 func TestTunnelLostThenAutonomyExpires(t *testing.T) {
 	p := newPKI(t)
-	c := fake.NewClientset(node("edge-1"))
-	a := condHub(t, p, "core-a", c, 500*time.Millisecond)
+	c := fake.NewClientset(autonomous("edge-1", "2"))
+	a := condHub(t, p, "core-a", c)
 	s := nodeEdge(t, p, a, "edge-1")
-	eventually(t, func() bool {
-		cond := edgeConnected(c, "edge-1")
-		return cond != nil && cond.Status == corev1.ConditionTrue
-	})
+	eventually(t, edgeIs(c, "edge-1", corev1.ConditionTrue))
 	s.Close()
 	var lost metav1.Time
 	eventually(t, func() bool {
@@ -132,13 +150,10 @@ func TestTunnelLostThenAutonomyExpires(t *testing.T) {
 func TestHubRestartRewritesNothing(t *testing.T) {
 	p := newPKI(t)
 	c := fake.NewClientset(node("edge-1"))
-	a, b := condHub(t, p, "core-a", c, time.Hour), condHub(t, p, "core-b", c, time.Hour)
+	a, b := condHub(t, p, "core-a", c), condHub(t, p, "core-b", c)
 	mesh(a, b)
 	nodeEdge(t, p, a, "edge-1")
-	eventually(t, func() bool {
-		cond := edgeConnected(c, "edge-1")
-		return cond != nil && cond.Status == corev1.ConditionTrue
-	})
+	eventually(t, edgeIs(c, "edge-1", corev1.ConditionTrue))
 	eventually(t, holderIs(b, "edge-1", "core-a"))
 	a.Close() // a restarts; the edge is back on b within the debounce
 	nodeEdge(t, p, b, "edge-1")
@@ -152,27 +167,20 @@ func TestHubRestartRewritesNothing(t *testing.T) {
 func TestHubGoneUnheldWrittenByResponsible(t *testing.T) {
 	p := newPKI(t)
 	c := fake.NewClientset(node("edge-1"))
-	a, b := condHub(t, p, "core-a", c, time.Hour), condHub(t, p, "core-b", c, time.Hour)
+	a, b := condHub(t, p, "core-a", c), condHub(t, p, "core-b", c)
 	mesh(a, b)
 	nodeEdge(t, p, a, "edge-1")
 	eventually(t, holderIs(b, "edge-1", "core-a"))
 	a.Close() // the edge does not come back: b, now the lowest live hub, writes False
-	eventually(t, func() bool {
-		cond := edgeConnected(c, "edge-1")
-		return cond != nil && cond.Status == corev1.ConditionFalse
-	})
-	if nodeSeries(b) != 1 || metric(b.m.NodeTunnelUp.WithLabelValues("edge-1")) != 0 {
-		t.Fatal("responsible hub does not report the node down")
+	eventually(t, edgeIs(c, "edge-1", corev1.ConditionFalse))
+	if got := b.nodeUp(t); got != "edge-1=0" {
+		t.Fatalf("responsible hub does not report the node down: %q", got)
 	}
 }
 
-type stubState role
-
-func (s stubState) role(string) role { return role(s) }
-
 func stubWriter(t *testing.T, c *fake.Clientset, r role, w *ConditionWriter) *ConditionWriter {
 	w.Client = c
-	w.start(stubState(r), quiet)
+	w.start(func(string) role { return r }, quiet)
 	t.Cleanup(w.stop)
 	return w
 }
@@ -180,8 +188,8 @@ func stubWriter(t *testing.T, c *fake.Clientset, r role, w *ConditionWriter) *Co
 func TestReconcileSkips(t *testing.T) {
 	ctx := context.Background()
 	c := fake.NewClientset(node("edge-1"))
-	if _, err := stubWriter(t, c, roleNone, &ConditionWriter{}).reconcile(ctx, "edge-1"); err != nil || len(c.Actions()) != 0 {
-		t.Errorf("not ours: %v, %d calls", err, len(c.Actions()))
+	if _, err := stubWriter(t, c, roleNone, &ConditionWriter{}).reconcile(ctx, "edge-1"); err != nil || writesAndGets(c) != 0 {
+		t.Errorf("not ours: %v, %d calls", err, writesAndGets(c))
 	}
 	if _, err := stubWriter(t, c, roleHolder, &ConditionWriter{}).reconcile(ctx, "gone"); err != nil || patches(c) != 0 {
 		t.Errorf("missing node: %v", err)
@@ -205,13 +213,17 @@ func TestReconcileExpiredOutage(t *testing.T) {
 }
 
 func TestReconcileAutonomousNotRewritten(t *testing.T) {
-	c := fake.NewClientset(node("edge-1", corev1.NodeCondition{Type: ConditionEdgeConnected,
-		Status: corev1.ConditionFalse, Reason: ReasonAutonomous, LastTransitionTime: metav1.Now()}))
-	again, err := stubWriter(t, c, roleUnheld, &ConditionWriter{Autonomy: time.Hour}).reconcile(context.Background(), "edge-1")
-	if err != nil || patches(c) != 0 {
+	ctx := context.Background()
+	c := fake.NewClientset(node("edge-1"))
+	w := stubWriter(t, c, roleUnheld, &ConditionWriter{})
+	if _, err := w.reconcile(ctx, "edge-1"); err != nil {
+		t.Fatal(err)
+	}
+	again, err := w.reconcile(ctx, "edge-1")
+	if err != nil || patches(c) != 1 {
 		t.Fatalf("rewritten: %v, %d", err, patches(c))
 	}
-	if again < 59*time.Minute || again > 61*time.Minute {
+	if again < 24*time.Hour-time.Minute || again > 24*time.Hour+time.Minute {
 		t.Fatalf("expiry in %v", again)
 	}
 }
@@ -259,7 +271,7 @@ func TestConditionWriterStop(t *testing.T) {
 	w.stop()
 	w.changed("edge-1")
 	time.Sleep(30 * time.Millisecond)
-	if len(c.Actions()) != 0 {
+	if writesAndGets(c) != 0 {
 		t.Fatal("written after stop")
 	}
 }
@@ -271,8 +283,45 @@ func TestDebounceRestartsOnEachChange(t *testing.T) {
 		w.changed("edge-1")
 		time.Sleep(60 * time.Millisecond)
 	}
-	if len(c.Actions()) != 0 {
+	if writesAndGets(c) != 0 {
 		t.Fatal("reconciled before the state held")
 	}
 	eventually(t, func() bool { return patches(c) == 1 })
+}
+
+func TestAutonomyIsTheNodes(t *testing.T) {
+	down := corev1.NodeCondition{Type: ConditionEdgeConnected, Status: corev1.ConditionFalse,
+		Reason: ReasonAutonomous, LastTransitionTime: metav1.NewTime(time.Now().Add(-2 * time.Hour))}
+	for seconds, want := range map[string]string{
+		"3600": ReasonAutonomyExpired, "0": ReasonAutonomyExpired,
+		"172800": ReasonAutonomous, "9223372036854775807": ReasonAutonomous,
+	} {
+		c, again := wanted(autonomous("edge-1", seconds, down), roleUnheld)
+		if c.Reason != want || (again > 0) != (want == ReasonAutonomous) {
+			t.Errorf("autonomy %s: %s, again in %v", seconds, c.Reason, again)
+		}
+	}
+	// Raised after it expired: the resync takes the expiry back.
+	down.Reason = ReasonAutonomyExpired
+	cs := fake.NewClientset(autonomous("edge-1", "172800", down))
+	stubWriter(t, cs, roleUnheld, &ConditionWriter{Resync: 20 * time.Millisecond})
+	eventually(t, func() bool { return edgeConnected(cs, "edge-1").Reason == ReasonAutonomous })
+}
+
+// A node lost before this hub started is reported down until its Node is deleted.
+func TestDownNodeMetricFollowsNodes(t *testing.T) {
+	down := corev1.NodeCondition{Type: ConditionEdgeConnected, Status: corev1.ConditionFalse,
+		Reason: ReasonAutonomous, LastTransitionTime: metav1.Now()}
+	c := fake.NewClientset(node("edge-1", down), node("core-a"))
+	p := newPKI(t)
+	a := condHub(t, p, "core-a", c) // its resync is minutes away
+	b := startHub(t, p, "core-b", hubOpts{client: c, cond: &ConditionWriter{Client: c, Resync: 20 * time.Millisecond}})
+	mesh(a, b)
+	eventually(t, func() bool { return a.nodeUp(t) == "edge-1=0" && b.nodeUp(t) == "" })
+	a.Close()
+	eventually(t, func() bool { return b.nodeUp(t) == "edge-1=0" }) // b takes over at once
+	if err := c.CoreV1().Nodes().Delete(context.Background(), "edge-1", metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, func() bool { return b.nodeUp(t) == "" })
 }

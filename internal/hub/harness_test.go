@@ -3,11 +3,13 @@ package hub
 import (
 	"context"
 	"crypto/tls"
+	"fmt"
 	"io"
 	"log"
 	"log/slog"
 	"net"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -215,8 +217,23 @@ func (th *testHub) gauge(t *testing.T, name string) float64 {
 
 func (th *testHub) peerCount(t *testing.T) float64 { return th.gauge(t, "edge_hub_peers") }
 
-// nodeSeries counts h's node-up series.
-func nodeSeries(h *testHub) int { return testutil.CollectAndCount(h.m.NodeTunnelUp) }
+// nodeUp returns the hub's node-up series as "node=value" words.
+func (th *testHub) nodeUp(t *testing.T) string {
+	t.Helper()
+	mfs, err := th.metrics.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, mf := range mfs {
+		if mf.GetName() == "edge_hub_node_tunnel_up" {
+			for _, m := range mf.GetMetric() {
+				out = append(out, fmt.Sprintf("%s=%v", m.GetLabel()[0].GetValue(), m.GetGauge().GetValue()))
+			}
+		}
+	}
+	return strings.Join(out, " ")
+}
 
 // peerSession returns h's connection to its peer, nil while it has none.
 func peerSession(h *testHub, peer string) *yamux.Session {
