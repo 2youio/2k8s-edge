@@ -3,14 +3,16 @@ package upgrade
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -80,9 +82,8 @@ func TestTwoGroupsInParallelOneAtATime(t *testing.T) {
 }
 
 func TestConcurrency(t *testing.T) {
-	three := int32(3)
 	u := newUpgrade("u", func(s *edgev1.EdgeNodeUpgradeSpec) {
-		s.Groups = []edgev1.UpgradeGroup{{Selector: site + "=a", Concurrency: &three}}
+		s.Groups = []edgev1.UpgradeGroup{{Selector: site + "=a", Concurrency: ptr.To[int32](3)}}
 	})
 	e := newEnv(t, u, edgeNode("n1", site, "a"), edgeNode("n2", site, "a"), edgeNode("n3", site, "a"), edgeNode("n4", site, "a"))
 	e.reconcile("u")
@@ -183,6 +184,9 @@ func TestOfflineNodePendingThenUpgraded(t *testing.T) {
 	}
 	delete(e.tun, "n1") // tunnel back
 	e.reconcile("u")
+	if c := e.complete("u"); c.Status != metav1.ConditionTrue || c.Reason != edgev1.ReasonNodesPending {
+		t.Fatalf("complete %+v while n1 is in progress", c)
+	}
 	e.reconcile("u")
 	e.agent("n1")
 	e.reconcile("u")
@@ -223,9 +227,14 @@ func TestInvalidGroups(t *testing.T) {
 		if e.cordoned("n1") || e.phase("n1") != "" {
 			t.Fatal("node touched")
 		}
+		e.update(u, func() { u.Spec.Stop, u.Generation = true, 2 })
 		e.reconcile("u")
 		if e.cordoned("n1") {
 			t.Fatal("node touched after Invalid")
+		}
+		st := e.upgrade("u").Status
+		if st.ObservedGeneration != 2 || len(st.Conditions) != 1 || st.Conditions[0].ObservedGeneration != 2 || st.Conditions[0].Reason != tc.reason {
+			t.Fatalf("a late stop is not observed: %+v", st)
 		}
 	}
 }
@@ -273,12 +282,12 @@ func TestDrainEvictsButKeepsDaemonSets(t *testing.T) {
 	e := newEnv(t, newUpgrade("u", nil), edgeNode("n1"),
 		pod("web", "n1", "ReplicaSet"), pod("calico", "n1", "DaemonSet"), pod("other", "n2", "ReplicaSet"))
 	e.reconcile("u")
-	if len(e.ev.evicted) != 0 {
+	if len(e.evicted) != 0 {
 		t.Fatal("evicted before the cordon was written")
 	}
 	e.reconcile("u")
-	if strings.Join(e.ev.evicted, ",") != "web" || e.phase("n1") != phaseDraining {
-		t.Fatalf("evicted %v, phase %s", e.ev.evicted, e.phase("n1"))
+	if strings.Join(e.evicted, ",") != "web" || e.phase("n1") != phaseDraining {
+		t.Fatalf("evicted %v, phase %s", e.evicted, e.phase("n1"))
 	}
 	if _, ok := e.node("n1").Annotations[edgev1.AnnotationTargetVersion]; ok {
 		t.Fatal("target set before the drain finished")
@@ -297,8 +306,8 @@ func TestDrainTimeout(t *testing.T) {
 	e := newEnv(t, newUpgrade("u", func(s *edgev1.EdgeNodeUpgradeSpec) {
 		s.DrainTimeout = &metav1.Duration{Duration: time.Minute}
 	}), edgeNode("n1"), pod("db-0", "n1", "StatefulSet"), pod("db-1", "n1", "StatefulSet"))
-	e.ev.blocked["db-0"] = true
-	e.ev.blocked["db-1"] = true
+	e.blocked["db-0"] = true
+	e.blocked["db-1"] = true
 	e.steps("u", 12)
 	if e.phase("n1") != phaseDraining {
 		t.Fatal("drain ended early")
@@ -366,8 +375,8 @@ func TestMirrorAndFinishedPodsIgnored(t *testing.T) {
 	e := newEnv(t, newUpgrade("u", nil), edgeNode("n1"), mirror, done)
 	e.reconcile("u")
 	e.reconcile("u")
-	if e.phase("n1") != phaseUpgrading || len(e.ev.evicted) != 0 {
-		t.Fatalf("phase %s, evicted %v", e.phase("n1"), e.ev.evicted)
+	if e.phase("n1") != phaseUpgrading || len(e.evicted) != 0 {
+		t.Fatalf("phase %s, evicted %v", e.phase("n1"), e.evicted)
 	}
 }
 
@@ -434,7 +443,7 @@ func TestNotReadyNodeWithTunnelUpgradedWithoutDrain(t *testing.T) {
 		t.Fatalf("not cordoned and targeted: %+v", got.ObjectMeta)
 	}
 	e.reconcile("u")
-	if len(e.ev.evicted) != 0 {
+	if len(e.evicted) != 0 {
 		t.Fatal("not-Ready node drained")
 	}
 	// Reported but not yet Ready: wait.
@@ -455,7 +464,7 @@ func TestStop(t *testing.T) {
 	u := newUpgrade("u", func(s *edgev1.EdgeNodeUpgradeSpec) { s.Groups = groups(site+"=a", site+"=b") })
 	e := newEnv(t, u, edgeNode("a1", site, "a"), edgeNode("a2", site, "a"),
 		edgeNode("b1", site, "b"), edgeNode("b2", site, "b"), pod("web", "b1", "ReplicaSet"))
-	e.ev.blocked["web"] = true
+	e.blocked["web"] = true
 	e.reconcile("u")
 	e.reconcile("u") // a1 upgrading, b1 draining
 	if e.phase("a1") != phaseUpgrading || e.phase("b1") != phaseDraining {
@@ -541,7 +550,7 @@ func TestNodeHeldByAnotherUpgradeWaits(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.reconcile("u")
-	if r := readRecord(e.node("n1")); r == nil || r.Upgrade != "u" {
+	if r := readRecord(e.node("n1")); r.Upgrade != "u" {
 		t.Fatal("stale record not taken over")
 	}
 }
@@ -571,15 +580,13 @@ func TestVersionLabelOnlyAfterTarget(t *testing.T) {
 	}
 }
 
-func TestTargetClearsFailedTarget(t *testing.T) {
+func TestEarlierFailureOfTheSameVersions(t *testing.T) {
 	n := edgeNode("n1")
-	n.Annotations[edgev1.AnnotationFailedTarget] = nodes.Encode(edgev1.Target{Build: "2027.01", Versions: newVersions})
+	n.Annotations[edgev1.AnnotationFailedTarget] = nodes.Encode(edgev1.Target{Upgrade: "uid-first", Build: "2027.01", Versions: newVersions})
 	e := newEnv(t, newUpgrade("u", nil), n)
-	e.reconcile("u")
-	e.reconcile("u")
-	got := e.node("n1")
-	if _, ok := got.Annotations[edgev1.AnnotationFailedTarget]; ok || e.phase("n1") != phaseUpgrading {
-		t.Fatal("an old failure of the same target must not fail the retry")
+	e.steps("u", 3)
+	if e.phase("n1") != phaseUpgrading {
+		t.Fatal("an earlier upgrade's failure must not fail the retry")
 	}
 }
 
@@ -648,15 +655,6 @@ func TestHolderAndPredicate(t *testing.T) {
 	}
 }
 
-func TestIndexFunc(t *testing.T) {
-	if got := PodNodeName(pod("p", "n1", "")); len(got) != 1 || got[0] != "n1" {
-		t.Fatal(got)
-	}
-	if PodNodeName(pod("p", "", "")) != nil {
-		t.Fatal("unscheduled pod indexed")
-	}
-}
-
 func TestCompletedUpgradeTouchesNoOtherNode(t *testing.T) {
 	// After a hub restart every upgrade is reconciled again: an old one must not downgrade.
 	e := newEnv(t, newUpgrade("u", nil), edgeNode("n1"))
@@ -694,11 +692,14 @@ func TestStopAfterCompleteKeepsTheResult(t *testing.T) {
 	e := newEnv(t, u, edgeNode("n1"))
 	e.tun["n1"] = true
 	e.reconcile("u")
-	e.update(u, func() { u.Spec.Stop = true })
+	e.update(u, func() { u.Spec.Stop, u.Generation = true, 2 }) // the fake client does not count generations
 	delete(e.tun, "n1")
 	e.reconcile("u")
 	if e.phase("n1") != "" || e.complete("u").Reason != edgev1.ReasonNodesPending {
 		t.Fatal("a stop after completion must start nothing and keep the result")
+	}
+	if g := e.upgrade("u").Status.ObservedGeneration; g != 2 || e.complete("u").ObservedGeneration != 2 {
+		t.Fatalf("observedGeneration %d, %+v", g, e.complete("u"))
 	}
 }
 
@@ -718,8 +719,13 @@ func TestKilledUpgradeLeftoversOnCurrentNode(t *testing.T) {
 	n.Annotations[edgev1.AnnotationVersion] = nodes.Encode(newVersions)
 	n.Annotations[edgev1.AnnotationUpgradeCordon] = "EdgeNodeUpgrade/killed"
 	n.Annotations[edgev1.AnnotationUpgrade] = nodes.Encode(nodeRecord{Upgrade: "killed", UID: "gone"})
+	n.Annotations[edgev1.AnnotationTargetVersion] = nodes.Encode(edgev1.Target{Upgrade: "gone", Versions: oldVersions})
 	e := newEnv(t, newUpgrade("u", nil), n)
 	e.reconcile("u")
+	got, _ := nodes.Decode[edgev1.Target](e.node("n1"), edgev1.AnnotationTargetVersion)
+	if got.Versions != newVersions {
+		t.Fatalf("killed upgrade's target left: %+v", got)
+	}
 	if e.cordoned("n1") || e.phase("n1") != "" || e.node("n1").Annotations[edgev1.AnnotationUpgrade] != "" {
 		t.Fatal("killed upgrade's cordon and record left on a node that runs the target")
 	}
@@ -728,9 +734,9 @@ func TestKilledUpgradeLeftoversOnCurrentNode(t *testing.T) {
 func TestTransientListErrorDoesNotFailTheNode(t *testing.T) {
 	e := newEnv(t, newUpgrade("u", nil), edgeNode("n1"))
 	down := true
-	e.r.Client = interceptor.NewClient(e.c.(client.WithWatch), interceptor.Funcs{
+	e.r.Pods = interceptor.NewClient(e.c.(client.WithWatch), interceptor.Funcs{
 		List: func(ctx context.Context, c client.WithWatch, l client.ObjectList, o ...client.ListOption) error {
-			if _, ok := l.(*corev1.PodList); ok && down {
+			if down {
 				return errors.New("apiserver down")
 			}
 			return c.List(ctx, l, o...)
@@ -755,18 +761,193 @@ func TestLongReasonFitsTheSchema(t *testing.T) {
 	e.steps("u", 2)
 	e.agentFails("n1", edgev1.ReasonInstallFailed, strings.Repeat("é", 3000))
 	e.reconcile("u")
-	if got := len([]rune(failures(e.upgrade("u"))["n1"])); got != 1024 {
-		t.Fatalf("reason has %d characters", got)
+	if got := len(failures(e.upgrade("u"))["n1"]); got > 1024 || got < 1020 {
+		t.Fatalf("reason has %d bytes", got)
 	}
 }
 
-func TestClientEvictor(t *testing.T) {
-	p := pod("web", "n1", "ReplicaSet")
-	e := newEnv(t, p)
-	if err := (ClientEvictor{Client: e.c}).Evict(t.Context(), p); err != nil {
+func TestPendingKeptWhenItsStartErrors(t *testing.T) {
+	e := newEnv(t, newUpgrade("u", nil), edgeNode("n1"))
+	e.tun["n1"] = true
+	e.reconcile("u")
+	delete(e.tun, "n1")
+	e.r.Pods = interceptor.NewClient(e.c.(client.WithWatch), interceptor.Funcs{
+		List: func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error {
+			return errors.New("apiserver down")
+		}})
+	if _, err := e.r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKey{Name: "u"}}); err == nil {
+		t.Fatal("no error")
+	}
+	if got := e.upgrade("u").Status.Pending; strings.Join(got, ",") != "n1" {
+		t.Fatalf("pending %v", got)
+	}
+	e.r.Pods = e.c
+	e.reconcile("u")
+	if e.phase("n1") != phaseDraining {
+		t.Fatal("n1 not tried again")
+	}
+}
+
+func TestNodeCountIsStable(t *testing.T) {
+	u := newUpgrade("u", func(s *edgev1.EdgeNodeUpgradeSpec) { s.Nodes = []string{"n1", "gone"} })
+	e := newEnv(t, u, edgeNode("n1"))
+	for range 3 {
+		e.reconcile("u")
+		if st := e.upgrade("u").Status; st.Nodes != 2 || len(st.Failed) != 1 {
+			t.Fatalf("status %+v", st)
+		}
+	}
+}
+
+func TestNewerUpgradeOfOtherNodesDoesNotSupersede(t *testing.T) {
+	newer := newUpgrade("newer", func(s *edgev1.EdgeNodeUpgradeSpec) { s.Nodes = []string{"n2"} })
+	newer.CreationTimestamp = metav1.NewTime(epoch.Add(time.Hour))
+	u := newUpgrade("u", func(s *edgev1.EdgeNodeUpgradeSpec) { s.Nodes = []string{"n1"} })
+	e := newEnv(t, u, newer, edgeNode("n1"), edgeNode("n2"))
+	e.tun["n1"] = true
+	e.reconcile("u")
+	delete(e.tun, "n1")
+	e.reconcile("u")
+	if e.phase("n1") != phaseDraining {
+		t.Fatal("n1 not tried again")
+	}
+}
+
+func TestPendingKeptWhenItsNodeWriteFails(t *testing.T) {
+	e := newEnv(t, newUpgrade("u", nil), edgeNode("n1"))
+	e.tun["n1"] = true
+	e.reconcile("u")
+	delete(e.tun, "n1")
+	e.r.Client = interceptor.NewClient(e.c.(client.WithWatch), interceptor.Funcs{
+		Patch: func(context.Context, client.WithWatch, client.Object, client.Patch, ...client.PatchOption) error {
+			return errors.New("conflict")
+		}})
+	if _, err := e.r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKey{Name: "u"}}); err == nil {
+		t.Fatal("no error")
+	}
+	e.r.Client = e.c
+	e.reconcile("u")
+	if e.phase("n1") != phaseDraining {
+		t.Fatal("n1 not tried again")
+	}
+	e.reconcile("u")
+	if got := e.upgrade("u").Status.Pending; len(got) != 0 {
+		t.Fatalf("pending %v while n1 is in progress", got)
+	}
+}
+
+func TestCompletedUpgradeKeepsANewerLabel(t *testing.T) {
+	n2 := edgeNode("n2")
+	n2.Annotations[edgev1.AnnotationVersion] = nodes.Encode(newVersions)
+	e := newEnv(t, newUpgrade("u", nil), edgeNode("n1"), n2)
+	e.tun["n1"] = true
+	e.steps("u", 2)
+	n := e.node("n2")
+	e.update(n, func() { n.Labels[edgev1.LabelBuild] = "2027.02" }) // a newer build of the same versions
+	e.reconcile("u")
+	if got := e.node("n2").Labels[edgev1.LabelBuild]; got != "2027.02" || e.upgrade("u").Status.Upgraded != 1 {
+		t.Fatalf("label %s", got)
+	}
+}
+
+func TestHalfDoneNodeIsRevertedWhole(t *testing.T) {
+	e := newEnv(t, newUpgrade("u", nil), edgeNode("n1"))
+	e.steps("u", 2)
+	n := e.node("n1")
+	e.update(n, func() {
+		n.Annotations[edgev1.AnnotationVersion] = nodes.Encode(edgev1.Versions{Kubelet: newVersions.Kubelet, KubeAPI: oldVersions.KubeAPI})
+	})
+	e.clk.Step(21 * time.Minute)
+	e.reconcile("u")
+	if got := e.node("n1").Annotations[edgev1.AnnotationTargetVersion]; got != nodes.Encode(edgev1.Target{Build: "2026.12", Versions: oldVersions}) {
+		t.Fatalf("target %s", got)
+	}
+}
+
+func TestNoConflictWithAnInvalidUpgrade(t *testing.T) {
+	bad := newUpgrade("bad", func(s *edgev1.EdgeNodeUpgradeSpec) { s.Groups = groups("a in b") })
+	u := newUpgrade("u", nil)
+	u.CreationTimestamp = metav1.NewTime(epoch.Add(time.Minute))
+	e := newEnv(t, bad, u, edgeNode("n1"))
+	e.reconcile("u")
+	if e.phase("n1") != phaseDraining {
+		t.Fatal("refused for an upgrade that never runs")
+	}
+}
+
+func TestLabelOfACurrentNodeIsTriedAgain(t *testing.T) {
+	for _, wasPending := range []bool{false, true} {
+		e := newEnv(t, newUpgrade("u", nil), edgeNode("n1"))
+		if wasPending { // the upgrade completes, then the node runs the target after all
+			e.tun["n1"] = true
+			e.reconcile("u")
+		}
+		n := e.node("n1")
+		e.update(n, func() { n.Annotations[edgev1.AnnotationVersion] = nodes.Encode(newVersions) })
+		e.r.Client = interceptor.NewClient(e.c.(client.WithWatch), interceptor.Funcs{
+			Patch: func(context.Context, client.WithWatch, client.Object, client.Patch, ...client.PatchOption) error {
+				return errors.New("conflict")
+			}})
+		if _, err := e.r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKey{Name: "u"}}); err == nil {
+			t.Fatal("no error")
+		}
+		e.r.Client = e.c
+		e.steps("u", 2)
+		if got := e.node("n1").Labels[edgev1.LabelBuild]; got != "2027.01" || e.complete("u").Reason != edgev1.ReasonSucceeded {
+			t.Errorf("pending %v: label %s, %+v", wasPending, got, e.complete("u"))
+		}
+	}
+}
+
+func TestStartedUpgradeWinsWithinASecond(t *testing.T) {
+	e := newEnv(t, newUpgrade("b", nil), edgeNode("n1"))
+	e.reconcile("b")
+	if err := e.c.Create(t.Context(), newUpgrade("a", nil)); err != nil { // the same creation time
 		t.Fatal(err)
 	}
-	if err := e.c.Get(t.Context(), client.ObjectKeyFromObject(p), &corev1.Pod{}); !apierrors.IsNotFound(err) {
-		t.Fatalf("pod not evicted: %v", err)
+	e.reconcile("a")
+	e.reconcile("b")
+	if !isTrue(e.upgrade("a"), edgev1.UpgradeInvalid) || isTrue(e.upgrade("b"), edgev1.UpgradeInvalid) {
+		t.Fatal("want a refused and b going on")
+	}
+}
+
+// eventLog keeps the related object and note of each event.
+type eventLog map[string]string
+
+func (l eventLog) Eventf(_, related runtime.Object, _, reason, _, note string, args ...any) {
+	name := ""
+	if n, ok := related.(*corev1.Node); ok {
+		name = n.Name
+	}
+	l[reason+" "+name] = fmt.Sprintf(note, args...)
+}
+
+func TestEventsNameTheirNode(t *testing.T) {
+	u := newUpgrade("u", func(s *edgev1.EdgeNodeUpgradeSpec) { s.Groups = groups(site+"=a", site+"=b") })
+	e := newEnv(t, u, edgeNode("a1", site, "a"), edgeNode("b1", site, "b"))
+	log := eventLog{}
+	e.r.Recorder = log
+	e.steps("u", 2)
+	e.agentFails("a1", edgev1.ReasonInstallFailed, strings.Repeat("é", 3000))
+	e.agent("b1")
+	e.reconcile("u")
+	for _, k := range []string{"NodeStarted a1", "NodeStarted b1", "NodeFailed a1", "NodeUpgraded b1"} {
+		if note, ok := log[k]; !ok || len(note) > 1024 {
+			t.Errorf("%s: note of %d bytes, recorded %v", k, len(note), ok)
+		}
+	}
+}
+
+func TestDeletedPendingNodeFails(t *testing.T) {
+	e := newEnv(t, newUpgrade("u", func(s *edgev1.EdgeNodeUpgradeSpec) { s.Nodes = []string{"n1"} }), edgeNode("n1"))
+	e.tun["n1"] = true
+	e.reconcile("u")
+	if err := e.c.Delete(t.Context(), e.node("n1")); err != nil {
+		t.Fatal(err)
+	}
+	e.reconcile("u")
+	if f := failures(e.upgrade("u")); f["n1"] != "node not found" || e.complete("u").Reason != edgev1.ReasonNodesFailed {
+		t.Fatalf("failures %v, %+v", f, e.complete("u"))
 	}
 }

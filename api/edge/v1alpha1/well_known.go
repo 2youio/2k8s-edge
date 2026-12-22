@@ -50,6 +50,8 @@ const (
 
 // Target is the value of AnnotationTargetVersion.
 type Target struct {
-	Build string `json:"build"`
+	// Upgrade is the UID of the EdgeNodeUpgrade, so that a second try is a new target.
+	Upgrade string `json:"upgrade,omitempty"`
+	Build   string `json:"build"`
 	Versions
 }

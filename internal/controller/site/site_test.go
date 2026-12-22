@@ -11,27 +11,21 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
-	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 
 	edgev1 "github.com/2youio/2k8s-edge/api/edge/v1alpha1"
+	"github.com/2youio/2k8s-edge/internal/controller/controllertest"
 	"github.com/2youio/2k8s-edge/internal/controller/nodes"
-	"github.com/2youio/2k8s-edge/internal/controller/podcidr"
 )
 
-type tunnels map[string]bool
-
-func (t tunnels) HasTunnel(n string) bool { return t[n] }
+func noneReserved(context.Context) ([]netip.Prefix, error) { return nil, nil }
 
 func newClient(objs ...client.Object) client.Client {
-	s := runtime.NewScheme()
-	_ = clientgoscheme.AddToScheme(s)
-	_ = edgev1.AddToScheme(s)
-	return fake.NewClientBuilder().WithScheme(s).WithObjects(objs...).WithStatusSubresource(&edgev1.Site{}).Build()
+	return fake.NewClientBuilder().WithScheme(controllertest.Scheme()).WithObjects(objs...).WithStatusSubresource(&edgev1.Site{}).Build()
 }
 
 func node(name, site string, ready bool) *corev1.Node {
@@ -71,7 +65,7 @@ func TestSiteStatus(t *testing.T) {
 	a, b, c3 := node("a", "berlin", true), node("b", "berlin", true), node("c", "berlin", false)
 	b.Spec.PodCIDR, a.Spec.PodCIDR = "10.65.0.0/26", "10.65.0.64/26"
 	c := newClient(siteObj("berlin", edgev1.SiteSpec{PodCIDR: "10.65.0.0/24"}), a, b, c3, node("p", "paris", true))
-	r := &StatusReconciler{Client: c, Tunnels: tunnels{"a": true, "p": true}, Reserved: podcidr.NoneReserved, Period: 30 * time.Second}
+	r := &StatusReconciler{Client: c, Tunnels: controllertest.Down{"b": true, "c": true}, Reserved: noneReserved, Period: 30 * time.Second}
 	res := reconcileStatus(t, r, "berlin")
 	if res.RequeueAfter > time.Minute || res.RequeueAfter == 0 {
 		t.Fatalf("status must be updated within a minute: %v", res)
@@ -88,7 +82,7 @@ func TestSiteStatus(t *testing.T) {
 		t.Fatalf("range %+v", st)
 	}
 	// Tunnels come up without an event: the periodic pass sees them.
-	r.Tunnels = tunnels{"a": true, "b": true}
+	r.Tunnels = controllertest.Down{"c": true}
 	reconcileStatus(t, r, "berlin")
 	if got := getSite(t, c, "berlin").Status.ConnectedTunnels; got != 2 {
 		t.Fatalf("tunnels %d", got)
@@ -99,7 +93,7 @@ func TestSiteRangeFull(t *testing.T) {
 	a, b := node("a", "berlin", true), node("b", "berlin", true)
 	a.Spec.PodCIDR, b.Spec.PodCIDR = "10.65.0.0/26", "10.65.0.64/26"
 	c := newClient(siteObj("berlin", edgev1.SiteSpec{PodCIDR: "10.65.0.0/25"}), a, b, node("c", "berlin", true))
-	reconcileStatus(t, &StatusReconciler{Client: c, Tunnels: tunnels{}, Reserved: podcidr.NoneReserved}, "berlin")
+	reconcileStatus(t, &StatusReconciler{Client: c, Tunnels: controllertest.Down{}, Reserved: noneReserved}, "berlin")
 	cond := meta.FindStatusCondition(getSite(t, c, "berlin").Status.Conditions, edgev1.SiteRangeFull)
 	if cond == nil || cond.Status != metav1.ConditionTrue || cond.Message != "0 free /26 in 10.65.0.0/25" {
 		t.Fatalf("condition %+v", cond)
@@ -108,7 +102,7 @@ func TestSiteRangeFull(t *testing.T) {
 
 func TestSiteRangeConflict(t *testing.T) {
 	c := newClient(siteObj("berlin", edgev1.SiteSpec{PodCIDR: "10.65.0.0/25"}))
-	r := &StatusReconciler{Client: c, Tunnels: tunnels{}, Reserved: func(context.Context) ([]netip.Prefix, error) {
+	r := &StatusReconciler{Client: c, Tunnels: controllertest.Down{}, Reserved: func(context.Context) ([]netip.Prefix, error) {
 		return []netip.Prefix{netip.MustParsePrefix("10.65.0.0/16")}, nil
 	}}
 	reconcileStatus(t, r, "berlin")
@@ -120,7 +114,7 @@ func TestSiteRangeConflict(t *testing.T) {
 
 func TestSiteCreatedForLabelInUse(t *testing.T) {
 	c := newClient(node("a", "berlin", true), node("b", "Bad_Name", true))
-	r := &StatusReconciler{Client: c, Tunnels: tunnels{}, Reserved: podcidr.NoneReserved}
+	r := &StatusReconciler{Client: c, Tunnels: controllertest.Down{}, Reserved: noneReserved}
 	for _, name := range []string{"berlin", "Bad_Name", "unused"} {
 		reconcileStatus(t, r, name)
 	}
@@ -139,12 +133,11 @@ func TestSiteCreatedForLabelInUse(t *testing.T) {
 }
 
 func TestSettings(t *testing.T) {
-	autonomy, local := int64(172800), true
 	labelled := node("labelled", "berlin", true)
 	labelled.Labels[edgev1.AnnotationAutonomySeconds] = "3600"
 	kubeedge := node("kubeedge", "berlin", true)
 	delete(kubeedge.Labels, edgev1.LabelEdgeAgent)
-	c := newClient(siteObj("berlin", edgev1.SiteSpec{AutonomySeconds: &autonomy, SiteLocal: &local}),
+	c := newClient(siteObj("berlin", edgev1.SiteSpec{AutonomySeconds: ptr.To[int64](172800), SiteLocal: ptr.To(true)}),
 		node("plain", "berlin", true), labelled, kubeedge)
 	r := &SettingsReconciler{Client: c}
 	get := func(name string) *corev1.Node {
@@ -224,7 +217,7 @@ func TestWatches(t *testing.T) {
 
 func TestSiteDeletedWithNoNodes(t *testing.T) {
 	c := newClient()
-	reconcileStatus(t, &StatusReconciler{Client: c, Tunnels: tunnels{}, Reserved: podcidr.NoneReserved}, "berlin")
+	reconcileStatus(t, &StatusReconciler{Client: c, Tunnels: controllertest.Down{}, Reserved: noneReserved}, "berlin")
 	if err := c.Get(t.Context(), client.ObjectKey{Name: "berlin"}, &edgev1.Site{}); !apierrors.IsNotFound(err) {
 		t.Fatalf("Site created for no node: %v", err)
 	}

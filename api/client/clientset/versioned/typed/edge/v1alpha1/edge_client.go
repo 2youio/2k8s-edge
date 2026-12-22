@@ -12,7 +12,7 @@ import (
 
 type EdgeV1alpha1Interface interface {
 	RESTClient() rest.Interface
-	EdgenodeupgradesGetter
+	EdgeNodeUpgradesGetter
 	SitesGetter
 }
 
@@ -21,8 +21,8 @@ type EdgeV1alpha1Client struct {
 	restClient rest.Interface
 }
 
-func (c *EdgeV1alpha1Client) Edgenodeupgrades() EdgeNodeUpgradeInterface {
-	return newEdgenodeupgrades(c)
+func (c *EdgeV1alpha1Client) EdgeNodeUpgrades() EdgeNodeUpgradeInterface {
+	return newEdgeNodeUpgrades(c)
 }
 
 func (c *EdgeV1alpha1Client) Sites() SiteInterface {

@@ -56,8 +56,9 @@ spec:
           metadata:
             type: object
           spec:
-            description: EdgeNodeUpgradeSpec is the upgrade asked for. Only stop may
-              change, and only to true.
+            description: |-
+              EdgeNodeUpgradeSpec is the upgrade asked for. Only the timeouts and stop may change, stop
+              only to true.
             properties:
               build:
                 description: Build is the 2k8s build; nodes get it as the label 2you.io/version
@@ -73,6 +74,9 @@ spec:
                 description: DrainTimeout limits the drain of each node; 10m when
                   unset.
                 type: string
+                x-kubernetes-validations:
+                - message: drainTimeout must be a duration such as 10m or 1h30m
+                  rule: duration(self) >= duration('0s')
               groups:
                 description: |-
                   Groups are upgraded in parallel; a node is in the first group that selects it,
@@ -105,6 +109,9 @@ spec:
                 description: NodeTimeout limits the wait for a node to report the
                   target versions and be Ready; 20m when unset.
                 type: string
+                x-kubernetes-validations:
+                - message: nodeTimeout must be a duration such as 10m or 1h30m
+                  rule: duration(self) >= duration('0s')
               nodes:
                 description: Nodes, when set, are the only nodes upgraded; empty means
                   every 2k8s-edge node.
@@ -217,8 +224,9 @@ spec:
                 - type
                 x-kubernetes-list-type: map
               failed:
-                description: Failed lists the nodes that failed or were not upgraded,
-                  with the reason.
+                description: |-
+                  Failed lists the nodes that failed or were not upgraded, with the reason. It is atomic
+                  as managedFields would double its size: it can hold every node.
                 items:
                   description: NodeFailure is a node that was not upgraded, with the
                     reason.
@@ -234,9 +242,7 @@ spec:
                   - reason
                   type: object
                 type: array
-                x-kubernetes-list-map-keys:
-                - node
-                x-kubernetes-list-type: map
+                x-kubernetes-list-type: atomic
               groups:
                 items:
                   description: GroupStatus counts the nodes of one group. The last
@@ -277,7 +283,7 @@ spec:
                 items:
                   type: string
                 type: array
-                x-kubernetes-list-type: set
+                x-kubernetes-list-type: atomic
               upgraded:
                 description: Upgraded counts the nodes that run the target versions
                   under this upgrade's build.

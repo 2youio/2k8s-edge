@@ -1,24 +1,19 @@
-// Package nodes holds what the 2k8s-hub controllers share about Nodes.
+// Package nodes holds what the 2k8s-hub controllers and the node agent share about Nodes.
 package nodes
 
 import (
 	"encoding/json"
 
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/runtime"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	edgev1 "github.com/2youio/2k8s-edge/api/edge/v1alpha1"
 )
 
-// Tunnels tells whether a node's tunnel is up. Lane S1's tunnel registry implements it.
+// Tunnels tells whether a node's tunnel is up on any hub: the hub's tunnel registry knows.
 type Tunnels interface {
 	HasTunnel(node string) bool
-}
-
-// Recorder is the part of record.EventRecorder the controllers use.
-type Recorder interface {
-	Eventf(object runtime.Object, eventtype, reason, messageFmt string, args ...interface{})
 }
 
 // EdgeSelector selects the 2k8s-edge nodes.
@@ -47,12 +42,26 @@ func IsReady(n *corev1.Node) bool {
 
 // Reported returns the versions the node's agent reports running, if any.
 func Reported(n *corev1.Node) (edgev1.Versions, bool) {
-	var v edgev1.Versions
-	s, ok := n.Annotations[edgev1.AnnotationVersion]
-	if !ok || json.Unmarshal([]byte(s), &v) != nil {
-		return edgev1.Versions{}, false
+	return Decode[edgev1.Versions](n, edgev1.AnnotationVersion)
+}
+
+// Decode reads a JSON annotation; ok is false when it is missing or malformed.
+func Decode[T any](n *corev1.Node, key string) (v T, ok bool) {
+	s, found := n.Annotations[key]
+	if !found || json.Unmarshal([]byte(s), &v) != nil {
+		var zero T
+		return zero, false
 	}
 	return v, true
+}
+
+// Older reports whether a was created before b; the name decides between equals.
+func Older(a, b metav1.Object) bool {
+	ta, tb := a.GetCreationTimestamp(), b.GetCreationTimestamp()
+	if !ta.Equal(&tb) {
+		return ta.Before(&tb)
+	}
+	return a.GetName() < b.GetName()
 }
 
 // Encode returns the JSON form of an annotation value.

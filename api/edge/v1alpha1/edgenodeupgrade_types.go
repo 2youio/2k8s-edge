@@ -4,6 +4,7 @@ import (
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 )
 
 // EdgeNodeUpgrade condition types.
@@ -27,9 +28,9 @@ const (
 )
 
 // Defaults of EdgeNodeUpgradeSpec.
-var (
-	DefaultDrainTimeout = metav1.Duration{Duration: 10 * time.Minute}
-	DefaultNodeTimeout  = metav1.Duration{Duration: 20 * time.Minute}
+const (
+	DefaultDrainTimeout = 10 * time.Minute
+	DefaultNodeTimeout  = 20 * time.Minute
 )
 
 // Versions names the edge software of a build.
@@ -58,7 +59,8 @@ type UpgradeGroup struct {
 	Concurrency *int32 `json:"concurrency,omitempty"`
 }
 
-// EdgeNodeUpgradeSpec is the upgrade asked for. Only stop may change, and only to true.
+// EdgeNodeUpgradeSpec is the upgrade asked for. Only the timeouts and stop may change, stop
+// only to true.
 // +kubebuilder:validation:XValidation:rule="has(self.groups) == has(oldSelf.groups) && has(self.nodes) == has(oldSelf.nodes)",message="groups and nodes cannot be changed"
 // +kubebuilder:validation:XValidation:rule="!(has(oldSelf.stop) && oldSelf.stop) || (has(self.stop) && self.stop)",message="stop cannot be undone"
 type EdgeNodeUpgradeSpec struct {
@@ -89,10 +91,12 @@ type EdgeNodeUpgradeSpec struct {
 	Nodes []string `json:"nodes,omitempty"`
 
 	// DrainTimeout limits the drain of each node; 10m when unset.
+	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('0s')",message="drainTimeout must be a duration such as 10m or 1h30m"
 	// +optional
 	DrainTimeout *metav1.Duration `json:"drainTimeout,omitempty"`
 
 	// NodeTimeout limits the wait for a node to report the target versions and be Ready; 20m when unset.
+	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('0s')",message="nodeTimeout must be a duration such as 10m or 1h30m"
 	// +optional
 	NodeTimeout *metav1.Duration `json:"nodeTimeout,omitempty"`
 
@@ -137,12 +141,12 @@ type EdgeNodeUpgradeStatus struct {
 	// +optional
 	InProgress int32 `json:"inProgress,omitempty"`
 	// Pending lists the nodes skipped because they have no tunnel.
-	// +listType=set
+	// +listType=atomic
 	// +optional
 	Pending []string `json:"pending,omitempty"`
-	// Failed lists the nodes that failed or were not upgraded, with the reason.
-	// +listType=map
-	// +listMapKey=node
+	// Failed lists the nodes that failed or were not upgraded, with the reason. It is atomic
+	// as managedFields would double its size: it can hold every node.
+	// +listType=atomic
 	// +optional
 	Failed []NodeFailure `json:"failed,omitempty"`
 	// +optional
@@ -179,24 +183,15 @@ type EdgeNodeUpgradeList struct {
 
 // GroupConcurrency returns the concurrency of a group.
 func (g *UpgradeGroup) GroupConcurrency() int {
-	if g.Concurrency == nil {
-		return 1
-	}
-	return int(*g.Concurrency)
+	return int(ptr.Deref(g.Concurrency, 1))
 }
 
 // DrainTimeoutOrDefault returns the drain timeout of the upgrade.
-func (s *EdgeNodeUpgradeSpec) DrainTimeoutOrDefault() metav1.Duration {
-	if s.DrainTimeout == nil {
-		return DefaultDrainTimeout
-	}
-	return *s.DrainTimeout
+func (s *EdgeNodeUpgradeSpec) DrainTimeoutOrDefault() time.Duration {
+	return ptr.Deref(s.DrainTimeout, metav1.Duration{Duration: DefaultDrainTimeout}).Duration
 }
 
 // NodeTimeoutOrDefault returns the per-node wait of the upgrade.
-func (s *EdgeNodeUpgradeSpec) NodeTimeoutOrDefault() metav1.Duration {
-	if s.NodeTimeout == nil {
-		return DefaultNodeTimeout
-	}
-	return *s.NodeTimeout
+func (s *EdgeNodeUpgradeSpec) NodeTimeoutOrDefault() time.Duration {
+	return ptr.Deref(s.NodeTimeout, metav1.Duration{Duration: DefaultNodeTimeout}).Duration
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -12,17 +13,18 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
-	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
-	"k8s.io/client-go/tools/record"
+	"k8s.io/client-go/tools/events"
+	clocktesting "k8s.io/utils/clock/testing"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	edgev1 "github.com/2youio/2k8s-edge/api/edge/v1alpha1"
+	"github.com/2youio/2k8s-edge/internal/controller/controllertest"
 )
 
 var epoch = time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -67,13 +69,6 @@ func TestNextAndFree(t *testing.T) {
 	}
 }
 
-func scheme() *runtime.Scheme {
-	s := runtime.NewScheme()
-	_ = clientgoscheme.AddToScheme(s)
-	_ = edgev1.AddToScheme(s)
-	return s
-}
-
 func edgeNode(name, site string) *corev1.Node {
 	n := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name, UID: types.UID(name),
 		Labels: map[string]string{edgev1.LabelEdgeAgent: edgev1.EdgeAgent2k8sEdge}}}
@@ -92,7 +87,7 @@ type env struct {
 	t   *testing.T
 	c   client.Client
 	a   *Allocator
-	rec *record.FakeRecorder
+	rec *events.FakeRecorder
 }
 
 func newEnv(t *testing.T, objs ...client.Object) *env {
@@ -100,10 +95,11 @@ func newEnv(t *testing.T, objs ...client.Object) *env {
 }
 
 func newEnvFuncs(t *testing.T, f interceptor.Funcs, objs ...client.Object) *env {
-	c := fake.NewClientBuilder().WithScheme(scheme()).WithObjects(objs...).WithInterceptorFuncs(f).Build()
-	rec := record.NewFakeRecorder(100)
+	c := fake.NewClientBuilder().WithScheme(controllertest.Scheme()).WithObjects(objs...).WithInterceptorFuncs(f).Build()
+	rec := events.NewFakeRecorder(100)
+	none := func(context.Context) ([]netip.Prefix, error) { return nil, nil }
 	return &env{t: t, c: c, rec: rec, a: &Allocator{Client: c, Recorder: rec, DefaultRange: pfx("10.64.0.0/16"),
-		Reserved: NoneReserved, Retry: time.Minute}}
+		Reserved: none, Retry: time.Minute}}
 }
 
 func (e *env) allocate(name string) (string, ctrl.Result) {
@@ -144,8 +140,7 @@ func TestNodeJoinsASite(t *testing.T) {
 
 func TestSiteMask(t *testing.T) {
 	s := newSite("berlin", "10.65.0.0/20", 0)
-	mask := int32(24)
-	s.Spec.NodeCIDRMaskSize = &mask
+	s.Spec.NodeCIDRMaskSize = ptr.To[int32](24)
 	e := newEnv(t, s, edgeNode("n1", "berlin"))
 	if got, _ := e.allocate("n1"); got != "10.65.0.0/24" {
 		t.Fatalf("podCIDR %q", got)
@@ -280,16 +275,27 @@ func pool(name, cidr string, disabled bool) *unstructured.Unstructured {
 }
 
 func TestCalicoPools(t *testing.T) {
-	s := scheme()
+	s := controllertest.Scheme()
 	gv := schema.GroupVersion{Group: "crd.projectcalico.org", Version: "v1"}
 	s.AddKnownTypeWithName(gv.WithKind("IPPool"), &unstructured.Unstructured{})
 	s.AddKnownTypeWithName(gv.WithKind("IPPoolList"), &unstructured.UnstructuredList{})
 	c := fake.NewClientBuilder().WithScheme(s).WithObjects(pool("v4", "10.1.0.0/16", false),
 		pool("v6", "fd00::/48", false), pool("routed", "10.65.0.0/20", true)).Build()
-	got, err := CalicoPools(c)(t.Context())
-	if err != nil || len(got) != 1 || got[0] != pfx("10.1.0.0/16") {
-		t.Fatalf("got %v, %v", got, err)
+	clk := clocktesting.NewFakePassiveClock(epoch)
+	pools := CalicoPools(c, clk)
+	want := func(want ...string) {
+		t.Helper()
+		if got, err := pools(t.Context()); err != nil || !slices.Equal(got, pfxs(want...)) {
+			t.Fatalf("got %v, %v; want %v", got, err, want)
+		}
 	}
+	want("10.1.0.0/16")
+	if err := c.Create(t.Context(), pool("new", "10.2.0.0/16", false)); err != nil {
+		t.Fatal(err)
+	}
+	want("10.1.0.0/16") // kept for a minute
+	clk.SetTime(epoch.Add(poolsTTL))
+	want("10.2.0.0/16", "10.1.0.0/16")
 
 	for _, tc := range []struct {
 		err  error
@@ -300,7 +306,7 @@ func TestCalicoPools(t *testing.T) {
 	} {
 		c := fake.NewClientBuilder().WithInterceptorFuncs(interceptor.Funcs{
 			List: func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error { return tc.err }}).Build()
-		if _, err := CalicoPools(c)(t.Context()); (err != nil) != tc.fail {
+		if _, err := CalicoPools(c, clk)(t.Context()); (err != nil) != tc.fail {
 			t.Errorf("%v: error %v", tc.err, err)
 		}
 	}

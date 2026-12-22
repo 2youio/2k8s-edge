@@ -17,28 +17,12 @@ import (
 	"github.com/2youio/2k8s-edge/internal/controller/nodes"
 )
 
-// IndexPods registers the Pod index by node name the controller lists with.
-func IndexPods(ctx context.Context, idx client.FieldIndexer) error {
-	return idx.IndexField(ctx, &corev1.Pod{}, PodNodeNameIndex, PodNodeName)
-}
-
-// PodNodeName is the index function of PodNodeNameIndex.
-func PodNodeName(o client.Object) []string {
-	if n := o.(*corev1.Pod).Spec.NodeName; n != "" {
-		return []string{n}
-	}
-	return nil
-}
-
 // SetupWithManager registers the controller. Nodes wake the upgrade that holds them
 // when the agent reports, so a node's end is seen before the next poll.
-func (r *Reconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager) error {
-	if err := IndexPods(ctx, mgr.GetFieldIndexer()); err != nil {
-		return err
-	}
+func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("edgenodeupgrade").
-		For(&edgev1.EdgeNodeUpgrade{}).
+		For(&edgev1.EdgeNodeUpgrade{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Watches(&corev1.Node{}, handler.EnqueueRequestsFromMapFunc(holder),
 			builder.WithPredicates(predicate.Funcs{UpdateFunc: agentReported})).
 		Complete(r)
@@ -47,7 +31,7 @@ func (r *Reconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager) err
 // holder maps a node to the upgrade recorded on it.
 func holder(_ context.Context, o client.Object) []reconcile.Request {
 	rec := readRecord(o.(*corev1.Node))
-	if rec == nil {
+	if rec.Upgrade == "" {
 		return nil
 	}
 	return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: rec.Upgrade}}}

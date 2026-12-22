@@ -2,27 +2,29 @@ package upgrade
 
 import (
 	"context"
-	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	policyv1 "k8s.io/api/policy/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
-	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
-	"k8s.io/client-go/tools/record"
+	"k8s.io/client-go/tools/events"
 	clocktesting "k8s.io/utils/clock/testing"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 
 	edgev1 "github.com/2youio/2k8s-edge/api/edge/v1alpha1"
+	"github.com/2youio/2k8s-edge/internal/controller/controllertest"
 	"github.com/2youio/2k8s-edge/internal/controller/nodes"
 )
 
@@ -32,51 +34,40 @@ var (
 	epoch       = time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
 )
 
-type tunnels map[string]bool // nodes whose tunnel is down
-
-func (d tunnels) HasTunnel(n string) bool { return !d[n] }
-
-type evictor struct {
-	c       client.Client
-	blocked map[string]bool // pods a PodDisruptionBudget protects
-	evicted []string
-}
-
-func (e *evictor) Evict(ctx context.Context, p *corev1.Pod) error {
-	if e.blocked[p.Name] {
-		return apierrors.NewTooManyRequests("disruption budget", 10)
-	}
-	e.evicted = append(e.evicted, p.Name)
-	return e.c.Delete(ctx, p)
-}
-
 type env struct {
 	t   *testing.T
 	c   client.Client
 	clk *clocktesting.FakeClock
-	tun tunnels
-	ev  *evictor
-	rec *record.FakeRecorder
-	r   *Reconciler
-}
+	tun controllertest.Down
+	rec *events.FakeRecorder
 
-func scheme() *runtime.Scheme {
-	s := runtime.NewScheme()
-	_ = clientgoscheme.AddToScheme(s)
-	_ = edgev1.AddToScheme(s)
-	return s
+	blocked map[string]bool // pods a PodDisruptionBudget protects
+	evicted []string
+	r       *Reconciler
 }
 
 func newEnv(t *testing.T, objs ...client.Object) *env {
 	t.Helper()
-	c := fake.NewClientBuilder().WithScheme(scheme()).WithObjects(objs...).
+	e := &env{t: t, clk: clocktesting.NewFakeClock(epoch), tun: controllertest.Down{},
+		rec: events.NewFakeRecorder(1000), blocked: map[string]bool{}}
+	e.c = fake.NewClientBuilder().WithScheme(controllertest.Scheme()).WithObjects(objs...).
 		WithStatusSubresource(&edgev1.EdgeNodeUpgrade{}).
-		WithIndex(&corev1.Pod{}, PodNodeNameIndex, PodNodeName).Build()
-	e := &env{t: t, c: c, clk: clocktesting.NewFakeClock(epoch), tun: tunnels{},
-		ev: &evictor{c: c, blocked: map[string]bool{}}, rec: record.NewFakeRecorder(1000)}
-	e.r = &Reconciler{Client: c, Clock: e.clk, Tunnels: e.tun, Evictor: e.ev, Recorder: e.rec,
+		WithIndex(&corev1.Pod{}, podNodeField, func(o client.Object) []string { return []string{o.(*corev1.Pod).Spec.NodeName} }).
+		WithInterceptorFuncs(interceptor.Funcs{SubResourceCreate: e.evict}).Build()
+	e.r = &Reconciler{Client: e.c, Pods: e.c, Clock: e.clk, Tunnels: e.tun, Recorder: e.rec,
 		Poll: 5 * time.Second, PendingPoll: 30 * time.Second}
 	return e
+}
+
+func (e *env) evict(ctx context.Context, c client.Client, sub string, o, ev client.Object, _ ...client.SubResourceCreateOption) error {
+	if _, ok := ev.(*policyv1.Eviction); !ok || sub != "eviction" {
+		return fmt.Errorf("unexpected %T for %s", ev, sub)
+	}
+	if e.blocked[o.GetName()] {
+		return apierrors.NewTooManyRequests("disruption budget", 10)
+	}
+	e.evicted = append(e.evicted, o.GetName())
+	return c.Delete(ctx, o)
 }
 
 func (e *env) reconcile(name string) ctrl.Result {
@@ -141,9 +132,9 @@ func (e *env) update(o client.Object, f func()) {
 func (e *env) agent(name string) {
 	e.t.Helper()
 	n := e.node(name)
-	var tgt edgev1.Target
-	if err := json.Unmarshal([]byte(n.Annotations[edgev1.AnnotationTargetVersion]), &tgt); err != nil {
-		e.t.Fatalf("%s has no target: %v", name, err)
+	tgt, ok := nodes.Decode[edgev1.Target](n, edgev1.AnnotationTargetVersion)
+	if !ok {
+		e.t.Fatalf("%s has no target", name)
 	}
 	e.update(n, func() {
 		n.Annotations[edgev1.AnnotationVersion] = nodes.Encode(tgt.Versions)
@@ -172,11 +163,9 @@ func setReady(n *corev1.Node, ready bool) {
 	if ready {
 		s = corev1.ConditionTrue
 	}
-	for i := range n.Status.Conditions {
-		if n.Status.Conditions[i].Type == corev1.NodeReady {
-			n.Status.Conditions[i].Status = s
-			return
-		}
+	if c := nodes.Condition(n, corev1.NodeReady); c != nil {
+		c.Status = s
+		return
 	}
 	n.Status.Conditions = append(n.Status.Conditions, corev1.NodeCondition{Type: corev1.NodeReady, Status: s})
 }
@@ -225,19 +214,15 @@ func groups(sels ...string) []edgev1.UpgradeGroup {
 func pod(name, node string, owner string) *corev1.Pod {
 	p := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"}, Spec: corev1.PodSpec{NodeName: node}}
 	if owner != "" {
-		t := true
 		p.OwnerReferences = []metav1.OwnerReference{{APIVersion: appsv1.SchemeGroupVersion.String(), Kind: owner,
-			Name: "owner", UID: "owner-uid", Controller: &t}}
+			Name: "owner", UID: "owner-uid", Controller: ptr.To(true)}}
 	}
 	return p
 }
 
 // phase returns the phase the upgrade recorded on a node, or "".
 func (e *env) phase(name string) string {
-	if r := readRecord(e.node(name)); r != nil {
-		return r.Phase
-	}
-	return ""
+	return readRecord(e.node(name)).Phase
 }
 
 func (e *env) cordoned(name string) bool { return e.node(name).Spec.Unschedulable }

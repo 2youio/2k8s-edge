@@ -82,3 +82,15 @@ func TestSetAnnotation(t *testing.T) {
 		t.Error("not removed")
 	}
 }
+
+func TestOlder(t *testing.T) {
+	at := func(name string, sec int64) *corev1.Node {
+		return &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name, CreationTimestamp: metav1.Unix(sec, 0)}}
+	}
+	if !Older(at("b", 1), at("a", 2)) || Older(at("a", 2), at("b", 1)) {
+		t.Error("the creation time must decide")
+	}
+	if !Older(at("a", 1), at("b", 1)) || Older(at("b", 1), at("a", 1)) || Older(at("a", 1), at("a", 1)) {
+		t.Error("the name must decide between equals")
+	}
+}

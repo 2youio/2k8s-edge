@@ -13,10 +13,10 @@ import (
 	gentype "k8s.io/client-go/gentype"
 )
 
-// EdgenodeupgradesGetter has a method to return a EdgeNodeUpgradeInterface.
+// EdgeNodeUpgradesGetter has a method to return a EdgeNodeUpgradeInterface.
 // A group's client should implement this interface.
-type EdgenodeupgradesGetter interface {
-	Edgenodeupgrades() EdgeNodeUpgradeInterface
+type EdgeNodeUpgradesGetter interface {
+	EdgeNodeUpgrades() EdgeNodeUpgradeInterface
 }
 
 // EdgeNodeUpgradeInterface has methods to work with EdgeNodeUpgrade resources.
@@ -34,14 +34,14 @@ type EdgeNodeUpgradeInterface interface {
 	EdgeNodeUpgradeExpansion
 }
 
-// edgenodeupgrades implements EdgeNodeUpgradeInterface
-type edgenodeupgrades struct {
+// edgeNodeUpgrades implements EdgeNodeUpgradeInterface
+type edgeNodeUpgrades struct {
 	*gentype.ClientWithList[*edgev1alpha1.EdgeNodeUpgrade, *edgev1alpha1.EdgeNodeUpgradeList]
 }
 
-// newEdgenodeupgrades returns a Edgenodeupgrades
-func newEdgenodeupgrades(c *EdgeV1alpha1Client) *edgenodeupgrades {
-	return &edgenodeupgrades{
+// newEdgeNodeUpgrades returns a EdgeNodeUpgrades
+func newEdgeNodeUpgrades(c *EdgeV1alpha1Client) *edgeNodeUpgrades {
+	return &edgeNodeUpgrades{
 		gentype.NewClientWithList[*edgev1alpha1.EdgeNodeUpgrade, *edgev1alpha1.EdgeNodeUpgradeList](
 			"edgenodeupgrades",
 			c.RESTClient(),

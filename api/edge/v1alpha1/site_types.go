@@ -2,6 +2,7 @@ package v1alpha1
 
 import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 )
 
 // DefaultNodeCIDRMaskSize is the prefix length of a node's podCIDR when a Site gives none.
@@ -108,8 +109,5 @@ type SiteList struct {
 
 // MaskSize returns the node podCIDR prefix length of the site.
 func (s *SiteSpec) MaskSize() int {
-	if s.NodeCIDRMaskSize == nil {
-		return int(DefaultNodeCIDRMaskSize)
-	}
-	return int(*s.NodeCIDRMaskSize)
+	return int(ptr.Deref(s.NodeCIDRMaskSize, DefaultNodeCIDRMaskSize))
 }

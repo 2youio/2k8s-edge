@@ -9,6 +9,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
@@ -55,13 +56,15 @@ func (r *SettingsReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	return ctrl.Result{}, r.Client.Patch(ctx, &n, client.MergeFrom(orig))
 }
 
-// SetupWithManager registers the controller; a Site wakes all its nodes.
+// SetupWithManager registers the controller; a Site wakes all its nodes, hence the
+// concurrency.
 func (r *SettingsReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("site-settings").
 		For(&corev1.Node{}, builder.WithPredicates(predicate.Funcs{UpdateFunc: settingsChanged})).
 		Watches(&edgev1.Site{}, handler.EnqueueRequestsFromMapFunc(r.nodesOf),
 			builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		WithOptions(controller.Options{MaxConcurrentReconciles: 8}).
 		Complete(r)
 }
 
@@ -83,7 +86,8 @@ func settingsChanged(e event.UpdateEvent) bool {
 
 func (r *SettingsReconciler) nodesOf(ctx context.Context, o client.Object) []reconcile.Request {
 	var list corev1.NodeList
-	if err := r.Client.List(ctx, &list, nodes.EdgeSelector, client.MatchingLabels{edgev1.LabelSite: o.GetName()}); err != nil {
+	if err := r.Client.List(ctx, &list, nodes.EdgeSelector, client.MatchingLabels{edgev1.LabelSite: o.GetName()},
+		client.UnsafeDisableDeepCopy); err != nil {
 		return nil
 	}
 	out := make([]reconcile.Request, len(list.Items))

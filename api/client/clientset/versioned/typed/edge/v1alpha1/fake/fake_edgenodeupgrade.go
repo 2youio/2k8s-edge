@@ -8,14 +8,14 @@ import (
 	gentype "k8s.io/client-go/gentype"
 )
 
-// fakeEdgenodeupgrades implements EdgeNodeUpgradeInterface
-type fakeEdgenodeupgrades struct {
+// fakeEdgeNodeUpgrades implements EdgeNodeUpgradeInterface
+type fakeEdgeNodeUpgrades struct {
 	*gentype.FakeClientWithList[*v1alpha1.EdgeNodeUpgrade, *v1alpha1.EdgeNodeUpgradeList]
 	Fake *FakeEdgeV1alpha1
 }
 
-func newFakeEdgenodeupgrades(fake *FakeEdgeV1alpha1) edgev1alpha1.EdgeNodeUpgradeInterface {
-	return &fakeEdgenodeupgrades{
+func newFakeEdgeNodeUpgrades(fake *FakeEdgeV1alpha1) edgev1alpha1.EdgeNodeUpgradeInterface {
+	return &fakeEdgeNodeUpgrades{
 		gentype.NewFakeClientWithList[*v1alpha1.EdgeNodeUpgrade, *v1alpha1.EdgeNodeUpgradeList](
 			fake.Fake,
 			"",

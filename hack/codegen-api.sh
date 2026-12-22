@@ -3,7 +3,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 CONTROLLER_TOOLS=${CONTROLLER_TOOLS:-v0.23.0}
-CODE_GENERATOR=${CODE_GENERATOR:-v0.37.4}
+CODE_GENERATOR=${CODE_GENERATOR:-$(go list -m -f '{{.Version}}' k8s.io/client-go)}
 MOD=github.com/2youio/2k8s-edge
 
 go run "sigs.k8s.io/controller-tools/cmd/controller-gen@$CONTROLLER_TOOLS" \
@@ -17,5 +17,4 @@ go run "k8s.io/code-generator/cmd/client-gen@$CODE_GENERATOR" \
 	--input edge/v1alpha1 \
 	--output-dir api/client/clientset \
 	--output-pkg "$MOD/api/client/clientset" \
-	--go-header-file /dev/null \
-	--plural-exceptions EdgeNodeUpgrade:edgenodeupgrades
+	--go-header-file /dev/null

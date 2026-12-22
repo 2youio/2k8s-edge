@@ -9,6 +9,7 @@ import (
 
 	"k8s.io/apiextensions-apiserver/pkg/apis/apiextensions"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	crdvalidation "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/validation"
 	structuralschema "k8s.io/apiextensions-apiserver/pkg/apiserver/schema"
 	"k8s.io/apiextensions-apiserver/pkg/apiserver/schema/cel"
 	"k8s.io/apiextensions-apiserver/pkg/apiserver/schema/listtype"
@@ -17,6 +18,8 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
+var crdDir = filepath.Join("..", "..", "..", "deploy", "crds")
+
 // crdValidator checks objects as the apiserver would: OpenAPI schema, list types, CEL rules.
 type crdValidator struct {
 	schema validation.SchemaValidator
@@ -24,16 +27,22 @@ type crdValidator struct {
 	s      *structuralschema.Structural
 }
 
-func loadCRD(t *testing.T, file string) *crdValidator {
+func readCRD(t *testing.T, file string) *apiextensionsv1.CustomResourceDefinition {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join("..", "..", "..", "deploy", "crds", file))
+	data, err := os.ReadFile(filepath.Join(crdDir, file))
 	if err != nil {
 		t.Fatal(err)
 	}
 	var crd apiextensionsv1.CustomResourceDefinition
-	if err := yaml.Unmarshal(data, &crd); err != nil {
+	if err := yaml.UnmarshalStrict(data, &crd); err != nil {
 		t.Fatal(err)
 	}
+	return &crd
+}
+
+func loadCRD(t *testing.T, file string) *crdValidator {
+	t.Helper()
+	crd := readCRD(t, file)
 	if crd.Spec.Scope != apiextensionsv1.ClusterScoped {
 		t.Fatalf("%s: scope %s, want Cluster", file, crd.Spec.Scope)
 	}
@@ -94,6 +103,26 @@ func expect(t *testing.T, errs field.ErrorList, want string) {
 	}
 }
 
+// TestCRDsAreAccepted runs the apiserver's checks of a new CRD, such as the CEL cost limits.
+func TestCRDsAreAccepted(t *testing.T) {
+	files, err := filepath.Glob(filepath.Join(crdDir, "edge.2you.io_*.yaml"))
+	if err != nil || len(files) != 2 {
+		t.Fatalf("CRDs %v, %v", files, err)
+	}
+	for _, file := range files {
+		crd := readCRD(t, filepath.Base(file))
+		apiextensionsv1.SetObjectDefaults_CustomResourceDefinition(crd)
+		crd.Status.StoredVersions = []string{crd.Spec.Versions[0].Name}
+		var internal apiextensions.CustomResourceDefinition
+		if err := apiextensionsv1.Convert_v1_CustomResourceDefinition_To_apiextensions_CustomResourceDefinition(crd, &internal, nil); err != nil {
+			t.Fatal(err)
+		}
+		if errs := crdvalidation.ValidateCustomResourceDefinition(t.Context(), &internal); len(errs) != 0 {
+			t.Errorf("%s: %v", filepath.Base(file), errs.ToAggregate())
+		}
+	}
+}
+
 func site(name, spec string) string {
 	return "apiVersion: edge.2you.io/v1alpha1\nkind: Site\nmetadata:\n  name: " + name + "\nspec:\n" + spec
 }
@@ -137,6 +166,10 @@ func TestEdgeNodeUpgradeSchema(t *testing.T) {
 		name, obj, old, want string
 	}{
 		{"valid", upgrade(baseSpec + groups + "  nodes: [edge-0001, edge-0002]\n  drainTimeout: 10m\n  nodeTimeout: 30m\n"), "", ""},
+		{"compound timeouts", upgrade(baseSpec + "  drainTimeout: 1h30m0s\n  nodeTimeout: 1.5h\n"), "", ""},
+		{"timeout with words", upgrade(baseSpec + "  drainTimeout: 10 minutes\n"), "", "drainTimeout"},
+		{"timeout without a unit", upgrade(baseSpec + "  nodeTimeout: \"30\"\n"), "", "nodeTimeout"},
+		{"timeout too long for a duration", upgrade(baseSpec + "  nodeTimeout: 9999999999h\n"), "", "nodeTimeout"},
 		{"no versions", upgrade("  build: \"2027.01\"\n"), "", "versions"},
 		{"empty kubelet", upgrade("  build: b\n  versions:\n    kubelet: \"\"\n    kubeApi: 0.9.0\n"), "", "kubelet"},
 		{"version with slash", upgrade("  build: b\n  versions:\n    kubelet: ../x\n    kubeApi: 0.9.0\n"), "", "kubelet"},
