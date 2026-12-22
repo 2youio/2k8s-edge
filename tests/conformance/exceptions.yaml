@@ -3,7 +3,8 @@
 #   site-local              the site-local endpoint filter is on for the nodes
 #   core-cannot-reach-pods  the run was started with -core-reaches-pods=no
 # Names are those of Kubernetes 1.34; of their tags only the SIG counts. The decisions are in openspec/reference/2k8s-edge.
-# From reading the tests: CI runs only the profile quick, with -core-reaches-pods yes, where no exception holds for its tests.
+# Those of site-local are seen in the full runs, see docs/conformance.md. The others are from reading the tests: CI runs with
+# -core-reaches-pods yes.
 
 - when: site-local
   decision: D6

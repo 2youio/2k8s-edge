@@ -409,6 +409,32 @@ func TestFlags(t *testing.T) {
 	}
 }
 
+func TestTable(t *testing.T) {
+	old := record(t, edgeRun(false), map[string]status{slices2: failed, secret: failed, basic: notRun})
+	newer := record(t, edgeRun(false), nil)
+	newer.Kubernetes = "v1.37.0"
+	tagged := newer.results[secret]
+	delete(newer.results, secret)
+	newer.results["[sig-storage] Secrets should be consumable from pods in volume [Conformance] [NodeConformance]"] = tagged
+	delete(newer.results, token)
+	text := table([]*run{old, newer}, exceptions(t))
+	for _, want := range []string{
+		"| Passed | v1.34.13 | v1.37.0 |\n|---|---|---|\n",
+		"\n### sig-storage\n\n| Test | v1.34.13 | v1.37.0 |\n",
+		"| EndpointSlice should support a Service with multiple ports specified in multiple EndpointSlices | failed, excepted | passed |",
+		"| Secrets should be consumable from pods in volume | **failed** | passed |",
+		"| Services should serve a basic endpoint from pods | not run | passed |",
+		"| ServiceAccounts should mount an API token into pods | passed | – |",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("no %q in\n%s", want, text)
+		}
+	}
+	if got := strings.Count(text, "\n| ") - 2*strings.Count(text, "\n### "); got != 395 {
+		t.Errorf("%d tests", got)
+	}
+}
+
 func TestCommands(t *testing.T) {
 	good := record(t, edgeRun(false), nil)
 	bad := record(t, edgeRun(false), nil)
@@ -432,7 +458,9 @@ func TestCommands(t *testing.T) {
 		{[]string{"report"}, exitError, "one directory"},
 		{[]string{"report", t.TempDir()}, exitError, metaFile},
 		{[]string{"compare", good.dir, bad.dir}, 0, "Comparison of 2 runs"},
-		{[]string{"compare", good.dir}, exitError, "two or more"},
+		{[]string{"table", good.dir}, 0, "| Passed | v1.34.13 |"},
+		{[]string{"table"}, exitError, "1 or more"},
+		{[]string{"compare", good.dir}, exitError, "2 or more"},
 	} {
 		var out bytes.Buffer
 		if code := command(tc.args, nil, &out, &out); code != tc.code || !strings.Contains(out.String(), tc.want) {

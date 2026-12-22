@@ -24,6 +24,7 @@ const usage = `usage: conformance <command> [flags]
   images    list the images a profile pulls
   report    print the report of a run again: report DIR
   compare   compare runs: compare DIR DIR...
+  table     list all tests of runs, for docs/conformance.md: table DIR...
 `
 
 // Exit codes: the tests failed, or the runner did.
@@ -55,7 +56,9 @@ func command(args []string, signals <-chan os.Signal, stdout, stderr io.Writer) 
 	case "report":
 		ok, err = reportCommand(args[1:], stdout)
 	case "compare":
-		ok, err = true, compareCommand(args[1:], stdout)
+		ok, err = true, severalCommand(args[1:], 2, compare, stdout)
+	case "table":
+		ok, err = true, severalCommand(args[1:], 1, table, stdout)
 	default:
 		err = fmt.Errorf("unknown command %q\n%s", args[0], usage)
 	}
@@ -261,9 +264,10 @@ func writeReport(r *run, stdout io.Writer) (bool, error) {
 	return ok, os.WriteFile(filepath.Join(r.dir, "report.md"), []byte(text), 0o644)
 }
 
-func compareCommand(argv []string, stdout io.Writer) error {
-	if len(argv) < 2 {
-		return errors.New("compare takes two or more directories of results")
+// severalCommand prints what show makes of several runs.
+func severalCommand(argv []string, least int, show func([]*run, []exception) string, stdout io.Writer) error {
+	if len(argv) < least {
+		return fmt.Errorf("the command takes %d or more directories of results", least)
 	}
 	var runs []*run
 	for _, dir := range argv {
@@ -277,6 +281,6 @@ func compareCommand(argv []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	fmt.Fprint(stdout, compare(runs, ex))
+	fmt.Fprint(stdout, show(runs, ex))
 	return nil
 }

@@ -38,7 +38,7 @@ tell its namespaces from the run's.
 The workflow `conformance` runs the last two on clusters of `tests/cluster/run.sh --keep --with conformance`; it is
 started by hand, before a release, and keeps the results of each run.
 
-Nobody has measured the times yet; `-limit` and `-procs` change them. Pulling the
+On runners of GitHub Actions `conformance` and `serial` took 18 minutes each; `-limit` and `-procs` change the limits. Pulling the
 images and the clean-up come on top.
 
 Exit code: 0 good, 1 tests failed, 2 the runner failed.
@@ -92,6 +92,11 @@ EndpointSlices without a node fail by design. A Service can opt out with the lab
 `service.2you.io/site-local: "false"`, but the suite does not set it and there is no
 such switch for a namespace. `-site-local off` turns the filter off on the nodes under
 test instead. Run once with `on` and once with `off`, and compare.
+
+### The published results
+
+[docs/conformance.md](../../docs/conformance.md) has the results of the last full runs. Its second half, from "Results by
+group" on, is the output of `go run ./tests/conformance table <run> <run>...`; the first half is written by hand.
 
 ## Another Kubernetes version
 

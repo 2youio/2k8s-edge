@@ -16,8 +16,8 @@ what is described here are still being built, and flags, formats and APIs still 
    [what expires](#how-long-a-node-can-stay-disconnected) in the cluster does.
 2. **Full Kubernetes conformance.** An edge node runs the stock kubelet and containerd, and its pods
    use the ordinary Kubernetes API with their own credentials, in JSON or protobuf, with discovery and
-   real watches. The measure is the upstream `[Conformance]` tests, run on edge nodes. Every
-   exception is listed with its reason.
+   real watches. The measure is the upstream `[Conformance]` tests, run on edge nodes:
+   [the results](docs/conformance.md), with the reason for each failure.
 3. **Security.** An edge node stands where others can touch it, so taking one over must not give more
    than that node had. One exception so far: its certificate for its own pods is good for
    `kubernetes.default` anywhere in the cluster, [until it expires](docs/requirements.md#pods-that-use-the-api).
@@ -89,6 +89,7 @@ read in the code of KubeEdge v1.23.1 and OpenYurt v1.7.0 in December 2026.
 | Offline: writes | refused with `503` | refused | creates are answered as if done, deletes refused |
 | Protobuf from the edge API | yes | no, JSON and YAML | yes |
 | Discovery offline | all groups, OpenAPI | what was asked before | a few fixed paths |
+| Upstream conformance tests on edge nodes | all of them are run: 420 of 424 passed on Kubernetes 1.34, 454 of 462 on 1.37; [full results](docs/conformance.md) | its CI runs a part, 222 of the 424 of 1.34: those of [six test packages](https://github.com/kubeedge/kubeedge/blob/v1.23.1/build/conformance/kubernetes/kube_conformance_test.go), without the serial ones and [a list of skips](https://github.com/kubeedge/kubeedge/blob/v1.23.1/build/conformance/kubernetes/edge_skip_case.yaml) | no such run found in its repository or documentation |
 | Clusters it joins | any conformant cluster | any conformant cluster | kubeadm and others, with `yurtadm` |
 | exec and logs behind NAT | yes, through a port of the edge kubelets that leads to the hub | yes, through `cloudstream` | yes, through Raven |
 | Also has | | device management, MQTT, edge-to-edge messaging | layer 3 network between sites, node pools, workload sets per pool |
@@ -106,6 +107,7 @@ everything that runs on them, and keep doing so without the core.
 | `deploy/` | CRDs, RBAC, the hub, joining a node, DaemonSets of the edge |
 | `docs/requirements.md` | what 2k8s-edge needs of a cluster, its CNI and an edge node |
 | `docs/install.md` | install on a cluster, the first edge node, removal |
+| `docs/conformance.md` | results of the Kubernetes conformance tests on edge nodes |
 | `docs/releases.md` | releases, and what a cluster needs of them |
 | `hack/` | code generation and release builds |
 | `tests/cluster/` | a test on a new cluster in Docker |
