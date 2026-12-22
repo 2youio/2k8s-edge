@@ -29,16 +29,24 @@ A node that fails SHALL stop its group and be listed in the status.
 - **WHEN** a node of a group has no tunnel
 - **THEN** it is skipped, listed as pending, and upgraded when its tunnel is back
 
-### Requirement: The node agent applies versions and rolls back
-`2k8s-kube-api` SHALL fetch the versions named in its Node's `edge.2you.io/target-version` through
-the tunnel, verify their digests against the build's, install them, restart kubelet or itself,
-and report the running versions in `edge.2you.io/version` and the condition
-`EdgeSoftwareCurrent`. If the new kubelet or agent does not become healthy within 5 minutes, it
-SHALL restore the previous binaries and report the failure.
+### Requirement: Versions come from GitHub releases and are checked
+`2k8s-kube-api` SHALL download the versions named in its Node's `edge.2you.io/target-version` from
+the GitHub releases of `2youio/2k8s-edge`. It SHALL install a binary only if it matches the SHA-256
+sum the cluster holds for the build in ConfigMap `2k8s-edge/edge-artifacts`.
 
 #### Scenario: Bad digest
 - **WHEN** a fetched binary's digest does not match
 - **THEN** nothing is installed and the condition says why
+
+#### Scenario: Downloads unreachable
+- **WHEN** the node reaches the hub but not GitHub
+- **THEN** its versions stay as they are, its pods keep running, and the condition names the download that failed
+
+### Requirement: The node agent applies versions and rolls back
+`2k8s-kube-api` SHALL install the downloaded versions, restart kubelet or itself, and report the
+running versions in `edge.2you.io/version` and the condition `EdgeSoftwareCurrent`. If the new
+kubelet or agent does not become healthy within 5 minutes, it SHALL restore the previous binaries and
+report the failure.
 
 #### Scenario: Rollback
 - **WHEN** the new kubelet fails to start

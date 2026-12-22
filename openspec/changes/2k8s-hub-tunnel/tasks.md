@@ -26,7 +26,7 @@
 
 - [ ] 4.1 DaemonSet, headless peer Service, RBAC (`nodes get` and `list` included), CA and serving certificate in `ke/install`, applied by the core install
 - [ ] 4.2 NLB listener, health check and the security group rule on the edge prefix list; `docs/secure-edge.md`
-- [ ] 4.3 Package in `ke/build/build.sh`
+- [ ] 4.3 `2k8s-hub` image on GHCR (D15), pinned by digest in the DaemonSet; the 2k8s build takes it from there
 
 ## 5. Live check on dev
 

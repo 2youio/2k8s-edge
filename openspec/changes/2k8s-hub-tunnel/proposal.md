@@ -54,7 +54,7 @@ None. KubeEdge nodes are not touched.
 
 ## Impact
 
-- New: `cmd/2k8s-hub` and `cmd/2k8s-kube-api` (one Go module, this repository), images in ECR, build in `ke/build/build.sh`.
+- New: `cmd/2k8s-hub` and `cmd/2k8s-kube-api` (one Go module, this repository), the hub's image on GHCR (D15).
 - Installer: the DaemonSet, its headless Service and RBAC (`tokenreviews create`, read
   EndpointSlices in `2k8s-edge`, `nodes get` and `list` to compare `EdgeConnected` with what it
   should be, `nodes/status patch`), a CA and serving certificate for the NLB name, the NLB listener

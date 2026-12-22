@@ -38,8 +38,8 @@ wrote once.
 - **The upgrade controller in 2k8s-hub** walks an `EdgeNodeUpgrade`. For each node it cordons
   and drains the node, then sets the annotation `edge.2you.io/target-version`. When the node
   reports done, it uncordons the node. On failure it stops that group.
-- **The node agent** downloads the versions it is told to use, from the build's artefact store and
-  through the tunnel. It checks their digests, replaces the binaries, restarts kubelet or itself,
+- **The node agent** downloads the versions it is told to use, from GitHub
+  releases (D15). It checks them against the build's digests, replaces the binaries, restarts kubelet or itself,
   and reports in the Node condition `EdgeSoftwareCurrent` and the annotation
   `edge.2you.io/version`. A failed start rolls back to the previous binaries.
 - **Config changes** in `2k8s-edge/kubelet-config` or the Node's labels are applied by the agent
@@ -141,5 +141,8 @@ status:
 - Edge node installer: bootstrap only.
 - Provisioning API, Tekton `upgrade-cluster` and `upgrade-hosts`: edge nodes upgraded through
   `EdgeNodeUpgrade`.
-- Artefact delivery: binaries served to edges through the tunnel. Which store serves them is
-  open [?: S3 over a presigned URL or an in-cluster cache on core].
+- Releases of `2youio/2k8s-edge` with `2k8s-kube-api` and the upstream kubelet for amd64 and arm64,
+  and the image `ghcr.io/2youio/2k8s-hub` (D15).
+- Core install: ConfigMap `2k8s-edge/edge-artifacts` with the build's SHA-256 sums; the nodes' Role
+  lets the agent read it.
+- Edge firewalls: HTTPS to GitHub's release downloads, beside `ghcr.io`.

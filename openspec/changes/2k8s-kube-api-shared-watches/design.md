@@ -1,6 +1,6 @@
 # Design
 
-Cross-stage decisions are D1–D14 in `openspec/reference/2k8s-edge/README.md`. Marks: [v] checked,
+Cross-stage decisions are D1–D15 in `openspec/reference/2k8s-edge/README.md`. Marks: [v] checked,
 [i] inferred, [?] to check.
 
 ## W1 — Authorization and data are separated

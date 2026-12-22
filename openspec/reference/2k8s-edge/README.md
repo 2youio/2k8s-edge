@@ -389,6 +389,26 @@ So:
 - **The virtual address changes `InternalIP`**, which `site-local/nodeport-addresses` serves on
   (Q9).
 
+### D15 — Artefacts come from GHCR and GitHub releases
+
+Decided 2026-12-22 (it answers Q7). There is no artefact store of our own.
+
+| Artefact | Where | Named by |
+|---|---|---|
+| Images: `2k8s-hub` | `ghcr.io/2youio/2k8s-hub`, public | digest, in the DaemonSet |
+| `2k8s-kube-api`, amd64 and arm64 | GitHub release of `2youio/2k8s-edge` for its version | version, and SHA-256 from the build |
+| `kubelet`, amd64 and arm64 | the upstream binary, unchanged, in a release `kubelet-<version>` of the same repository | the same |
+
+- **Edges download directly, not through the tunnel.** They already pull images from `ghcr.io`
+  directly [v: `docs/ghcr.md`], and the hub lets edge streams reach only the apiserver (D2). GitHub is
+  a second host to allow in a strict firewall, with the host its downloads redirect to [?: which
+  one]. `HTTPS_PROXY` is honoured.
+- **The digest comes from the cluster, not from the release.** The core install writes the build's
+  SHA-256 sums to ConfigMap `2k8s-edge/edge-artifacts`. Whoever can change a release can then stop an
+  upgrade, but cannot make a node run another binary.
+- **A node that cannot download** keeps its versions and reports why. An upgrade needs GitHub to be
+  reachable, running does not.
+
 ## Stages, in order of work
 
 "Needs" is a hard dependency. S1 is 2k8s-core first: the tunnel and the kubelet path are
@@ -438,8 +458,7 @@ Why this order:
 - **Q5** Autonomy longer than 24 hours per site (D7 sets 86400 s)?
 - **Q6** Answered 2026-12-20: pods restart offline, pod network included (D7: `host-local` on
   `podCIDR` from the `Site`'s range).
-- **Q7** Which store serves edge binaries to the node agent (D12): S3 through presigned URLs, or a
-  cache on core served through the tunnel?
+- **Q7** Answered 2026-12-22: GHCR for images, GitHub releases for the edge binaries (D15).
 - **Q8** Tenant pods with `imagePullPolicy: Always` on edge nodes: should the pod webhook set
   `IfNotPresent` on pods whose image has a digest, so they restart offline (D7)?
 - **Q9** Managed control planes (D14): EKS first as planned? Is the virtual InternalIP

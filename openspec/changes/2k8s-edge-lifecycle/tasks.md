@@ -16,7 +16,9 @@
 
 ## 3. Node agent in 2k8s-kube-api
 
-- [ ] 3.1 Fetch through the tunnel, digest check, install, restart, report version and condition
+- [ ] 3.1 Download from GitHub releases (D15) with a time limit and `HTTPS_PROXY`, check against `edge-artifacts`, install, restart, report version and condition
+- [ ] 3.1a Release workflow: `2k8s-kube-api` for amd64 and arm64, the upstream kubelet unchanged in `kubelet-<version>`, SHA-256 sums for the build; the `2k8s-hub` image to GHCR
+- [ ] 3.1b ConfigMap `2k8s-edge/edge-artifacts` written by the core install, readable by the nodes
 - [ ] 3.2 Rollback after 5 minutes unhealthy
 - [ ] 3.3 Apply `kubelet-config` and Node label changes
 
