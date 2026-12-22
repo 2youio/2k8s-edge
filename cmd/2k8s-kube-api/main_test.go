@@ -2,59 +2,378 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
+	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	authnv1 "k8s.io/api/authentication/v1"
+	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
+
+	edgev1 "github.com/2youio/2k8s-edge/api/edge/v1alpha1"
+	"github.com/2youio/2k8s-edge/internal/agent"
+	"github.com/2youio/2k8s-edge/internal/apitest"
+	"github.com/2youio/2k8s-edge/internal/controller/nodes"
+	"github.com/2youio/2k8s-edge/internal/hub/hubtest"
+	"github.com/2youio/2k8s-edge/internal/tunnel"
 	"github.com/2youio/2k8s-edge/internal/tunnel/tunneltest"
 )
 
-func TestRunRequiresHubURL(t *testing.T) {
-	if err := run(context.Background(), nil); err == nil || !strings.Contains(err.Error(), "hub-url") {
-		t.Fatalf("got %v", err)
-	}
-	if err := run(context.Background(), []string{"-bogus"}); err == nil {
-		t.Fatal("unknown flag accepted")
-	}
-	if err := run(context.Background(), []string{"-hub-url", "wss://127.0.0.1:1/tunnel", "-hub-ca", t.TempDir() + "/none"}); err == nil {
-		t.Fatal("missing hub CA accepted")
-	}
+const (
+	saToken        = "sa-token"
+	saUser         = "system:serviceaccount:kube-system:kube-proxy-edge"
+	bootstrapToken = "abcdef.0123456789abcdef"
+	nodeUser       = "system:node:edge-1"
+)
+
+// edge is a node's files, and the core it talks to: an apiserver behind a hub.
+type edge struct {
+	t         *testing.T
+	api       *apitest.Server
+	grants    *apitest.Grants
+	clusterCA *tunneltest.CA
+	edgeCA    *tunneltest.CA // of the local listener
+	dir       string
+	addr      string // the local listener's
+	args      []string
+	stopHub   func()
 }
 
-func TestRunListensAndStops(t *testing.T) {
-	dir := t.TempDir()
-	ca := tunneltest.Write(t, dir, "ca.crt", tunneltest.NewCA(t, "hub-ca").PEM)
-	tok := tunneltest.Write(t, dir, "token", []byte("a.b"))
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+func newEdge(t *testing.T) *edge {
+	t.Helper()
+	e := &edge{t: t, api: apitest.New(), clusterCA: tunneltest.NewCA(t, "cluster-ca"), edgeCA: tunneltest.NewCA(t, "edge-ca"), dir: t.TempDir()}
+	e.api.Users[saToken] = authnv1.UserInfo{Username: saUser}
+	e.api.Users[bootstrapToken] = authnv1.UserInfo{Username: "system:bootstrap:abcdef", Groups: []string{"system:bootstrappers"}}
+	e.grants = apitest.LoadGrants(t, "../../deploy/node/rbac.yaml",
+		rbacv1.Subject{APIGroup: rbacv1.GroupName, Kind: rbacv1.GroupKind, Name: "system:nodes"})
+	e.api.Authorize = func(r apitest.Request) bool {
+		// The node authorizer lets a node at its own Node.
+		return r.User != nodeUser || r.Resource == "nodes" && r.Name == "edge-1" || e.grants.Allow(r)
+	}
+	e.api.Put(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "edge-1"}})
+	apiserver := httptest.NewUnstartedServer(e.api)
+	apiserver.TLS = &tls.Config{ClientAuth: tls.VerifyClientCertIfGiven, ClientCAs: e.clusterCA.Pool(),
+		Certificates: []tls.Certificate{e.clusterCA.Issue(t, tunneltest.Leaf{CN: "apiserver", DNS: []string{"kubernetes.default.svc"}}).TLS}}
+	apiserver.EnableHTTP2 = true
+	apiserver.StartTLS()
+	t.Cleanup(apiserver.Close)
+
+	hubCA := tunneltest.NewCA(t, "hub-ca")
+	clusterCAFile := tunneltest.Write(t, e.dir, "cluster-ca.crt", e.clusterCA.PEM)
+	e.api.Users["hub"] = authnv1.UserInfo{Username: "hub"}
+	hubClient, err := kubernetes.NewForConfig(&rest.Config{Host: apiserver.URL, BearerToken: "hub", TLSClientConfig: rest.TLSClientConfig{Insecure: true}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	addr := ln.Addr().String()
-	args := []string{"-hub-url", "wss://127.0.0.1:1/tunnel", "-hub-ca", ca, "-cert", dir + "/none", "-key", dir + "/none",
-		"-bootstrap-token-file", tok, "-listen", addr}
-	if err := run(context.Background(), args); err == nil {
-		t.Fatal("listened on a taken address")
+	hubURL, stopHub := hubtest.Start(t, hubCA, e.clusterCA, hubClient, apiserver.Listener.Addr().String())
+	e.stopHub, e.addr = stopHub, tunneltest.FreeAddr(t)
+	cert, key := e.edgeCA.Issue(t, tunneltest.Localhost("edge-1")).Write(t, e.dir, "serving")
+	e.args = []string{
+		"-hub-url", hubURL,
+		"-hub-ca", tunneltest.Write(t, e.dir, "hub-ca.crt", hubCA.PEM),
+		"-cert", e.kubeletCert(), "-key", e.kubeletCert(),
+		"-bootstrap-token-file", tunneltest.Write(t, e.dir, "token", []byte(bootstrapToken+"\n")),
+		"-listen", e.addr, "-tls-cert", cert, "-tls-key", key,
+		"-client-ca", clusterCAFile, "-apiserver-ca", clusterCAFile,
+		"-store", filepath.Join(e.dir, "cache.db"), "-agent-dir", e.agentDir(),
 	}
-	ln.Close()
+	e.installSystemctl()
+	return e
+}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() { done <- run(ctx, args) }()
-	tunneltest.Eventually(t, func() bool {
-		c, err := net.Dial("tcp", addr)
+func (e *edge) kubeletCert() string { return filepath.Join(e.dir, "kubelet-client-current.pem") }
+func (e *edge) agentDir() string    { return filepath.Join(e.dir, "agent") }
+
+// join gives the node the kubelet's certificate, which it returns.
+func (e *edge) join() tls.Certificate {
+	c := e.clusterCA.Issue(e.t, tunneltest.NodeLeaf("edge-1"))
+	c.WriteBoth(e.t, e.dir, filepath.Base(e.kubeletCert()))
+	return c.TLS
+}
+
+// installSystemctl lays out the agent's directory, and puts a systemctl first in PATH that
+// only notes its arguments.
+func (e *edge) installSystemctl() {
+	e.t.Helper()
+	bin := filepath.Join(e.agentDir(), "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		e.t.Fatal(err)
+	}
+	for _, f := range []string{"kubelet-v1.33.0", "2k8s-kube-api-0.8.0", "2k8s-kube-api-0.9.0"} {
+		tunneltest.Write(e.t, bin, f, nil)
+	}
+	for link, to := range map[string]string{"kubelet": "kubelet-v1.33.0", "2k8s-kube-api": "2k8s-kube-api-0.9.0"} {
+		if err := os.Symlink(to, filepath.Join(bin, link)); err != nil {
+			e.t.Fatal(err)
+		}
+	}
+	path := filepath.Join(e.dir, "path")
+	if err := os.Mkdir(path, 0o755); err != nil {
+		e.t.Fatal(err)
+	}
+	script := "#!/bin/sh\necho \"$*\" >>" + e.systemctlLog() + "\n"
+	if err := os.WriteFile(filepath.Join(path, "systemctl"), []byte(script), 0o755); err != nil {
+		e.t.Fatal(err)
+	}
+	e.t.Setenv("PATH", path+":"+os.Getenv("PATH"))
+}
+
+func (e *edge) systemctlLog() string { return filepath.Join(e.dir, "systemctl.log") }
+
+// start runs 2k8s-kube-api until the test or the returned func ends it.
+func (e *edge) start() (stop func()) {
+	e.t.Helper()
+	stop = tunneltest.Run(e.t, func(ctx context.Context) error { return run(ctx, e.args) })
+	tunneltest.Eventually(e.t, func() bool {
+		c, err := net.Dial("tcp", e.addr)
 		if err == nil {
 			c.Close()
 		}
 		return err == nil
 	})
-	cancel()
-	select {
-	case err := <-done:
+	return stop
+}
+
+// client returns a client of the local listener with a token or a certificate.
+func (e *edge) client(token string, cert *tls.Certificate) *kubernetes.Clientset {
+	e.t.Helper()
+	cfg := &tls.Config{RootCAs: e.edgeCA.Pool()}
+	if cert != nil {
+		cfg.Certificates = []tls.Certificate{*cert}
+	}
+	tr := &http.Transport{TLSClientConfig: cfg, ForceAttemptHTTP2: true}
+	e.t.Cleanup(tr.CloseIdleConnections)
+	cs, err := kubernetes.NewForConfig(&rest.Config{Host: "https://" + e.addr, BearerToken: token, Transport: tr})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return cs
+}
+
+// upstream returns the apiserver's requests for a resource, as "verb user token".
+func (e *edge) upstream(resource string) []string {
+	var out []string
+	for _, r := range e.api.Requests() {
+		if r.Resource == resource {
+			out = append(out, strings.TrimSpace(r.Verb+" "+r.User+" "+r.Token))
+		}
+	}
+	return out
+}
+
+func count(list []string, s string) (n int) {
+	for _, v := range list {
+		if v == s {
+			n++
+		}
+	}
+	return n
+}
+
+func (e *edge) condition() corev1.NodeCondition {
+	var n corev1.Node
+	e.api.Get(apitest.Nodes, "", "edge-1", &n)
+	if c := nodes.Condition(&n, edgev1.ConditionEdgeSoftwareCurrent); c != nil {
+		return *c
+	}
+	return corev1.NodeCondition{}
+}
+
+func TestReadsGoThroughTheCache(t *testing.T) {
+	e := newEdge(t)
+	kubeletCert := e.join()
+	e.api.Put(&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "kube-system", Name: "a"}, Data: map[string]string{"k": "1"}})
+	stop := e.start()
+	ctx := t.Context()
+
+	cms := e.client(saToken, nil).CoreV1().ConfigMaps("kube-system")
+	if cm, err := cms.Get(ctx, "a", metav1.GetOptions{}); err != nil || cm.Data["k"] != "1" {
+		t.Fatalf("get: %v %v", cm, err)
+	}
+	list, err := cms.List(ctx, metav1.ListOptions{})
+	if err != nil || len(list.Items) != 1 {
+		t.Fatalf("list: %v %v", list, err)
+	}
+	e.api.Put(&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "kube-system", Name: "b"}})
+	for range 2 {
+		w, err := cms.Watch(ctx, metav1.ListOptions{ResourceVersion: list.ResourceVersion})
 		if err != nil {
 			t.Fatal(err)
 		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("run did not stop")
+		defer w.Stop()
+		if ev := <-w.ResultChan(); ev.Object == nil || ev.Object.(*corev1.ConfigMap).Name != "b" {
+			t.Fatalf("event %+v", ev)
+		}
+	}
+	got := e.upstream("configmaps")
+	for _, verb := range []string{"get", "list", "watch"} {
+		if count(got, verb+" "+saUser+" "+saToken) == 0 {
+			t.Errorf("no %s with the ServiceAccount's token upstream: %q", verb, got)
+		}
+	}
+	if n := count(got, "watch "+saUser+" "+saToken); n != 1 {
+		t.Errorf("%d upstream watches for two local ones", n)
+	}
+
+	if _, err := e.client("", &kubeletCert).CoreV1().Nodes().Get(ctx, "edge-1", metav1.GetOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.upstream("nodes"); count(got, "get "+nodeUser) == 0 {
+		t.Errorf("the kubelet's read did not go upstream as the node: %q", got)
+	}
+	if _, err := e.client("", nil).CoreV1().Nodes().Get(ctx, "edge-1", metav1.GetOptions{}); !apierrors.IsUnauthorized(err) {
+		t.Errorf("no credentials: %v", err)
+	}
+
+	began := time.Now()
+	stop() // with the watches open
+	if d := time.Since(began); d > requestGrace {
+		t.Errorf("open watches held up the stop for %s", d)
+	}
+	e.start()
+	if _, err := cms.Get(ctx, "a", metav1.GetOptions{}); err != nil {
+		t.Fatalf("after a restart on the same store: %v", err)
+	}
+}
+
+func TestAnswersOfflineAtOnce(t *testing.T) {
+	e := newEdge(t)
+	e.start()
+	cms := e.client(saToken, nil).CoreV1().ConfigMaps("kube-system")
+	if _, err := cms.List(t.Context(), metav1.ListOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	e.stopHub()
+	time.Sleep(offlineAfter + time.Second)
+	began := time.Now()
+	if _, err := cms.List(t.Context(), metav1.ListOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Since(began); d > 2*time.Second {
+		t.Fatalf("a stored list took %s", d)
+	}
+}
+
+func TestStartsBeforeTheKubeletHasACertificate(t *testing.T) {
+	e := newEdge(t)
+	early := e.clusterCA.Issue(t, tunneltest.NodeLeaf("edge-1")).TLS
+	e.start()
+	ctx := t.Context()
+	// The kubelet's bootstrap goes through, with its token.
+	if _, err := e.client(bootstrapToken, nil).CoreV1().ConfigMaps("kube-system").List(ctx, metav1.ListOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.client("", &early).CoreV1().Nodes().Get(ctx, "edge-1", metav1.GetOptions{}); !apierrors.IsUnauthorized(err) {
+		t.Fatalf("a client certificate before the kubelet's own is there: %v", err)
+	}
+	kubeletCert := e.join()
+	if _, err := e.client("", &kubeletCert).CoreV1().Nodes().Get(ctx, "edge-1", metav1.GetOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	tunneltest.Eventually(t, func() bool { return e.condition().Reason == edgev1.ReasonCurrent })
+}
+
+func TestAgent(t *testing.T) {
+	e := newEdge(t)
+	e.join()
+	e.start()
+	tunneltest.Eventually(t, func() bool { return e.condition().Reason == edgev1.ReasonCurrent })
+
+	// The watch wakes the agent, which has no store to fetch a target from.
+	e.api.Put(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "edge-1", Annotations: map[string]string{
+		edgev1.AnnotationTargetVersion: nodes.Encode(edgev1.Target{Build: "b", Versions: edgev1.Versions{Kubelet: "v1.34.0", KubeAPI: version}})}}})
+	tunneltest.Eventually(t, func() bool {
+		c := e.condition()
+		return c.Reason == edgev1.ReasonFetchFailed && strings.Contains(c.Message, "no artefact store is configured")
+	})
+
+	e.api.Put(&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: agent.ConfigNamespace, Name: agent.ConfigName},
+		Data: map[string]string{agent.ConfigKey: "kind: KubeletConfiguration\n"}})
+	tunneltest.Eventually(t, func() bool {
+		b, _ := os.ReadFile(e.systemctlLog())
+		return strings.Contains(string(b), "restart kubelet.service")
+	})
+	if unused := e.grants.Unused(); len(unused) > 0 {
+		t.Errorf("deploy/node/rbac.yaml grants what the agent does not use: %q", unused)
+	}
+}
+
+func TestRollback(t *testing.T) {
+	e := newEdge(t)
+	args := []string{agent.RollbackCommand, "-" + agent.DirFlag, e.agentDir()}
+	if err := run(t.Context(), args); err != nil {
+		t.Fatalf("with no switch to undo: %v", err)
+	}
+	if _, err := os.Stat(e.systemctlLog()); err == nil {
+		t.Fatal("restarted something with no switch to undo")
+	}
+	tunneltest.Write(t, e.agentDir(), "agent-state.json", []byte(
+		`{"attempt":{"target":{"build":"b","kubelet":"v1.33.0","kubeApi":"0.9.0"},"kubelet":"v1.33.0"},`+
+			`"pending":{"component":"2k8s-kube-api","previous":"0.8.0"}}`))
+	if err := run(t.Context(), args); err != nil {
+		t.Fatal(err)
+	}
+	if to, _ := os.Readlink(filepath.Join(e.agentDir(), "bin", "2k8s-kube-api")); to != "2k8s-kube-api-0.8.0" {
+		t.Fatalf("linked to %s", to)
+	}
+	if b, _ := os.ReadFile(e.systemctlLog()); !strings.Contains(string(b), "restart --no-block 2k8s-kube-api.service") {
+		t.Fatalf("systemctl %s", b)
+	}
+	if err := run(t.Context(), []string{agent.RollbackCommand, "-bogus"}); err == nil {
+		t.Fatal("unknown flag accepted")
+	}
+}
+
+func TestHealthChecks(t *testing.T) {
+	e := newEdge(t)
+	e.join()
+	stop := e.start()
+	kubelet := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "ok") }))
+	defer kubelet.Close()
+	h := healthChecks(kubelet.URL, e.addr, tunnel.KeyPairLoader(e.kubeletCert(), e.kubeletCert()))
+	tunneltest.Eventually(t, func() bool { return h.Healthy(t.Context(), agent.KubeAPI) == nil })
+	if err := h.Healthy(t.Context(), agent.Kubelet); err != nil {
+		t.Fatal(err)
+	}
+	stop()
+	if h.Healthy(t.Context(), agent.KubeAPI) == nil {
+		t.Fatal("healthy when stopped")
+	}
+}
+
+func TestRunRefusesBadFlags(t *testing.T) {
+	e := newEdge(t)
+	if err := run(t.Context(), nil); err == nil || !strings.Contains(err.Error(), "hub-url") {
+		t.Errorf("no hub: %v", err)
+	}
+	if err := run(t.Context(), []string{"-bogus"}); err == nil {
+		t.Error("unknown flag accepted")
+	}
+	for _, f := range []string{"-hub-ca", "-tls-cert", "-tls-key", "-client-ca", "-apiserver-ca", "-store"} {
+		args := slices.Clone(e.args)
+		args[slices.Index(args, f)+1] = filepath.Join(e.dir, "none", "none")
+		if err := run(t.Context(), args); err == nil {
+			t.Errorf("%s to a missing file accepted", f)
+		}
+	}
+	ln, err := net.Listen("tcp", e.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	if err := run(t.Context(), e.args); err == nil {
+		t.Error("listened on a taken address")
 	}
 }

@@ -20,7 +20,7 @@ var copyBuffers = &sync.Pool{New: func() any { return new(copyBuffer) }}
 type copyBuffer [8 << 10]byte
 
 // Splice copies bytes both ways between a and b until either side ends,
-// then closes both. ab and ba count bytes from a to b and back; either may be nil.
+// then closes both. ab and ba count bytes from a to b and back.
 func Splice(a, b net.Conn, ab, ba Counter) {
 	cp := func(dst, src net.Conn, c Counter) {
 		wait := waiter(src)
@@ -72,9 +72,7 @@ func copyOnce(dst io.Writer, src io.Reader, c Counter) bool {
 	n, rerr := src.Read(buf[:])
 	if n > 0 {
 		w, err := dst.Write(buf[:n])
-		if c != nil {
-			c.Add(float64(w))
-		}
+		c.Add(float64(w))
 		if err != nil {
 			return false
 		}

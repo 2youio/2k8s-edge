@@ -1,4 +1,4 @@
-package passthrough
+package upstream
 
 import (
 	"crypto/tls"
@@ -9,18 +9,15 @@ import (
 	"time"
 
 	certutil "k8s.io/client-go/util/cert"
-
-	"github.com/2youio/2k8s-edge/internal/tunnel"
 )
 
 // NodeCert returns the node's client certificate, nil while it has no usable
 // one and must join with a bootstrap token.
 type NodeCert func() (*tls.Certificate, error)
 
-// LoadNodeCert reads the kubelet's client certificate from certFile and
-// keyFile, again when they are rotated. It is nil if missing or expired.
-func LoadNodeCert(certFile, keyFile string) NodeCert {
-	load := tunnel.KeyPairLoader(certFile, keyFile)
+// UsableCert is load, a tunnel.KeyPairLoader of the kubelet's client certificate,
+// with nil for one that is missing or expired.
+func UsableCert(load func() (*tls.Certificate, error)) NodeCert {
 	return func() (*tls.Certificate, error) {
 		c, err := load()
 		if errors.Is(err, fs.ErrNotExist) || err == nil && time.Now().After(c.Leaf.NotAfter) {
