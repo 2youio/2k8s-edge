@@ -69,6 +69,10 @@ const (
 	// work, "." and the Unix time follow by when the host has decided.
 	LabelSwitch = "edge.2you.io.node-restriction.kubernetes.io/switch"
 
+	// LabelHostStep is the revision of the last host step that has succeeded on the node. Only 2k8s-hub
+	// can write it: a node cannot say itself that it had the step.
+	LabelHostStep = "edge.2you.io.node-restriction.kubernetes.io/host-step"
+
 	// TaintPodCIDRPending keeps pods off a node until 2k8s-hub has set its podCIDR.
 	TaintPodCIDRPending = "edge.2you.io/pod-cidr-pending"
 

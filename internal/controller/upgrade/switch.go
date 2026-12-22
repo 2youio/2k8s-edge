@@ -12,6 +12,7 @@ import (
 
 	edgev1 "github.com/2youio/2k8s-edge/api/edge/v1alpha1"
 	"github.com/2youio/2k8s-edge/internal/controller/convert"
+	"github.com/2youio/2k8s-edge/internal/controller/hoststep"
 	"github.com/2youio/2k8s-edge/internal/controller/nodegroup"
 	"github.com/2youio/2k8s-edge/internal/controller/nodes"
 )
@@ -83,18 +84,22 @@ func (x *run) reached(n *corev1.Node) bool {
 	case edgev1.ModeRevert:
 		return nodes.IsKubeEdge(n) && !nodes.IsEdge(n)
 	}
-	return x.runsTarget(n)
+	return x.runsTarget(n) && !x.needsStep(n)
 }
 
 // available reports whether work on a node can start; until then it is pending. A switch needs
 // a node that can run its Job, and a conversion one whose site and zone are settled: its pods
-// find the endpoints of their site by them.
+// find the endpoints of their site by them. A host step needs its PodTemplate, and a node that is Ready
+// or gets so with the versions.
 func (x *run) available(n *corev1.Node) bool {
 	switch x.u.Spec.Mode {
 	case edgev1.ModeConvert:
 		return nodes.IsKubeEdge(n) && nodes.IsReady(n) && nodegroup.Settled(n)
 	case edgev1.ModeRevert:
 		return nodes.IsReady(n)
+	}
+	if x.needsStep(n) && (hoststep.IsInvalid(x.stepErr) || x.runsTarget(n) && !nodes.IsReady(n)) {
+		return false
 	}
 	return x.r.Tunnels.HasTunnel(n.Name)
 }

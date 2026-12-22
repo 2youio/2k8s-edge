@@ -204,6 +204,18 @@ func TestEdgeNodeUpgradeSchema(t *testing.T) {
 		{"zero concurrency of the last group", upgrade(baseSpec + "  concurrency: 0\n"), "", "concurrency"},
 		{"change concurrency", upgrade(baseSpec + "  concurrency: 2\n"), upgrade(baseSpec + "  concurrency: 1\n"), "concurrency is immutable"},
 		{"stop a conversion", upgrade(baseSpec + "  mode: Convert\n  nodes: [a]\n  stop: true\n"), upgrade(baseSpec + "  mode: Convert\n  nodes: [a]\n"), ""},
+		{"host step", upgrade(baseSpec + "  hostStep: {revision: 3f9c1a7e}\n  evictApplications: true\n"), "", ""},
+		{"host step without a drain", upgrade(baseSpec + "  mode: Upgrade\n  hostStep: {revision: a, withoutDrain: true}\n"), "", ""},
+		{"host step of no revision", upgrade(baseSpec + "  hostStep: {}\n"), "", "revision"},
+		{"host step's revision not a label value", upgrade(baseSpec + "  hostStep: {revision: a b}\n"), "", "revision"},
+		{"host step in a conversion", upgrade(baseSpec + "  mode: Convert\n  nodes: [a]\n  hostStep: {revision: a}\n"), "", "mode Upgrade only"},
+		{"host step with and without a drain", upgrade(baseSpec + "  hostStep: {revision: a, withoutDrain: true}\n  evictApplications: true\n"), "", "exclude each other"},
+		{"add a host step", upgrade(baseSpec + "  hostStep: {revision: a}\n"), upgrade(baseSpec), "cannot be added"},
+		{"remove a host step", upgrade(baseSpec), upgrade(baseSpec + "  hostStep: {revision: a}\n"), "cannot be added or removed"},
+		{"change a host step", upgrade(baseSpec + "  hostStep: {revision: b}\n"), upgrade(baseSpec + "  hostStep: {revision: a}\n"), "hostStep is immutable"},
+		{"change withoutDrain", upgrade(baseSpec + "  hostStep: {revision: a}\n"), upgrade(baseSpec + "  hostStep: {revision: a, withoutDrain: true}\n"), "hostStep is immutable"},
+		{"leave out withoutDrain: false", upgrade(baseSpec + "  hostStep: {revision: a}\n"), upgrade(baseSpec + "  hostStep: {revision: a, withoutDrain: false}\n"), ""},
+		{"stop with a host step", upgrade(baseSpec + "  hostStep: {revision: a}\n  stop: true\n"), upgrade(baseSpec + "  hostStep: {revision: a}\n"), ""},
 		{"change drain timeout", upgrade(baseSpec + "  drainTimeout: 20m\n"), upgrade(baseSpec), ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) { expect(t, v.validate(t, tc.obj, tc.old), tc.want) })

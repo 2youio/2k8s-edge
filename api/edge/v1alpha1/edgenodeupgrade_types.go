@@ -28,7 +28,8 @@ const (
 	ReasonConflict        = "Conflict"
 	// ReasonNoKubeEdge: a conversion without KubeEdge's CRDs, or the right to read them.
 	ReasonNoKubeEdge = "NoKubeEdge"
-	// ReasonNotConfigured: a conversion without usable settings, see deploy/kubeedge.
+	// ReasonNotConfigured: a conversion without usable settings, see deploy/kubeedge, or a host step
+	// without its PodTemplate or rights, see deploy/host-step.
 	ReasonNotConfigured = "NotConfigured"
 )
 
@@ -85,6 +86,9 @@ type UpgradeGroup struct {
 // +kubebuilder:validation:XValidation:rule="has(self.mode) && self.mode == 'Revert' ? !has(self.build) && !has(self.versions) : has(self.build) && has(self.versions)",message="build and versions are required, but not allowed with mode Revert"
 // +kubebuilder:validation:XValidation:rule="!has(self.mode) || self.mode == 'Upgrade' || has(self.nodes) && size(self.nodes) > 0 || has(self.groups) && size(self.groups) > 0",message="modes Convert and Revert need nodes or groups"
 // +kubebuilder:validation:XValidation:rule="(has(self.evictApplications) && self.evictApplications) == (has(oldSelf.evictApplications) && oldSelf.evictApplications)",message="evictApplications cannot be changed"
+// +kubebuilder:validation:XValidation:rule="has(self.hostStep) == has(oldSelf.hostStep)",message="hostStep cannot be added or removed"
+// +kubebuilder:validation:XValidation:rule="!has(self.hostStep) || !has(self.mode) || self.mode == 'Upgrade'",message="hostStep is for mode Upgrade only"
+// +kubebuilder:validation:XValidation:rule="!has(self.hostStep) || !has(self.hostStep.withoutDrain) || !self.hostStep.withoutDrain || !has(self.evictApplications) || !self.evictApplications",message="hostStep.withoutDrain and evictApplications exclude each other"
 // +kubebuilder:validation:XValidation:rule="!(has(oldSelf.stop) && oldSelf.stop) || (has(self.stop) && self.stop)",message="stop cannot be undone"
 type EdgeNodeUpgradeSpec struct {
 	// Mode is Upgrade when unset. Convert switches KubeEdge nodes to 2k8s-edge, and Revert switches
@@ -151,9 +155,29 @@ type EdgeNodeUpgradeSpec struct {
 	// +optional
 	SettleTime *metav1.Duration `json:"settleTime,omitempty"`
 
+	// HostStep runs a pod of the owner of the cluster on each node in its turn, before the node gets the
+	// target versions, and stops the group if it fails. It needs deploy/host-step.
+	// +optional
+	HostStep *HostStep `json:"hostStep,omitempty"`
+
 	// Stop, once true, starts no further node; nodes in progress end as usual.
 	// +optional
 	Stop bool `json:"stop,omitempty"`
+}
+
+// HostStep asks for the step that the owner of the cluster has for the hosts of its edge nodes.
+// +kubebuilder:validation:XValidation:rule="self.revision == oldSelf.revision && (has(self.withoutDrain) && self.withoutDrain) == (has(oldSelf.withoutDrain) && oldSelf.withoutDrain)",message="hostStep is immutable"
+type HostStep struct {
+	// Revision is what the label edge.2you.io/host-step of PodTemplate 2k8s-edge-host/host-step must be
+	// for the step to run. A node that has had the step of this revision does not get it again.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$`
+	Revision string `json:"revision"`
+	// WithoutDrain runs the step without a cordon and a drain on nodes that have the target versions
+	// already. It is for steps that disturb no pods.
+	// +optional
+	WithoutDrain bool `json:"withoutDrain,omitempty"`
 }
 
 // NodeFailure is a node that was not upgraded or switched, with the reason.
@@ -193,7 +217,8 @@ type EdgeNodeUpgradeStatus struct {
 	// +optional
 	InProgress int32 `json:"inProgress,omitempty"`
 	// Pending lists the nodes skipped because they have no tunnel, or with mode Convert or Revert
-	// because they are not Ready.
+	// because they are not Ready. With a host step, also those that need it and are not Ready, or
+	// cannot get it as the PodTemplate is of another revision.
 	// +listType=atomic
 	// +optional
 	Pending []string `json:"pending,omitempty"`

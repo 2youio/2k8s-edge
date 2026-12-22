@@ -3,6 +3,7 @@ package policy
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 
 	admissionv1 "k8s.io/api/admissionregistration/v1"
@@ -19,6 +20,7 @@ import (
 	"k8s.io/apiserver/pkg/authentication/user"
 	"k8s.io/apiserver/pkg/cel/environment"
 	"k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 
 	"github.com/2youio/2k8s-edge/internal/apitest"
@@ -32,13 +34,21 @@ const HubUser = "system:serviceaccount:2k8s-edge:2k8s-hub"
 func Load(t *testing.T, name string) func(as string, obj, param runtime.Object, old ...runtime.Object) string {
 	t.Helper()
 	var p *admissionv1.ValidatingAdmissionPolicy
+	bound := false
 	for _, o := range apitest.Decode(t, "policy.yaml") {
 		if q, ok := o.(*admissionv1.ValidatingAdmissionPolicy); ok && q.Name == name {
 			p = q
 		}
+		if b, ok := o.(*admissionv1.ValidatingAdmissionPolicyBinding); ok && b.Spec.PolicyName == name {
+			bound = b.Spec.MatchResources == nil && slices.Equal(b.Spec.ValidationActions, []admissionv1.ValidationAction{admissionv1.Deny}) &&
+				(b.Spec.ParamRef == nil || ptr.Deref(b.Spec.ParamRef.ParameterNotFoundAction, "") == admissionv1.DenyAction)
+		}
 	}
 	if p == nil {
 		t.Fatalf("no policy %s", name)
+	}
+	if !bound {
+		t.Fatalf("no binding has policy %s refuse everything that it should", name)
 	}
 	in := labels.Everything()
 	if s := p.Spec.MatchConstraints.NamespaceSelector; s != nil {

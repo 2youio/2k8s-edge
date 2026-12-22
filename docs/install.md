@@ -7,7 +7,8 @@ First see [what it needs](requirements.md). A release has:
 | `2k8s-edge.yaml` | everything for the core, the same for every cluster |
 | `2k8s-edge-daemonsets.yaml` | CNI config, kube-proxy and DNS of the edge nodes |
 | `2k8s-edge-kubeedge.yaml` | only to [convert the nodes of KubeEdge](../deploy/kubeedge/README.md) |
-| `2k8s-edge-deploy-<version>.tar.gz` | the sources of both, for kustomize, the files below, and `node/`, with which a host joins |
+| `2k8s-edge-host-step.yaml` | only to [run a step of your own on the hosts](../deploy/host-step/README.md) during upgrades |
+| `2k8s-edge-deploy-<version>.tar.gz` | the sources of these, for kustomize, the files below, and `node/`, with which a host joins |
 | `2k8s-kube-api-<version>-linux-<arch>` | the binary of the edge nodes; `SHA256SUMS` has its sum |
 
 The kubelet is the upstream one, from `dl.k8s.io` or a release `kubelet-v<version>`.

@@ -33,6 +33,7 @@ import (
 	"github.com/2youio/2k8s-edge/internal/controller/autonomy"
 	"github.com/2youio/2k8s-edge/internal/controller/convert"
 	"github.com/2youio/2k8s-edge/internal/controller/csr"
+	"github.com/2youio/2k8s-edge/internal/controller/hoststep"
 	"github.com/2youio/2k8s-edge/internal/controller/kubeletaddress"
 	"github.com/2youio/2k8s-edge/internal/controller/nodegroup"
 	"github.com/2youio/2k8s-edge/internal/controller/nodes"
@@ -171,6 +172,7 @@ func (cfg Config) setup(mgr ctrl.Manager, crds discovery.DiscoveryInterface, kub
 		Client: mgr.GetClient(), Pods: mgr.GetAPIReader(), Clock: clock.RealClock{}, Tunnels: cfg.Tunnels,
 		Recorder: mgr.GetEventRecorder("edgenodeupgrade"), Poll: upgradePoll, PendingPoll: upgradePendingPoll,
 		MaintenanceTaint: cfg.MaintenanceTaint,
+		HostStep:         &hoststep.Jobs{Client: mgr.GetClient(), Reader: mgr.GetAPIReader()},
 	}
 	reserved := podcidr.CalicoPools(mgr.GetAPIReader(), clock.RealClock{})
 	podCIDRs := &podcidr.Allocator{

@@ -74,6 +74,7 @@ var resources = []resource{
 	{gvr("", "v1", "serviceaccounts"), "ServiceAccount", true},
 	{Pods, "Pod", true},
 	{gvr("", "v1", "services"), "Service", true},
+	{gvr("", "v1", "podtemplates"), "PodTemplate", true},
 	{ConfigMaps, "ConfigMap", true},
 	{Secrets, "Secret", true},
 	{gvr("", "v1", "events"), "Event", true},

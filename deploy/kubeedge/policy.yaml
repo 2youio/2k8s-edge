@@ -11,7 +11,7 @@ spec:
     kind: ConfigMap
   matchConstraints:
     # Without convert-settings this refuses the Jobs of everyone, whatever matchConditions say: so
-    # only here. 2k8s-hub has no right to make Jobs in other namespaces.
+    # only here. Elsewhere 2k8s-hub may make Jobs only with deploy/host-step, which has its own policy.
     namespaceSelector:
       matchLabels: {kubernetes.io/metadata.name: 2k8s-edge}
     resourceRules:

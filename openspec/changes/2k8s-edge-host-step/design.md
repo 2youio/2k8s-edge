@@ -35,11 +35,12 @@ with the pod runs as a unit of the host's systemd, as a conversion does.
 
 1. Cordon and drain, and with `evictApplications` the DaemonSets, as today.
 2. The step, unless the node has the revision. It has `nodeTimeout`, and so have the versions after it.
-3. The node's revision label. It stays if the versions fail then: the next try goes on with them.
+3. The node's revision label, in the same write as the next phase. It stays if the versions fail then: the next try goes on with them.
 4. The target versions, unless the node runs them. Then the end as today.
 
 - **A node that is not Ready but has a tunnel** gets its versions without a drain today, which repairs it. No pod can start
-  there, so its step comes after, when it is Ready. If it has the target versions already, it is pending.
+  there, so its step comes after, when it is Ready, with a drain of its own. If it has the target versions already, it is
+  pending.
 - **An offline node** is pending. If it goes offline during the step, the pod goes on; the hub waits until `nodeTimeout`,
   then fails the node. The next upgrade runs the step again, whatever became of the first.
 - **A reboot during the step** ends the pod. The node fails; the next upgrade runs the step again.
@@ -60,7 +61,8 @@ An upgrade without `hostStep` leaves the label alone. The build alone would not 
 each build, also when no host part has changed.
 
 **A template that changes during an upgrade**: before each Job the hub compares the template's revision with the upgrade's.
-If they differ, no further node starts, and the message of `Complete` says why. A pending node of an old upgrade so never
+If they differ, the nodes that have not started are pending, and the message of `Complete` says why. A node that has been
+drained by then waits until `nodeTimeout`. Before the first node, such an upgrade is refused as `Invalid`. A pending node of an old upgrade so never
 gets the step of a new build. The new upgrade takes it over, as today. The owner must change the revision with the content:
 the hub cannot see into the ConfigMaps. Immutable ConfigMaps, named after the revision, make a mistake there impossible.
 
@@ -82,20 +84,27 @@ With one, the Job must equal it, and a missing one denies [v, `parameterNotFound
 
 **The policy**, for each Job that the hub creates in `2k8s-edge-host`:
 - each field of the pod spec equals the template's, but for the four that the hub sets, with their fixed values;
-- `nodeName` is set, one pod runs, and the annotations are those above, of a plain character set;
-- the pod's revision is the template's.
+- `nodeName` is set, one pod runs, and the annotations are all of those above, of a plain character set;
+- the pod's revision is the template's;
+- of the Job's other fields only those are there that the hub sets or the apiserver fills in: `podFailurePolicy`, for
+  one, could run the step again and again.
+
+A second policy lets the hub write nothing else in this namespace: it may patch pods, and so their annotations, and an
+owner may let it create ConfigMaps for its CAs.
 
 Checked with the apiserver's own evaluator (v0.37.4) in a throwaway test [v]: a Job with another image, environment,
-volume, security context or `hostPID`, or with one container more or less, is refused; the same pod passes. A test goes through all fields of
-`PodSpec` by reflection, so a field that a later Kubernetes adds cannot be forgotten.
+volume, security context or `hostPID`, or with one container more or less, is refused; the same pod passes. The specs are
+compared as maps, so that no field is left out, not even one of a later Kubernetes. A test changes each field of `PodSpec`.
 
-The conversion's policy covers Jobs in `2k8s-edge`; it and the new one are split by namespace, and a Job of the hub in any
+The conversion's policy covers Jobs in `2k8s-edge`; it and the new one are split by namespace in `matchConstraints`. The
+apiserver looks for a policy's parameter before its `matchConditions` [v, its dispatcher], so without that each would refuse
+everyone's Jobs in the whole cluster while its parameter is missing. Now a Job of the hub in any
 other namespace stays without a right. The hub gets in `2k8s-edge-host`: `create` and `get` on Jobs, `get` on this one
 PodTemplate; no right on ConfigMaps or Secrets. In its own namespace it may create ConfigMaps for its CAs, and so could
 supply one that a template lacks; that is why the step has a namespace of its own.
 
 **What is left**: a taken-over hub can run the owner's step at any time and on any node with the label of edge nodes, and it
-can set that label. It cannot change what the step does. The step must take the annotations as data, never as code.
+can set that label, also on the control plane. It cannot change what the step does. The step must take the annotations as data, never as code.
 
 ## Rejected
 

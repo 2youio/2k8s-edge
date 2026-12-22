@@ -73,6 +73,12 @@ data:
   versions, and its condition `EdgeSoftwareCurrent` has the reason `FetchFailed` and the cause. A
   wrong sum is final for that upgrade: `DigestMismatch`.
 
+## Host steps
+
+With `spec.hostStep` an `EdgeNodeUpgrade` runs a pod of yours on each node before the node gets the versions, for what you
+keep on the hosts yourself. It works for a build that changes nothing else too. [How to write
+one](../deploy/host-step/README.md).
+
 ## Upgrades that restart containers
 
 An `EdgeNodeUpgrade` cordons and drains a node, and leaves the pods of DaemonSets. It restarts only the kubelet and

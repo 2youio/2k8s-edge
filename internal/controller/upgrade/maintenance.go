@@ -108,7 +108,7 @@ func (x *run) clear(ctx context.Context, n *corev1.Node, rec nodeRecord) (bool, 
 	tainted := nodes.HasTaint(n, x.taint.taint())
 	if !tainted && !nodes.IsReady(n) { // nobody would take the pods off
 		switch {
-		case !x.switches():
+		case !x.switches() && !(x.needsStep(n) && x.runsTarget(n)):
 			x.work(x.change(n), rec)
 		case late:
 			return true, "maintenance: the node is not Ready"

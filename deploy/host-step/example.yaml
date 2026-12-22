@@ -1,0 +1,50 @@
+# An example of a host step, see README.md: it sets a kernel parameter.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: host-step-1
+  namespace: 2k8s-edge-host
+immutable: true
+data:
+  step.sh: |
+    set -eu
+    # Whole or not at all: the step may be cut off.
+    echo 'fs.inotify.max_user_instances = 1024' >/host/etc/sysctl.d/90-example.new
+    mv /host/etc/sysctl.d/90-example.new /host/etc/sysctl.d/90-example.conf
+    nsenter -t 1 -m -n -- sysctl -q -p /etc/sysctl.d/90-example.conf
+    echo "$NODE_NAME has step $REVISION"
+---
+apiVersion: v1
+kind: PodTemplate
+metadata:
+  name: host-step
+  namespace: 2k8s-edge-host
+  labels:
+    edge.2you.io/host-step: "1"
+template:
+  spec:
+    restartPolicy: Never
+    automountServiceAccountToken: false
+    nodeSelector:
+      capability.2you.io/edge-agent: 2k8s-edge
+    hostPID: true
+    containers:
+      - name: step
+        image: docker.io/library/busybox:1.37 # by digest, if it is to stay the same
+        command: [sh, /step/step.sh]
+        terminationMessagePolicy: FallbackToLogsOnError
+        securityContext:
+          privileged: true
+        env:
+          - name: NODE_NAME
+            valueFrom: {fieldRef: {fieldPath: spec.nodeName}}
+          - name: REVISION
+            valueFrom: {fieldRef: {fieldPath: "metadata.annotations['edge.2you.io/host-step']"}}
+        volumeMounts:
+          - {name: step, mountPath: /step}
+          - {name: sysctl, mountPath: /host/etc/sysctl.d}
+    volumes:
+      - name: step
+        configMap: {name: host-step-1}
+      - name: sysctl
+        hostPath: {path: /etc/sysctl.d, type: DirectoryOrCreate}

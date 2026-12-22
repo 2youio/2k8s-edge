@@ -370,6 +370,42 @@ func TestRBACWithKubeEdge(t *testing.T) {
 	}
 }
 
+// TestRBACWithHostStep runs a host step, allowed no more than deploy/host-step/rbac.yaml grants beside
+// the hub's own rights.
+func TestRBACWithHostStep(t *testing.T) {
+	c := newCore(t)
+	sa := rbacv1.Subject{Kind: rbacv1.ServiceAccountKind, Namespace: "2k8s-edge", Name: "2k8s-hub"}
+	own := apitest.LoadGrants(t, "../../deploy/hub/rbac.yaml", sa)
+	grants := apitest.LoadGrants(t, "../../deploy/host-step/rbac.yaml", sa)
+	c.api.Authorize = func(r apitest.Request) bool {
+		ok := grants.Allow(r) || own.Allow(r)
+		if !ok {
+			t.Errorf("not granted: %s", r)
+		}
+		return ok
+	}
+	for _, o := range apitest.Decode(t, "../../deploy/host-step/example.yaml") {
+		if tmpl, ok := o.(*corev1.PodTemplate); ok {
+			c.api.Put(tmpl)
+		}
+	}
+	versions := edgev1.Versions{Kubelet: "v1.34.0", KubeAPI: "0.9.0"}
+	n := edgeNode("edge-1")
+	n.Annotations = map[string]string{edgev1.AnnotationVersion: nodes.Encode(versions)}
+	n.Status.Conditions = []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}
+	c.api.Put(n)
+	c.start()
+	c.tunnel("edge-1", "")
+	c.api.Put(&edgev1.EdgeNodeUpgrade{ObjectMeta: metav1.ObjectMeta{Name: "u"}, Spec: edgev1.EdgeNodeUpgradeSpec{
+		Build: "b", Versions: versions, HostStep: &edgev1.HostStep{Revision: "1", WithoutDrain: true}}})
+	tunneltest.EventuallyWithin(t, time.Minute, func() bool {
+		return slices.ContainsFunc(c.api.Requests(), func(r apitest.Request) bool { return r.Verb == "get" && r.Resource == "jobs" })
+	})
+	if unused := grants.Unused(); len(unused) > 0 {
+		t.Errorf("granted and not used:\n%s", strings.Join(unused, "\n"))
+	}
+}
+
 // request is a certificate request of node edge-1.
 func request(t *testing.T, name, signer string, subject *pkix.Name, dns []string, ips []net.IP) *certv1.CertificateSigningRequest {
 	t.Helper()

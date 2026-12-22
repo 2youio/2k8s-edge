@@ -1,0 +1,6 @@
+# Only for a cluster whose owner updates the hosts of edge nodes with EdgeNodeUpgrades. See README.md.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - rbac.yaml
+  - policy.yaml

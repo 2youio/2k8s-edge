@@ -37,7 +37,7 @@ func TestWrite(t *testing.T) {
 	for _, f := range files {
 		names = append(names, f.Name())
 	}
-	if want := []string{"2k8s-edge-daemonsets.yaml", "2k8s-edge-deploy-1.2.3.tar.gz", "2k8s-edge-kubeedge.yaml", "2k8s-edge.yaml"}; !slices.Equal(names, want) {
+	if want := []string{"2k8s-edge-daemonsets.yaml", "2k8s-edge-deploy-1.2.3.tar.gz", "2k8s-edge-host-step.yaml", "2k8s-edge-kubeedge.yaml", "2k8s-edge.yaml"}; !slices.Equal(names, want) {
 		t.Fatalf("%v, want %v", names, want)
 	}
 	core, _ := os.ReadFile(filepath.Join(dir, "2k8s-edge.yaml"))

@@ -125,6 +125,31 @@ spec:
                 x-kubernetes-validations:
                 - message: groups are immutable
                   rule: self == oldSelf
+              hostStep:
+                description: |-
+                  HostStep runs a pod of the owner of the cluster on each node in its turn, before the node gets the
+                  target versions, and stops the group if it fails. It needs deploy/host-step.
+                properties:
+                  revision:
+                    description: |-
+                      Revision is what the label edge.2you.io/host-step of PodTemplate 2k8s-edge-host/host-step must be
+                      for the step to run. A node that has had the step of this revision does not get it again.
+                    maxLength: 63
+                    minLength: 1
+                    pattern: ^[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$
+                    type: string
+                  withoutDrain:
+                    description: |-
+                      WithoutDrain runs the step without a cordon and a drain on nodes that have the target versions
+                      already. It is for steps that disturb no pods.
+                    type: boolean
+                required:
+                - revision
+                type: object
+                x-kubernetes-validations:
+                - message: hostStep is immutable
+                  rule: self.revision == oldSelf.revision && (has(self.withoutDrain)
+                    && self.withoutDrain) == (has(oldSelf.withoutDrain) && oldSelf.withoutDrain)
               mode:
                 description: |-
                   Mode is Upgrade when unset. Convert switches KubeEdge nodes to 2k8s-edge, and Revert switches
@@ -211,6 +236,13 @@ spec:
             - message: evictApplications cannot be changed
               rule: (has(self.evictApplications) && self.evictApplications) == (has(oldSelf.evictApplications)
                 && oldSelf.evictApplications)
+            - message: hostStep cannot be added or removed
+              rule: has(self.hostStep) == has(oldSelf.hostStep)
+            - message: hostStep is for mode Upgrade only
+              rule: '!has(self.hostStep) || !has(self.mode) || self.mode == ''Upgrade'''
+            - message: hostStep.withoutDrain and evictApplications exclude each other
+              rule: '!has(self.hostStep) || !has(self.hostStep.withoutDrain) || !self.hostStep.withoutDrain
+                || !has(self.evictApplications) || !self.evictApplications'
             - message: stop cannot be undone
               rule: '!(has(oldSelf.stop) && oldSelf.stop) || (has(self.stop) && self.stop)'
           status:
@@ -333,7 +365,8 @@ spec:
               pending:
                 description: |-
                   Pending lists the nodes skipped because they have no tunnel, or with mode Convert or Revert
-                  because they are not Ready.
+                  because they are not Ready. With a host step, also those that need it and are not Ready, or
+                  cannot get it as the PodTemplate is of another revision.
                 items:
                   type: string
                 type: array

@@ -33,9 +33,10 @@ func Render(deploy, dir string) ([]byte, error) {
 }
 
 // Write writes a release's manifests into the directory out: all for the core, the DaemonSets of
-// the edge, what conversions from KubeEdge need, and what a host needs to join.
+// the edge, what conversions from KubeEdge and host steps need, and what a host needs to join.
 func Write(deploy, out, version, image string) error {
-	dirs := map[string]string{"2k8s-edge.yaml": "hub", "2k8s-edge-daemonsets.yaml": "edge", "2k8s-edge-kubeedge.yaml": "kubeedge"}
+	dirs := map[string]string{"2k8s-edge.yaml": "hub", "2k8s-edge-daemonsets.yaml": "edge", "2k8s-edge-kubeedge.yaml": "kubeedge",
+		"2k8s-edge-host-step.yaml": "host-step"}
 	for file, dir := range dirs {
 		b, err := Render(deploy, dir)
 		if err != nil {

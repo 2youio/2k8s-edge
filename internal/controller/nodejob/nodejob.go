@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -47,8 +48,10 @@ func New(key client.ObjectKey, u *edgev1.EdgeNodeUpgrade, n *corev1.Node, now, d
 	}
 }
 
-// SecondsUntil is the time left until a deadline as Kubernetes takes it: at least 1.
-func SecondsUntil(deadline, now time.Time) int64 { return max(1, int64(deadline.Sub(now).Seconds())) }
+// SecondsUntil is the time left until a deadline as Kubernetes takes it for a pod.
+func SecondsUntil(deadline, now time.Time) int64 {
+	return min(max(1, int64(deadline.Sub(now).Seconds())), math.MaxInt32)
+}
 
 // Create creates a Job, or reads the one that a try before has made.
 func Create(ctx context.Context, c client.Client, reader client.Reader, job *batchv1.Job) error {
@@ -110,6 +113,9 @@ func (r *Result) look(p *corev1.Pod) {
 		r.Detail = "the node has not started the pod " + p.Name + " of its Job"
 	default:
 		r.Detail = ""
+	}
+	if s := p.Status; s.Phase == corev1.PodFailed && s.Reason != "" { // by the kubelet, not a container
+		r.Detail = strings.TrimSuffix(s.Reason+": "+s.Message, ": ")
 	}
 	for _, c := range all {
 		switch st := c.State; {

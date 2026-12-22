@@ -27,6 +27,7 @@ import (
 
 	edgev1 "github.com/2youio/2k8s-edge/api/edge/v1alpha1"
 	"github.com/2youio/2k8s-edge/internal/controller/convert"
+	"github.com/2youio/2k8s-edge/internal/controller/hoststep"
 	"github.com/2youio/2k8s-edge/internal/controller/nodes"
 	"github.com/2youio/2k8s-edge/internal/controller/podcidr"
 )
@@ -34,6 +35,7 @@ import (
 const (
 	phaseDraining  = "Draining"
 	phaseClearing  = "Clearing" // with maintenance only, as are the last two
+	phaseStepping  = "HostStep"
 	phaseUpgrading = "Upgrading"
 	phaseSwitching = "Switching"
 	phaseReturning = "Returning"
@@ -57,7 +59,7 @@ type nodeRecord struct {
 	Previous *edgev1.Versions `json:"previous,omitempty"`
 	// Group is the index of the group that the node started in.
 	Group *int `json:"group,omitempty"`
-	// Job is true once the Job that switches the node has been made.
+	// Job is true once the Job that switches the node, or runs its host step, has been made.
 	Job bool `json:"job,omitempty"`
 }
 
@@ -78,6 +80,8 @@ type Reconciler struct {
 	Recorder events.EventRecorder
 	// Convert switches nodes between KubeEdge and 2k8s-edge; nil on a cluster without KubeEdge.
 	Convert *convert.Jobs
+	// HostStep runs the step of the cluster's owner on the hosts.
+	HostStep *hoststep.Jobs
 	// PodCIDRs gives converted nodes a podCIDR of 2k8s-hub's ranges.
 	PodCIDRs *podcidr.Allocator
 	// MaintenanceTaint is the key of the taint for maintenance; default edgev1.TaintMaintenance.
@@ -136,6 +140,9 @@ type run struct {
 	settings *convert.Settings
 	// settingsErr is why they cannot be read. Only the nodes that need them wait.
 	settingsErr error
+	// step is the PodTemplate of the host step, nil if stepErr is why it cannot be used now.
+	step    *corev1.PodTemplate
+	stepErr error
 	// others are the UIDs of the other upgrades: a node with the record of one is left to it.
 	others sets.Set[types.UID]
 	// complete is true once the upgrade has completed: only the nodes in retry may still start,
@@ -192,6 +199,19 @@ func (x *run) do(ctx context.Context, list []corev1.Node, all []edgev1.EdgeNodeU
 			return ctrl.Result{}, x.refuse(ctx, reason, err.Error())
 		default:
 			return ctrl.Result{}, err
+		}
+	}
+	if u.Spec.HostStep != nil {
+		if x.step, x.stepErr = x.r.HostStep.Template(ctx, u.Spec.HostStep.Revision); x.stepErr != nil {
+			switch invalid := hoststep.IsInvalid(x.stepErr); {
+			case invalid && !started(u):
+				return ctrl.Result{}, x.refuse(ctx, edgev1.ReasonNotConfigured, x.stepErr.Error())
+			case !started(u):
+				return ctrl.Result{}, x.stepErr
+			case !invalid: // it may pass
+				log.FromContext(ctx).Error(x.stepErr, "PodTemplate of the host step")
+			}
+			x.waits = append(x.waits, truncate(x.stepErr.Error()))
 		}
 	}
 	targets, total := x.selectNodes(list)
@@ -343,7 +363,8 @@ func (x *run) walkGroup(ctx context.Context, g *group, stoppedBy string) (edgev1
 			x.pending.Insert(n.Name)
 		case x.u.Spec.Stop:
 			x.failed[n.Name] = fmt.Sprintf("not %s: the upgrade was stopped", wordsOf(x.u).past)
-		case int(inProgress) >= g.concurrency, x.others.Has(readRecord(n).UID), x.settingsErr != nil, x.rangeErr != nil:
+		case int(inProgress) >= g.concurrency, x.others.Has(readRecord(n).UID), x.settingsErr != nil, x.rangeErr != nil,
+			x.stepErr != nil && x.needsStep(n):
 			x.waiting = true
 		default:
 			switch reason, err := x.start(ctx, g, n); {
@@ -360,7 +381,8 @@ func (x *run) walkGroup(ctx context.Context, g *group, stoppedBy string) (edgev1
 	return gs, inProgress
 }
 
-// start cordons a node and begins its drain, or, when it is not Ready, sets its target at once.
+// start cordons a node and begins its drain, or, when it is not Ready, sets its target at once. A
+// host step without a drain begins at once too.
 // It returns a failure reason when the node cannot be upgraded.
 func (x *run) start(ctx context.Context, g *group, n *corev1.Node) (string, error) {
 	if reason := x.unfit(n); reason != "" {
@@ -369,8 +391,8 @@ func (x *run) start(ctx context.Context, g *group, n *corev1.Node) (string, erro
 	if _, reason, err := x.needsRenewal(ctx, n); err != nil || reason != "" {
 		return reason, err
 	}
-	ready := nodes.IsReady(n)
-	if ready && !killedCordon(n) {
+	ready, undrained := nodes.IsReady(n), x.stepsUndrained(n)
+	if ready && !undrained && !killedCordon(n) {
 		// With a killed run's cordon, the drain fails the node instead, and undoes the cordon.
 		pods, err := x.podsOn(ctx, n.Name)
 		if err != nil {
@@ -389,14 +411,17 @@ func (x *run) start(ctx context.Context, g *group, n *corev1.Node) (string, erro
 	if x.switches() {
 		nodes.SetLabel(m, edgev1.LabelSwitch, string(x.u.UID))
 	}
-	if !n.Spec.Unschedulable || killedCordon(n) {
+	if !n.Spec.Unschedulable && !undrained || killedCordon(n) {
 		m.Spec.Unschedulable = true
 		m.Annotations[edgev1.AnnotationUpgradeCordon] = CordonValue(x.u)
 		rec.Cordoned = true
 	}
-	if ready {
+	switch {
+	case undrained: // Ready, else it is not available
+		x.setPhase(m, rec, phaseStepping)
+	case ready:
 		m.Annotations[edgev1.AnnotationUpgrade] = nodes.Encode(rec)
-	} else {
+	default:
 		x.setTarget(m, rec)
 	}
 	x.event(n, corev1.EventTypeNormal, "NodeStarted", n.Name)
@@ -458,12 +483,18 @@ func (x *run) advance(ctx context.Context, n *corev1.Node, rec nodeRecord) (bool
 		done, reason = x.drain(ctx, n, rec)
 	case phaseClearing:
 		done, reason = x.clear(ctx, n, rec)
+	case phaseStepping:
+		done, reason = x.awaitStep(ctx, n, rec)
 	case phaseSwitching:
 		done, reason = x.awaitSwitch(ctx, n, rec)
 	case phaseReturning, phaseSettling:
 		done, reason = x.bringBack(ctx, n, rec)
 	default:
 		done, reason = x.awaitTarget(n, rec)
+	}
+	if done && reason == "" && rec.Phase == phaseUpgrading && x.needsStep(n) { // it was not Ready before
+		x.beginStep(n, rec)
+		return false, ""
 	}
 	worked := rec.Phase == phaseSwitching || rec.Phase == phaseUpgrading
 	if done && reason == "" && worked && x.u.Spec.NeedsMaintenance() && x.taint.under(n) {
@@ -579,7 +610,7 @@ func (x *run) labelBuild(m *corev1.Node) {
 
 // setPhase records a new phase on a node.
 func (x *run) setPhase(m *corev1.Node, rec nodeRecord, phase string) {
-	rec.Phase, rec.Since = phase, metav1.NewTime(x.now)
+	rec.Phase, rec.Since, rec.Job = phase, metav1.NewTime(x.now), false
 	m.Annotations[edgev1.AnnotationUpgrade] = nodes.Encode(rec)
 }
 
@@ -593,7 +624,12 @@ func (x *run) work(m *corev1.Node, rec nodeRecord) {
 		x.startSwitch(m, rec)
 		convert.PrepareRevert(m)
 	default:
-		x.setTarget(m, rec)
+		// On a node that is not Ready no pod would start: it gets its versions first.
+		if x.needsStep(m) && (nodes.IsReady(m) || x.runsTarget(m)) {
+			x.setPhase(m, rec, phaseStepping)
+		} else {
+			x.setTarget(m, rec)
+		}
 	}
 }
 

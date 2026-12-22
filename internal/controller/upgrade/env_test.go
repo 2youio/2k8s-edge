@@ -25,6 +25,7 @@ import (
 
 	edgev1 "github.com/2youio/2k8s-edge/api/edge/v1alpha1"
 	"github.com/2youio/2k8s-edge/internal/controller/controllertest"
+	"github.com/2youio/2k8s-edge/internal/controller/hoststep"
 	"github.com/2youio/2k8s-edge/internal/controller/nodes"
 )
 
@@ -55,7 +56,7 @@ func newEnv(t *testing.T, objs ...client.Object) *env {
 		WithIndex(&corev1.Pod{}, podNodeField, func(o client.Object) []string { return []string{o.(*corev1.Pod).Spec.NodeName} }).
 		WithInterceptorFuncs(interceptor.Funcs{SubResourceCreate: e.evict}).Build()
 	e.r = &Reconciler{Client: e.c, Pods: e.c, Clock: e.clk, Tunnels: e.tun, Recorder: e.rec,
-		Poll: 5 * time.Second, PendingPoll: 30 * time.Second}
+		HostStep: &hoststep.Jobs{Client: e.c, Reader: e.c}, Poll: 5 * time.Second, PendingPoll: 30 * time.Second}
 	return e
 }
 

@@ -21,6 +21,15 @@ func TestRead(t *testing.T) {
 	}
 	running := corev1.ContainerStatus{State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}}
 	type all = []corev1.ContainerStatus
+	refused := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "p", Namespace: "x", Labels: map[string]string{"a": "b"},
+		OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(job, batchv1.SchemeGroupVersion.WithKind("Job"))}},
+		Status: corev1.PodStatus{Phase: corev1.PodFailed, Reason: "NodeAffinity", Message: "no such label"}}
+	failed := job.DeepCopy()
+	failed.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionTrue, Message: "why"}}
+	cl := fake.NewClientBuilder().WithObjects(failed, refused).Build()
+	if got, err := Read(t.Context(), cl, client.ObjectKeyFromObject(job), client.MatchingLabels{"a": "b"}); err != nil || got.Detail != "NodeAffinity: no such label" {
+		t.Errorf("a pod that the kubelet refuses: %+v, %v", got, err)
+	}
 	for name, c := range map[string]struct {
 		init, main all
 		end        batchv1.JobConditionType
