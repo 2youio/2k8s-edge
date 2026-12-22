@@ -18,9 +18,8 @@ minutes.
   is not checked offline.
 - **Token replay for the kubelet**: offline, a kubelet TokenRequest for a pod is answered with the
   last token issued for the same pod UID, ServiceAccount and audience while its own `exp` is more
-  than 1 hour away. With 48-hour tokens refreshed every 24 hours (`edge-node/offline-tokens`) that
-  covers 24 hours. For default tokens (tenant pods) `status.expirationTimestamp` says 1 hour, but
-  the apiserver extends `exp` to a year [v: Kubernetes v1.38.0 source,
+  than 1 hour away. Platform and tenant pods use the default token: its
+  `status.expirationTimestamp` says 1 hour, but the apiserver extends `exp` to a year [v: Kubernetes v1.38.0 source,
   `pkg/registry/core/serviceaccount/storage/token.go:282-300`;
   `--service-account-extend-token-expiration` is on by default, and MicroK8s' default arguments do
   not set it], so the rule reads `exp`; going by the status, no such pod would start after an

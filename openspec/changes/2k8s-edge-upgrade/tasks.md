@@ -21,6 +21,7 @@
 ## 4. Removal
 
 - [ ] 4.1 Remove KubeEdge on the first install or upgrade with no KubeEdge node; rollout-cleanups tasks for the build job and keadm, gated on no KubeEdge node on any cluster
+- [ ] 4.2 With no KubeEdge node left, the edge DaemonSets drop `kube-api-access-48h` for the default token volume; not before, as both kinds of node share the pod template
 
 ## 5. Acceptance suite and specs
 

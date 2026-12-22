@@ -136,8 +136,8 @@ status:
 
 - `api/`, `internal/controller`: CRD types and generated clients; the upgrade and `Site` status controllers in
   2k8s-hub; the agent part of `2k8s-kube-api`.
-- 2k8s-hub's RBAC: cordon, drain (evictions), patch Node annotations and conditions, and the two
-  CRDs.
+- 2k8s-hub's RBAC (`deploy/hub/rbac.yaml`): cordon, drain (list Pods, evictions), patch Node
+  annotations and conditions, the two CRDs, list Calico IPPools, events, and the controllers' Lease.
 - Edge node installer: bootstrap only.
 - Provisioning API, Tekton `upgrade-cluster` and `upgrade-hosts`: edge nodes upgraded through
   `EdgeNodeUpgrade`.

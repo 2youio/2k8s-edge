@@ -199,11 +199,13 @@ unfiltered objects, so a relabelled node takes effect without a re-list.
 
 ### D7 — 24 hours offline needs three things beyond the cache
 
-- **Tokens:** kubelet asks for a pod's token again once 80% of its life or 24 hours have passed
-  [i: kubelet token manager]; with 48-hour tokens the newest has at least 24 hours left, as the
-  offline-tokens spec relies on today. Offline, `2k8s-kube-api` answers the kubelet's TokenRequest
-  with the last token issued for that pod while it is valid by its own `exp`, so a pod restarted
-  offline mounts it, a tenant pod with a default token included (S7).
+- **Tokens:** pods use the default token (decided 2026-12-22): the apiserver makes its `exp` a year
+  while it reports one hour. Offline, `2k8s-kube-api` answers the kubelet's TokenRequest with the last
+  token issued for that pod while it is valid by its own `exp`, so a pod restarted offline mounts it
+  (S7). The 48-hour token volumes of the platform pods work here too, but are not needed. They stay in
+  the pod templates, which both kinds of node share, until the last KubeEdge node is converted (S9):
+  KubeEdge drops a cached token after the reported hour [v: `RunExpiredTokenGC` in
+  `edge/pkg/metamanager/client/serviceaccount.go` at `2youio64`], so there they are needed offline.
 - **No eviction:** the node lifecycle controller taints an unreachable node and evicts pods that do
   not tolerate it after 300 s; no 2k8s component adds tolerations today [v: grep of
   `ke/2k8s-pod-webhook/src` and `ke/install` for `tolerationSeconds`/`unreachable`]. Whether

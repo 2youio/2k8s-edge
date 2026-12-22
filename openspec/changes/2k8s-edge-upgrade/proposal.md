@@ -48,7 +48,8 @@ cluster upgrades.
     cluster still has a KubeEdge node.
 - **KubeEdge is removed when no KubeEdge node is left.** The first install or upgrade after that
   removes cloudcore, iptables-manager, NodeGroups and the KubeEdge CRDs, meta-v2-ghost-check and
-  its alerts, NLB ports 10000-10004 and their prefix-list rules. Removing the fork's build job and
+  its alerts, NLB ports 10000-10004 and their prefix-list rules. The edge DaemonSets then go back to
+  the default token volume in place of `kube-api-access-48h` (D7). Removing the fork's build job and
   keadm from the build is a rollout-cleanups task, gated on no KubeEdge node on any cluster.
 - **The acceptance suite is ported.** INV-1…INV-12 and the disruptions are renamed from cloudcore
   to 2k8s-hub, and a 24-hour scenario comes from S7. A mixed-cluster scenario runs the invariants
