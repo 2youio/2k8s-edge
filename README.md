@@ -39,3 +39,7 @@ go test -race ./...
 The tests need no cluster. `hack/build.sh 0.0.0-dev` builds the static binaries for amd64 and arm64
 into `dist/`; `docker build --platform linux/amd64 .` then makes the hub's image. After a
 change in `api/edge/v1alpha1`, run `hack/codegen-api.sh`.
+
+## Licence
+
+Apache License 2.0, see [LICENSE](LICENSE).
