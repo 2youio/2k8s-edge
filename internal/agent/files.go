@@ -17,6 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	edgev1 "github.com/2youio/2k8s-edge/api/edge/v1alpha1"
+	"github.com/2youio/2k8s-edge/internal/atomicfile"
 )
 
 // state is what the agent must remember through its own restart.
@@ -71,60 +72,7 @@ func (a *Agent) saveState(st *state) error {
 	if err != nil {
 		return err
 	}
-	return writeFile(a.statePath(), b, 0o600)
-}
-
-// writeFile replaces a file whole: a crash leaves the old or the new one.
-func writeFile(path string, b []byte, mode os.FileMode) error {
-	return writeFrom(path, mode, func(w io.Writer) error {
-		_, err := w.Write(b)
-		return err
-	})
-}
-
-// writeFrom replaces a file with what fill writes, and leaves it alone when fill fails.
-func writeFrom(path string, mode os.FileMode, fill func(io.Writer) error) error {
-	err := replace(path, mode, fill)
-	// Name the file, not the temporary one: a new message each time is a Node write each time.
-	if e, ok := errors.AsType[*fs.PathError](err); ok {
-		return fmt.Errorf("write %s: %w", path, e.Err)
-	}
-	if e, ok := errors.AsType[*os.LinkError](err); ok {
-		return fmt.Errorf("write %s: %w", path, e.Err)
-	}
-	return err
-}
-
-const tempPrefix = ".tmp-"
-
-func replace(path string, mode os.FileMode, fill func(io.Writer) error) error {
-	f, err := os.CreateTemp(filepath.Dir(path), tempPrefix)
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
-	err = fill(f)
-	if err == nil {
-		err = f.Chmod(mode)
-	}
-	if err == nil {
-		err = f.Sync()
-	}
-	if err = errors.Join(err, f.Close()); err != nil {
-		return err
-	}
-	if err := os.Rename(f.Name(), path); err != nil {
-		return err
-	}
-	return syncDir(filepath.Dir(path))
-}
-
-func syncDir(dir string) error {
-	d, err := os.Open(dir)
-	if err != nil {
-		return err
-	}
-	return errors.Join(d.Sync(), d.Close())
+	return atomicfile.Write(a.statePath(), b, 0o600)
 }
 
 // digestError is a binary that is not the build's.
@@ -152,7 +100,7 @@ func (a *Agent) fetch(ctx context.Context, build string, art Artifact) error {
 		return err
 	}
 	defer r.Close()
-	return writeFrom(path, 0o755, func(w io.Writer) error {
+	return atomicfile.WriteFrom(path, 0o755, func(w io.Writer) error {
 		h := sha256.New()
 		if _, err := io.Copy(io.MultiWriter(w, h), r); err != nil {
 			return err
@@ -209,7 +157,7 @@ func (a *Agent) link(c Component, version string) error {
 	if err := os.Rename(tmp, link); err != nil {
 		return err
 	}
-	return syncDir(filepath.Dir(link))
+	return atomicfile.SyncDir(filepath.Dir(link))
 }
 
 func removeFile(path string) error {
@@ -247,9 +195,9 @@ func (a *Agent) prune(ctx context.Context, c Component, keep string) {
 	removeAll(ctx, append(files, tempFiles(filepath.Dir(a.linkPath(c)))...))
 }
 
-// tempFiles are what interrupted calls of replace left in a directory.
+// tempFiles are what interrupted writes left in a directory.
 func tempFiles(dir string) []string {
-	files, _ := filepath.Glob(filepath.Join(dir, tempPrefix+"*"))
+	files, _ := filepath.Glob(filepath.Join(dir, atomicfile.TempPrefix+"*"))
 	return files
 }
 

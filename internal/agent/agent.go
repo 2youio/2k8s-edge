@@ -43,7 +43,8 @@ const (
 	DirFlag         = "agent-dir"
 )
 
-const rollbackTimer = "2k8s-kube-api-rollback"
+// RollbackTimer is the systemd timer of a switch of 2k8s-kube-api.
+const RollbackTimer = "2k8s-kube-api-rollback"
 
 // Artifact is a binary of a build.
 type Artifact struct {
@@ -200,7 +201,7 @@ func (a *Agent) applyVersions(ctx context.Context, n *corev1.Node, st *state) (*
 	if st.Failure != nil && st.Failure.Target == target {
 		return nil, nil
 	}
-	running, err := a.running()
+	running, err := a.Running()
 	if err != nil {
 		return &verdict{edgev1.ReasonInstallFailed, err.Error()}, nil
 	}
@@ -336,7 +337,7 @@ func (a *Agent) switchSelf(ctx context.Context, st *state, to string) error {
 	if err := a.saveState(st); err != nil {
 		return err
 	}
-	if err := a.Systemd.RunAfter(ctx, rollbackTimer, a.HealthTimeout, a.path(KubeAPI, a.Version), RollbackCommand, "-"+DirFlag, a.Dir); err != nil {
+	if err := a.Systemd.RunAfter(ctx, RollbackTimer, a.HealthTimeout, a.path(KubeAPI, a.Version), RollbackCommand, "-"+DirFlag, a.Dir); err != nil {
 		return err // the next pass finds the switch interrupted and starts again
 	}
 	if err := a.link(KubeAPI, to); err != nil {
@@ -390,7 +391,7 @@ func (a *Agent) resume(ctx context.Context, st *state) error {
 			return a.rollbackSelf(ctx, st, a.selfFailed(st, err.Error()))
 		}
 	}
-	if err := a.Systemd.Cancel(ctx, rollbackTimer); err != nil {
+	if err := a.Systemd.Cancel(ctx, RollbackTimer); err != nil {
 		return err
 	}
 	st.Pending = nil
@@ -491,7 +492,7 @@ func (a *Agent) waitHealthy(ctx context.Context, c Component, timeout time.Durat
 // report writes the condition, the running versions and the failed target. The condition
 // goes first: 2k8s-hub reads its reason when it sees the failed target.
 func (a *Agent) report(ctx context.Context, n *corev1.Node, st *state, problem *verdict) error {
-	running, err := a.running()
+	running, err := a.Running()
 	switch {
 	case st.Failure != nil:
 		problem = &st.Failure.verdict
@@ -546,8 +547,8 @@ func (a *Agent) setCondition(ctx context.Context, n *corev1.Node, s corev1.Condi
 	return a.Client.Status().Patch(ctx, n, client.StrategicMergeFrom(orig))
 }
 
-// running returns the installed kubelet's version and the agent's own.
-func (a *Agent) running() (edgev1.Versions, error) {
+// Running returns the installed kubelet's version and the agent's own.
+func (a *Agent) Running() (edgev1.Versions, error) {
 	k, err := a.linked(Kubelet)
 	return edgev1.Versions{Kubelet: k, KubeAPI: a.Version}, err
 }

@@ -688,11 +688,3 @@ func TestKubeletRestoreInterrupted(t *testing.T) {
 		t.Fatalf("kubelets %v", files)
 	}
 }
-
-func TestWriteErrorsAreStable(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "gone", "file")
-	a, b := writeFile(path, nil, 0o600), writeFile(path, nil, 0o600)
-	if !errors.Is(a, os.ErrNotExist) || a.Error() != b.Error() || !strings.Contains(a.Error(), path) {
-		t.Fatalf("%v, then %v", a, b)
-	}
-}

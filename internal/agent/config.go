@@ -16,6 +16,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	edgev1 "github.com/2youio/2k8s-edge/api/edge/v1alpha1"
+	"github.com/2youio/2k8s-edge/internal/atomicfile"
 )
 
 // The ConfigMap with the KubeletConfiguration of every 2k8s-edge node.
@@ -31,6 +32,8 @@ const (
 const (
 	configFile = "config.yaml"
 	envFile    = "env"
+	// ArgsVariable holds the kubelet's flags for the node.
+	ArgsVariable = "KUBELET_EXTRA_ARGS"
 )
 
 // configFailure is a config that a kubelet did not take; another kubelet may.
@@ -73,7 +76,7 @@ func (a *Agent) applyConfig(ctx context.Context, n *corev1.Node, st *state) erro
 			return err
 		}
 		for name, b := range files {
-			if err := writeFile(filepath.Join(dir, name), b, 0o644); err != nil {
+			if err := atomicfile.Write(filepath.Join(dir, name), b, 0o644); err != nil {
 				return err
 			}
 		}
@@ -138,7 +141,7 @@ func render(config string, labels map[string]string) (configFiles, error) {
 	if err != nil {
 		return nil, err
 	}
-	return configFiles{configFile: b, envFile: []byte("KUBELET_EXTRA_ARGS=" + args + "\n")}, nil
+	return configFiles{configFile: b, envFile: []byte(ArgsVariable + "=" + args + "\n")}, nil
 }
 
 func addressLabel(labels map[string]string, key string) (string, error) {
