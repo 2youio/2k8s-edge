@@ -5,9 +5,11 @@ package leader
 import (
 	"cmp"
 	"context"
+	"crypto/x509"
 	"fmt"
 	"log/slog"
 	"net/netip"
+	"sync/atomic"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -21,14 +23,18 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/config"
+	"sigs.k8s.io/controller-runtime/pkg/manager"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	edgev1 "github.com/2youio/2k8s-edge/api/edge/v1alpha1"
+	"github.com/2youio/2k8s-edge/internal/castore"
 	"github.com/2youio/2k8s-edge/internal/controller/autonomy"
+	"github.com/2youio/2k8s-edge/internal/controller/csr"
 	"github.com/2youio/2k8s-edge/internal/controller/nodes"
 	"github.com/2youio/2k8s-edge/internal/controller/podcidr"
 	"github.com/2youio/2k8s-edge/internal/controller/site"
 	"github.com/2youio/2k8s-edge/internal/controller/upgrade"
+	"github.com/2youio/2k8s-edge/internal/pki"
 	"github.com/2youio/2k8s-edge/internal/tunnel"
 )
 
@@ -44,16 +50,23 @@ const (
 	stopTimeout = 10 * time.Second
 )
 
+// caPeriod is how long a renewed CA, or a ConfigMap that someone changed, may wait.
+const caPeriod = 10 * time.Minute
+
 // Config configures the controllers.
 type Config struct {
 	REST *rest.Config
-	// Namespace holds the Lease.
+	// Namespace holds the Lease and the CA of 2k8s-kube-api.
 	Namespace string
 	Tunnels   nodes.Tunnels
+	// CANamespaces also get the ConfigMap with that CA's certificate.
+	CANamespaces []string
+	// APIServer returns the apiserver's serving certificate: no node gets one for its names.
+	APIServer func(ctx context.Context) (*x509.Certificate, error)
 	// DefaultRange gives podCIDRs to nodes without a Site's range; without it they get none.
 	DefaultRange netip.Prefix
 	// Settle delays the first start: to a hub that has just started, edges on their way back
-	// to it, and those its peers hold, look disconnected.
+	// to it, and those its peers hold, look disconnected. Certificates wait for it too.
 	Settle time.Duration
 	// LeaseDuration is how long a dead leader keeps the Lease.
 	LeaseDuration time.Duration
@@ -118,6 +131,18 @@ func (cfg Config) setup(mgr ctrl.Manager) error {
 	if err != nil {
 		return err
 	}
+	clientset, err := kubernetes.NewForConfig(cfg.REST)
+	if err != nil {
+		return err
+	}
+	store := &castore.Store{Client: clientset, Namespace: cfg.Namespace, Name: castore.KubeAPICA, Constraint: pki.LoopbackOnly, Namespaces: cfg.CANamespaces}
+	var ca atomic.Pointer[pki.CA]
+	if err := mgr.Add(manager.RunnableFunc(func(ctx context.Context) error { // only on the leader
+		store.Keep(ctx, caPeriod, cfg.Logger, func(c *pki.CA) error { ca.Store(c); return nil })
+		return nil
+	})); err != nil {
+		return err
+	}
 	reserved := podcidr.CalicoPools(mgr.GetAPIReader(), clock.RealClock{})
 	for _, r := range []interface{ SetupWithManager(ctrl.Manager) error }{
 		&upgrade.Reconciler{
@@ -131,6 +156,8 @@ func (cfg Config) setup(mgr ctrl.Manager) error {
 			DefaultRange: cfg.DefaultRange, Reserved: reserved, Retry: podCIDRRetry,
 		},
 		&autonomy.Reconciler{Nodes: mgr.GetClient(), Pods: pods, MinBackoff: time.Second, MaxBackoff: time.Minute},
+		&csr.Reconciler{Client: mgr.GetClient(), CA: ca.Load, APIServer: cfg.APIServer},
+		&csr.NodeReconciler{Client: mgr.GetClient(), Tunnels: cfg.Tunnels},
 	} {
 		if err := r.SetupWithManager(mgr); err != nil {
 			return err
@@ -164,7 +191,7 @@ var stripManagedFields = cache.TransformStripManagedFields()
 // slimNode drops what no controller reads, which is most of a Node.
 func slimNode(o any) (any, error) {
 	if n, ok := o.(*corev1.Node); ok {
-		n.Status = corev1.NodeStatus{Conditions: n.Status.Conditions}
+		n.Status = corev1.NodeStatus{Conditions: n.Status.Conditions, Addresses: n.Status.Addresses}
 	}
 	return stripManagedFields(o)
 }

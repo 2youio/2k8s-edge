@@ -1,5 +1,5 @@
-# 2k8s-hub on every core node, all active. The core install makes the Secrets (2k8s-hub-tls for
-# the NLB's name, 2k8s-hub-peer with ca.crt) and sets the image and, once decided, --default-pod-cidr.
+# 2k8s-hub on every core node, all active. The core install sets the image, --tunnel-names (the
+# names in the edges' --hub-url; required) and, once decided, --default-pod-cidr.
 apiVersion: v1
 kind: Service
 metadata:
@@ -46,6 +46,9 @@ spec:
             nodeSelectorTerms:
               - matchExpressions:
                   - key: node-role.kubernetes.io/edge
+                    operator: DoesNotExist
+                  # An edge node that has just registered has only this one.
+                  - key: capability.2you.io/edge-agent
                     operator: DoesNotExist
       tolerations:
         - operator: Exists
@@ -99,26 +102,12 @@ spec:
             capabilities:
               drop: [ALL]
           volumeMounts:
-            - name: tls
-              mountPath: /etc/2k8s-hub/tls
-              readOnly: true
-            - name: peer
-              mountPath: /etc/2k8s-hub/peer
-              readOnly: true
             - name: cluster-ca
               mountPath: /etc/2k8s-hub/cluster
               readOnly: true
             - name: egress
               mountPath: /run/2k8s-hub
       volumes:
-        - name: tls
-          secret:
-            secretName: 2k8s-hub-tls
-            defaultMode: 0440
-        - name: peer
-          secret:
-            secretName: 2k8s-hub-peer
-            defaultMode: 0440
         # In every namespace; MicroK8s signs the kubelets' certificates with the same CA.
         - name: cluster-ca
           configMap:

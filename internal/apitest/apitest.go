@@ -17,6 +17,7 @@ import (
 
 	jsonpatch "gopkg.in/evanphx/json-patch.v4"
 	authnv1 "k8s.io/api/authentication/v1"
+	certv1 "k8s.io/api/certificates/v1"
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -47,6 +48,10 @@ var scheme = nodes.Scheme()
 var (
 	Nodes  = corev1.SchemeGroupVersion.WithResource("nodes")
 	Leases = coordinationv1.SchemeGroupVersion.WithResource("leases")
+
+	Secrets    = corev1.SchemeGroupVersion.WithResource("secrets")
+	ConfigMaps = corev1.SchemeGroupVersion.WithResource("configmaps")
+	CSRs       = certv1.SchemeGroupVersion.WithResource("certificatesigningrequests")
 )
 
 type resource struct {
@@ -60,7 +65,8 @@ var resources = []resource{
 	{gvr("", "v1", "namespaces"), "Namespace", false},
 	{gvr("", "v1", "serviceaccounts"), "ServiceAccount", true},
 	{gvr("", "v1", "pods"), "Pod", true},
-	{gvr("", "v1", "configmaps"), "ConfigMap", true},
+	{ConfigMaps, "ConfigMap", true},
+	{Secrets, "Secret", true},
 	{gvr("", "v1", "events"), "Event", true},
 	{gvr("events.k8s.io", "v1", "events"), "Event", true},
 	{Leases, "Lease", true},
@@ -74,6 +80,7 @@ var resources = []resource{
 	{gvr("apiregistration.k8s.io", "v1", "apiservices"), "APIService", false},
 	{gvr("apiextensions.k8s.io", "v1", "customresourcedefinitions"), "CustomResourceDefinition", false},
 	{gvr("scheduling.k8s.io", "v1", "priorityclasses"), "PriorityClass", false},
+	{CSRs, "CertificateSigningRequest", false},
 	{gvr("crd.projectcalico.org", "v1", "ippools"), "IPPool", false},
 	{edgev1.SchemeGroupVersion.WithResource("sites"), "Site", false},
 	{edgev1.SchemeGroupVersion.WithResource("edgenodeupgrades"), "EdgeNodeUpgrade", false},
@@ -87,6 +94,7 @@ func gvr(g, v, r string) schema.GroupVersionResource {
 type Request struct {
 	// User is who sent it, Token the bearer token it came with, if any.
 	User, Token string
+	Groups      []string
 	// Verb is as RBAC has it; the resource's fields are empty for a path that names none.
 	Verb, Path, Group, Resource, Subresource, Namespace, Name string
 }
@@ -183,6 +191,15 @@ func (s *Server) Get(res schema.GroupVersionResource, namespace, name string, ob
 	return true
 }
 
+// Delete deletes an object, if there is one.
+func (s *Server) Delete(res schema.GroupVersionResource, namespace, name string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if key := namespace + "/" + name; s.objs[res][key] != nil {
+		s.remove(res, key)
+	}
+}
+
 // store saves u as the next version of its object.
 func (s *Server) store(res schema.GroupVersionResource, u *unstructured.Unstructured) {
 	key := u.GetNamespace() + "/" + u.GetName()
@@ -237,11 +254,11 @@ func toUnstructured(obj runtime.Object) (*unstructured.Unstructured, error) {
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	req, res, isResource := parse(r)
 	if r.TLS != nil && len(r.TLS.VerifiedChains) > 0 {
-		req.User = r.TLS.PeerCertificates[0].Subject.CommonName
+		req.User, req.Groups = r.TLS.PeerCertificates[0].Subject.CommonName, r.TLS.PeerCertificates[0].Subject.Organization
 	}
 	s.mu.Lock()
 	if tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); ok {
-		req.Token, req.User = tok, s.Users[tok].Username
+		req.Token, req.User, req.Groups = tok, s.Users[tok].Username, s.Users[tok].Groups
 	}
 	s.requests = append(s.requests, req)
 	absent, authorize := s.absent[req.Group], s.Authorize
@@ -381,6 +398,14 @@ func (s *Server) answer(r *http.Request, res resource, req Request) (any, error)
 		return metav1.Status{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Status"}, Status: metav1.StatusSuccess}, nil
 	}
 	u.SetNamespace(req.Namespace)
+	if u.GetName() == "" {
+		u.SetName(u.GetGenerateName() + string(uuid.NewUUID()))
+	}
+	if res.GroupVersionResource == CSRs {
+		if err := setRequester(u, req); err != nil {
+			return nil, err
+		}
+	}
 	if s.objs[res.GroupVersionResource][req.Namespace+"/"+u.GetName()] != nil {
 		return nil, apierrors.NewAlreadyExists(res.GroupResource(), u.GetName())
 	}
@@ -413,8 +438,11 @@ func (s *Server) replace(res resource, old, u *unstructured.Unstructured, req Re
 	if rv := u.GetResourceVersion(); rv != "" && rv != old.GetResourceVersion() {
 		return nil, apierrors.NewConflict(res.GroupResource(), req.Name, errors.New("the object has been modified"))
 	}
+	if err := s.checkSigner(old, req); err != nil {
+		return nil, err
+	}
 	next, from := u, old
-	if req.Subresource == "status" {
+	if req.Subresource == "status" || req.Subresource == "approval" {
 		next, from = old.DeepCopy(), u
 	}
 	if st, ok := from.Object["status"]; ok {

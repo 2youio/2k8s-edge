@@ -14,7 +14,22 @@ rules:
   - apiGroups: [authentication.k8s.io]
     resources: [tokenreviews]
     verbs: [create]
-  # Cordons, target versions, podCIDRs, Site settings.
+  # Certificates of the edge nodes, and what removed nodes leave.
+  - apiGroups: [certificates.k8s.io]
+    resources: [certificatesigningrequests]
+    verbs: [list, watch, delete]
+  - apiGroups: [certificates.k8s.io]
+    resources: [certificatesigningrequests/approval, certificatesigningrequests/status]
+    verbs: [update]
+  - apiGroups: [certificates.k8s.io]
+    resources: [signers]
+    resourceNames: [kubernetes.io/kubelet-serving, edge.2you.io/kube-api-serving]
+    verbs: [approve]
+  - apiGroups: [certificates.k8s.io]
+    resources: [signers]
+    resourceNames: [edge.2you.io/kube-api-serving]
+    verbs: [sign]
+  # Cordons, target versions, podCIDRs, Site settings, the edge role.
   - apiGroups: [""]
     resources: [nodes]
     verbs: [get, list, watch, patch]
@@ -74,6 +89,14 @@ rules:
     resources: [leases]
     resourceNames: [2k8s-hub-controllers]
     verbs: [get, update]
+  # The CAs, and their certificates for the edges.
+  - apiGroups: [""]
+    resources: [secrets, configmaps]
+    verbs: [create]
+  - apiGroups: [""]
+    resources: [secrets, configmaps]
+    resourceNames: [2k8s-hub-ca, 2k8s-kube-api-ca]
+    verbs: [get, update]
   # Leader election still writes core events, each a new one.
   - apiGroups: [""]
     resources: [events]
@@ -117,3 +140,17 @@ subjects:
   - kind: ServiceAccount
     name: 2k8s-hub
     namespace: 2k8s-edge
+---
+# For --kube-api-ca-namespaces: bind it to the ServiceAccount 2k8s-hub in each of them.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: 2k8s-hub-ca-publisher
+rules:
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [create]
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [2k8s-kube-api-ca]
+    verbs: [get, update]

@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	rbacv1 "k8s.io/api/rbac/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/serializer"
 	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
@@ -62,26 +63,32 @@ func Decode(t testing.TB, path string) []runtime.Object {
 	}
 }
 
-// LoadGrants reads what the roles bound to a subject in a manifest allow.
-func LoadGrants(t testing.TB, path string, subject rbacv1.Subject) *Grants {
+// LoadGrants reads what the roles bound to a subject in a manifest, and in more, allow.
+func LoadGrants(t testing.TB, path string, subject rbacv1.Subject, more ...runtime.Object) *Grants {
 	t.Helper()
 	g := &Grants{used: map[grant]bool{}}
-	objs := Decode(t, path)
+	objs := slices.Concat(Decode(t, path), more, defaultRoles())
 	bind := func(namespace string, ref rbacv1.RoleRef, subjects []rbacv1.Subject) {
 		if !slices.Contains(subjects, subject) {
 			return
 		}
+		found := false
 		for _, o := range objs {
 			switch r := o.(type) {
 			case *rbacv1.ClusterRole:
 				if ref.Kind == "ClusterRole" && ref.Name == r.Name {
 					g.add(namespace, r.Rules)
+					found = true
 				}
 			case *rbacv1.Role:
 				if ref.Kind == "Role" && ref.Name == r.Name && namespace == r.Namespace {
 					g.add(namespace, r.Rules)
+					found = true
 				}
 			}
+		}
+		if !found {
+			t.Fatalf("%s: no %s %s", path, ref.Kind, ref.Name)
 		}
 	}
 	for _, o := range objs {
@@ -96,6 +103,22 @@ func LoadGrants(t testing.TB, path string, subject rbacv1.Subject) *Grants {
 		t.Fatalf("%s grants %s nothing", path, subject.Name)
 	}
 	return g
+}
+
+// defaultRoles are the apiserver's own ClusterRoles that the manifests bind.
+func defaultRoles() []runtime.Object {
+	role := func(name, resource string, verbs ...string) runtime.Object {
+		return &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: name},
+			Rules: []rbacv1.PolicyRule{{APIGroups: []string{"certificates.k8s.io"}, Resources: []string{resource}, Verbs: verbs}}}
+	}
+	const csrs = "certificatesigningrequests"
+	return []runtime.Object{
+		role("system:node-bootstrapper", csrs, "create", "get", "list", "watch"),
+		role("system:certificates.k8s.io:"+csrs+":nodeclient", csrs+"/nodeclient", "create"),
+		role("system:certificates.k8s.io:"+csrs+":selfnodeclient", csrs+"/selfnodeclient", "create"),
+		&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: "system:service-account-issuer-discovery"}, Rules: []rbacv1.PolicyRule{
+			{NonResourceURLs: []string{"/.well-known/openid-configuration", "/.well-known/openid-configuration/", "/openid/v1/jwks", "/openid/v1/jwks/"}, Verbs: []string{"get"}}}},
+	}
 }
 
 func (g *Grants) add(namespace string, rules []rbacv1.PolicyRule) {

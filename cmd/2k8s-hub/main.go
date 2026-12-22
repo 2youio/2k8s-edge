@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"flag"
 	"log/slog"
@@ -24,6 +25,7 @@ import (
 	"k8s.io/client-go/tools/clientcmd"
 	ctrlmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 
+	edgev1 "github.com/2youio/2k8s-edge/api/edge/v1alpha1"
 	"github.com/2youio/2k8s-edge/internal/controller/leader"
 	"github.com/2youio/2k8s-edge/internal/controller/podcidr"
 	"github.com/2youio/2k8s-edge/internal/hub"
@@ -47,15 +49,10 @@ func run(ctx context.Context, args []string) error {
 	var (
 		name        = fs.String("name", os.Getenv("NODE_NAME"), "this hub's name: its core node's name")
 		listen      = fs.String("listen", ":10443", "tunnel listener")
-		tlsCert     = fs.String("tls-cert", "/etc/2k8s-hub/tls/tls.crt", "tunnel serving certificate")
-		tlsKey      = fs.String("tls-key", "/etc/2k8s-hub/tls/tls.key", "tunnel serving key")
 		clientCA    = fs.String("client-ca", "/etc/2k8s-hub/cluster-ca.crt", "cluster CA for node client certificates")
 		peerListen  = fs.String("peer-listen", ":10444", "peer listener")
 		peerPort    = fs.Int("peer-port", 10444, "peers' listener port")
-		peerCert    = fs.String("peer-cert", "/etc/2k8s-hub/peer/tls.crt", "peer certificate")
-		peerKey     = fs.String("peer-key", "/etc/2k8s-hub/peer/tls.key", "peer key")
-		peerCA      = fs.String("peer-ca", "/etc/2k8s-hub/peer/ca.crt", "hub CA for peers")
-		namespace   = fs.String("namespace", "2k8s-edge", "namespace of the peer Service and the controllers' Lease")
+		namespace   = fs.String("namespace", edgev1.Namespace, "namespace of the peer Service, the CAs and the controllers' Lease; edges look for the hubs' CA in "+edgev1.Namespace+" only")
 		peerService = fs.String("peer-service", "2k8s-hub-peers", "headless Service of the hubs")
 		apiserver   = fs.String("apiserver", "127.0.0.1:16443", "kube-apiserver address for edge streams")
 		health      = fs.String("health-listen", ":10445", "readiness and metrics listener")
@@ -68,6 +65,7 @@ func run(ctx context.Context, args []string) error {
 
 		defaultRange netip.Prefix
 	)
+	certs := certFlags(fs)
 	fs.Func("default-pod-cidr", "IPv4 range of the podCIDRs of edge nodes without a Site's range; they get none when empty", func(s string) (err error) {
 		if s != "" {
 			defaultRange, err = podcidr.ParseRange(s)
@@ -84,6 +82,9 @@ func run(ctx context.Context, args []string) error {
 		return errors.New("--leader-elect-lease-duration must be 1s or more")
 	}
 	if err := egress.validate(); err != nil {
+		return err
+	}
+	if err := certs.check(); err != nil {
 		return err
 	}
 	log := slog.With("hub", *name)
@@ -103,22 +104,15 @@ func run(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	tunnelCert := tunnel.KeyPairLoader(*tlsCert, *tlsKey)
-	if _, err := tunnelCert(); err != nil {
-		return err
-	}
-	tunnelTLS, err := tunnel.ServerTLS(tunnelCert, *clientCA)
-	if err != nil {
-		return err
-	}
-	peerServerTLS, peerClientTLS, err := hub.PeerTLS(*peerCert, *peerKey, *peerCA)
+	hubCerts := certs.hub(client, *namespace)
+	tunnelTLS, err := tunnel.ServerTLS(hubCerts.Tunnel, *clientCA)
 	if err != nil {
 		return err
 	}
 
 	reg := prometheus.NewRegistry() // the Go and process metrics are in controller-runtime's
 	var d net.Dialer
-	peerDialer := &tls.Dialer{Config: peerClientTLS}
+	dialAPIServer := func(ctx context.Context) (net.Conn, error) { return d.DialContext(ctx, "tcp", *apiserver) }
 	// These go on through the drain.
 	watchCtx, stopWatch := context.WithCancel(context.Background())
 	defer stopWatch()
@@ -126,23 +120,22 @@ func run(ctx context.Context, args []string) error {
 	h := hub.New(hub.Config{
 		Name:          *name,
 		Auth:          &hub.Authenticator{Client: authClient},
-		DialAPIServer: func(ctx context.Context) (net.Conn, error) { return d.DialContext(ctx, "tcp", *apiserver) },
-		DialPeer: func(ctx context.Context, addr string) (net.Conn, error) {
-			return peerDialer.DialContext(ctx, "tcp", addr)
-		},
-		Nodes:      nodes,
-		Conditions: &hub.ConditionWriter{Client: client, Debounce: *debounce},
-		Registerer: reg,
-		Logger:     log,
+		DialAPIServer: dialAPIServer,
+		DialPeer:      hubCerts.DialPeer,
+		Nodes:         nodes,
+		Conditions:    &hub.ConditionWriter{Client: client, Debounce: *debounce},
+		Registerer:    reg,
+		Logger:        log,
 	})
 	defer h.Close()
+	go hubCerts.Run(watchCtx, log)
 
 	errc := make(chan error, 6)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/readyz", func(w http.ResponseWriter, _ *http.Request) {
-		if !h.Ready() || !nodes.Synced() {
-			http.Error(w, "stopping, or without the Nodes yet", http.StatusServiceUnavailable)
+		if !h.Ready() || !hubCerts.Ready() || !nodes.Synced() {
+			http.Error(w, "stopping, or without a certificate or the Nodes yet", http.StatusServiceUnavailable)
 			return
 		}
 		_, _ = w.Write([]byte("ok"))
@@ -158,7 +151,7 @@ func run(ctx context.Context, args []string) error {
 		ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 10 * time.Second} // idle: refused, not upgraded
 	go func() { errc <- tunnelSrv.ListenAndServeTLS("", "") }()
 
-	pln, err := tls.Listen("tcp", *peerListen, peerServerTLS)
+	pln, err := tls.Listen("tcp", *peerListen, hubCerts.PeerServer())
 	if err != nil {
 		return err
 	}
@@ -176,6 +169,7 @@ func run(ctx context.Context, args []string) error {
 	defer stopLeading()
 	controllers.Go(func() {
 		leader.Run(leadCtx, leader.Config{REST: rc, Namespace: *namespace, Tunnels: h,
+			CANamespaces: certs.caNamespaces, APIServer: func(ctx context.Context) (*x509.Certificate, error) { return apiserverCert(ctx, dialAPIServer) },
 			DefaultRange: defaultRange, Settle: *settle, LeaseDuration: *lease, Logger: log})
 	})
 

@@ -2,7 +2,6 @@ package hub
 
 import (
 	"context"
-	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"io"
@@ -13,7 +12,6 @@ import (
 	"github.com/hashicorp/yamux"
 
 	"github.com/2youio/2k8s-edge/internal/tunnel"
-	"github.com/2youio/2k8s-edge/internal/tunnel/tunneltest"
 )
 
 // mesh connects every hub to every other.
@@ -240,37 +238,6 @@ func TestServePeersListenerError(t *testing.T) {
 	ln.Close()
 	if err := a.ServePeers(ln); err == nil {
 		t.Fatal("closed listener served")
-	}
-}
-
-func TestPeerMutualTLS(t *testing.T) {
-	p := newPKI(t)
-	dir := t.TempDir()
-	cert, key := p.hubCA.Issue(t, tunneltest.Localhost(PeerServerName)).Write(t, dir, "peer")
-	srvCfg, cliCfg, err := PeerTLS(cert, key, tunneltest.Write(t, dir, "ca.crt", p.hubCA.PEM))
-	if err != nil {
-		t.Fatal(err)
-	}
-	a, b := startHub(t, p, "core-a", hubOpts{}), startHub(t, p, "core-b", hubOpts{})
-	ln, err := tls.Listen("tcp", "127.0.0.1:0", srvCfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	go func() { _ = b.ServePeers(ln) }()
-	dialer := &tls.Dialer{Config: cliCfg}
-	a.cfg.DialPeer = func(ctx context.Context, addr string) (net.Conn, error) { return dialer.DialContext(ctx, "tcp", addr) }
-	a.SetPeers([]Peer{{Name: "core-b", Addr: ln.Addr().String()}})
-	nodeEdge(t, p, a, "edge-0001")
-	eventually(t, holderIs(b, "edge-0001", "core-a"))
-
-	// Without a client certificate the peer listener refuses.
-	noCert := &tls.Dialer{Config: &tls.Config{RootCAs: p.hubCA.Pool(), ServerName: PeerServerName}}
-	c, err := noCert.DialContext(context.Background(), "tcp", ln.Addr().String())
-	if err == nil {
-		_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
-		if _, err = c.Read(make([]byte, 1)); err == nil {
-			t.Fatal("peer without certificate accepted")
-		}
 	}
 }
 

@@ -19,7 +19,7 @@ type egressFlags struct {
 func addEgressFlags(f *flag.FlagSet) *egressFlags {
 	return &egressFlags{
 		socket:      f.String("egress-socket", "", "Unix socket for kube-apiserver's egress selector; none when empty. The directory must let in only the apiserver"),
-		proxyListen: f.String("kubelet-proxy-listen", "", "listener of the HTTPS proxy through which metrics-server reaches kubelets by node name, with --tls-cert; none when empty"),
+		proxyListen: f.String("kubelet-proxy-listen", "", "listener of the HTTPS proxy through which metrics-server reaches kubelets by node name, with the tunnel's certificate; none when empty"),
 		proxyUser:   f.String("kubelet-proxy-user", "", "common name of the one client certificate, signed by --client-ca, that --kubelet-proxy-listen lets in"),
 	}
 }
