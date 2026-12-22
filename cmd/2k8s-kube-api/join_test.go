@@ -153,6 +153,7 @@ func (e *edge) joinCore() (*hub.Hub, kubernetes.Interface) {
 		e.api.Users[otherToken] = authnv1.UserInfo{Username: "system:bootstrap:fedcba", Groups: []string{"system:bootstrappers"}}
 	})
 	e.api.Delete(apitest.Nodes, "", "edge-1")
+	e.api.Put(&corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "kubernetes"}, Spec: corev1.ServiceSpec{ClusterIPs: []string{"10.96.0.1"}}})
 	tunneltest.Run(t, func(ctx context.Context) error { return e.api.ControllerManager(ctx, e.clusterCA) })
 
 	rc := &rest.Config{Host: e.apiserver.URL, BearerToken: hubToken, TLSClientConfig: rest.TLSClientConfig{Insecure: true}}

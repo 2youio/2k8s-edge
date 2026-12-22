@@ -101,6 +101,15 @@ const (
 	ReasonReachable     = "Reachable"
 )
 
+// PodAPIAddress is where the pods of every edge node reach its 2k8s-kube-api, which is
+// kubernetes.default there. It is link-local: no router carries it, and the apiserver refuses it in
+// Endpoints and EndpointSlices, should a client send back what it has read on a node.
+const PodAPIAddress = "169.254.20.11"
+
+// APIServiceNames are the names of the Service default/kubernetes; the last one also goes with the
+// cluster's domain behind it.
+var APIServiceNames = []string{"kubernetes", "kubernetes.default", "kubernetes.default.svc"}
+
 // NodeUserPrefix and NodesGroup are the user and the group of a node's certificate.
 const (
 	NodeUserPrefix = "system:node:"

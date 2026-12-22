@@ -21,6 +21,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	ctrlmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 
@@ -172,8 +173,14 @@ func run(ctx context.Context, args []string) error {
 	}
 
 	if pod := os.Getenv("POD_NAME"); pod != "" { // its checks of the cluster report on it
+		var roots *x509.CertPool // in a pod the CA in kube-root-ca.crt
+		if c, err := rest.TLSConfigFor(rc); err != nil {
+			return err
+		} else if c != nil {
+			roots = c.RootCAs
+		}
 		checks := &clustercheck.Reporter{Client: client, Namespace: *namespace, Pod: pod, Registerer: reg, Logger: log,
-			Checks: []clustercheck.Check{clustercheck.Redirect(kubelets.redirect.Port), clustercheck.Signer(client), clustercheck.Authorized(client)}}
+			Checks: []clustercheck.Check{clustercheck.Redirect(kubelets.redirect.Port), clustercheck.Signer(client), clustercheck.PodSigner(client, *certs.podSigner, roots), clustercheck.Authorized(client)}}
 		go checks.Run(watchCtx)
 	}
 
@@ -184,7 +191,7 @@ func run(ctx context.Context, args []string) error {
 	defer stopLeading()
 	controllers.Go(func() {
 		leader.Run(leadCtx, leader.Config{REST: rc, Namespace: *namespace, Tunnels: h,
-			CANamespaces: certs.caNamespaces, APIServer: func(ctx context.Context) (*x509.Certificate, error) { return apiserverCert(ctx, apiserverAt.Dial) },
+			CANamespaces: certs.caNamespaces, PodSigner: *certs.podSigner, APIServer: func(ctx context.Context) (*x509.Certificate, error) { return apiserverCert(ctx, apiserverAt.Dial) },
 			DefaultRange: defaultRange, KubeletPort: int(kubelets.redirect.Port), MaintenanceTaint: *maintenance, Settle: *settle, LeaseDuration: *lease, Logger: log})
 	})
 

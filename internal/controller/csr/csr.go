@@ -4,8 +4,13 @@
 package csr
 
 import (
+	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -42,14 +47,18 @@ const (
 	reasonDenied   = "EdgeNodeDenied"
 )
 
-// Reconciler approves the serving certificates of the kubelets of 2k8s-edge nodes, which
-// kube-controller-manager signs, and approves and signs those of their 2k8s-kube-api.
+// Reconciler approves the serving certificates of the kubelets of 2k8s-edge nodes, and those for
+// their pods, which the cluster signs, and approves and signs those of their 2k8s-kube-api.
 type Reconciler struct {
 	Client client.Client
 	// CA returns the one that signs for 2k8s-kube-api, nil while there is none.
 	CA func() *pki.CA
 	// APIServer returns the apiserver's serving certificate: no node gets one for a name in it.
 	APIServer func(ctx context.Context) (*x509.Certificate, error)
+	// PodSigner signs the certificates that nodes show their pods as kubernetes.default.
+	PodSigner string
+	// APIService returns the addresses of the Service default/kubernetes.
+	APIService func(ctx context.Context) ([]netip.Addr, error)
 }
 
 // denied is why a request is refused for good, waiting why it is not answered yet.
@@ -69,7 +78,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err := r.Client.Get(ctx, req.NamespacedName, &csr); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
-	if !pending(&csr) {
+	if !r.pending(&csr) {
 		return ctrl.Result{}, nil
 	}
 	approved := Has(&csr, certv1.CertificateApproved)
@@ -103,19 +112,19 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			return ctrl.Result{}, err
 		}
 	}
-	if csr.Spec.SignerName == certv1.KubeletServingSignerName {
-		return ctrl.Result{}, nil // kube-controller-manager signs it
+	if csr.Spec.SignerName != edgev1.SignerKubeAPIServing {
+		return ctrl.Result{}, nil // the cluster signs it
 	}
 	return ctrl.Result{}, r.sign(ctx, &csr, cr)
 }
 
 // pending reports whether a request is for this controller, and still to be answered.
-func pending(csr *certv1.CertificateSigningRequest) bool {
+func (r *Reconciler) pending(csr *certv1.CertificateSigningRequest) bool {
 	if len(csr.Status.Certificate) > 0 || Has(csr, certv1.CertificateDenied) || Has(csr, certv1.CertificateFailed) {
 		return false
 	}
 	return csr.Spec.SignerName == edgev1.SignerKubeAPIServing ||
-		csr.Spec.SignerName == certv1.KubeletServingSignerName && !Has(csr, certv1.CertificateApproved)
+		(csr.Spec.SignerName == certv1.KubeletServingSignerName || csr.Spec.SignerName == r.PodSigner) && !Has(csr, certv1.CertificateApproved)
 }
 
 // sign issues the certificate of a 2k8s-kube-api. Only the public key is the requester's.
@@ -148,8 +157,12 @@ func (r *Reconciler) check(ctx context.Context, csr *certv1.CertificateSigningRe
 	if parseErr == nil {
 		parseErr = cr.CheckSignature()
 	}
-	kubelet := csr.Spec.SignerName == certv1.KubeletServingSignerName
-	if kubelet && (node == nil || !isEdge(node)) {
+	forPods := parseErr == nil && ForPods(cr)
+	if csr.Spec.SignerName == r.PodSigner && r.PodSigner != certv1.KubeletServingSignerName && !(isNode && forPods) {
+		return nil, errNotOurs // others may use the signer
+	}
+	ours := csr.Spec.SignerName == edgev1.SignerKubeAPIServing
+	if !ours && (node == nil || !isEdge(node)) {
 		if parseErr != nil {
 			return nil, errNotOurs
 		}
@@ -172,10 +185,103 @@ func (r *Reconciler) check(ctx context.Context, csr *certv1.CertificateSigningRe
 	if err := checkUsages(csr.Spec.Usages); err != nil {
 		return nil, err
 	}
-	if kubelet {
-		return cr, r.checkKubelet(ctx, csr, cr, node)
+	switch {
+	case ours:
+		return cr, checkKubeAPI(cr, node)
+	case forPods:
+		return cr, r.checkForPods(ctx, csr, cr)
 	}
-	return cr, checkKubeAPI(cr, node)
+	return cr, r.checkKubelet(ctx, csr, cr, node)
+}
+
+// podName is in every certificate for pods, and in no kubelet's.
+var podName = edgev1.APIServiceNames[len(edgev1.APIServiceNames)-1]
+
+// ForPods reports whether a request is for what a node shows its pods as kubernetes.default.
+func ForPods(cr *x509.CertificateRequest) bool { return slices.Contains(cr.DNSNames, podName) }
+
+// checkForPods allows exactly the names and addresses of the Service default/kubernetes, and the
+// address of 2k8s-kube-api for pods: whoever has the certificate is the apiserver to any pod.
+func (r *Reconciler) checkForPods(ctx context.Context, csr *certv1.CertificateSigningRequest, cr *x509.CertificateRequest) error {
+	if csr.Spec.SignerName != r.PodSigner {
+		return deny("certificates for %s come from the signer %s: set POD_SIGNER on the node", podName, r.PodSigner)
+	}
+	if err := checkNodeSubject(csr, cr); err != nil {
+		return err
+	}
+	if err := checkPlain(cr); err != nil {
+		return err
+	}
+	apiserver, err := r.APIServer(ctx)
+	if err != nil {
+		return fmt.Errorf("the apiserver's certificate: %w", err)
+	}
+	names := sets.New(cr.DNSNames...)
+	if missing := sets.New(edgev1.APIServiceNames...).Difference(names); len(missing) > 0 || len(names) != len(cr.DNSNames) {
+		return deny("names %q are not those of default/kubernetes", cr.DNSNames)
+	}
+	switch more := sets.List(names.Delete(edgev1.APIServiceNames...)); {
+	case len(more) == 0:
+	case len(more) > 1 || !strings.HasPrefix(more[0], podName+"."):
+		return deny("names %q are not those of default/kubernetes", more)
+	case !slices.Contains(apiserver.DNSNames, more[0]):
+		return deny("the apiserver's own certificate does not have the name %s: is the kubelet's clusterDomain right?", more[0])
+	}
+	service, err := r.APIService(ctx)
+	if err != nil {
+		return fmt.Errorf("the Service default/kubernetes: %w", err)
+	}
+	left := sets.New(service...)
+	allowed := left.Clone().Insert(netip.MustParseAddr(edgev1.PodAPIAddress))
+	for _, raw := range cr.IPAddresses {
+		ip, _ := netip.AddrFromSlice(raw)
+		if ip = ip.Unmap(); !allowed.Has(ip) {
+			return deny("IP %s is not one of default/kubernetes", ip)
+		}
+		left.Delete(ip)
+	}
+	if len(left) > 0 {
+		return deny("the addresses of default/kubernetes, %v, are not all in it", service)
+	}
+	return nil
+}
+
+// checkPlain refuses whatever else a request holds than the fields that are looked at: a signer may
+// copy it. A plain request is the one that Go makes of these fields, but for the key.
+func checkPlain(cr *x509.CertificateRequest) error {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return err
+	}
+	der, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{DNSNames: cr.DNSNames, IPAddresses: cr.IPAddresses,
+		Subject: pkix.Name{CommonName: cr.Subject.CommonName, Organization: cr.Subject.Organization}}, key)
+	if err != nil {
+		return denied{err}
+	}
+	plain, err := x509.ParseCertificateRequest(der)
+	if err != nil {
+		return denied{err}
+	}
+	// What comes after the key are the attributes, with the extensions in them.
+	attributes := func(r *x509.CertificateRequest) []byte {
+		_, after, _ := bytes.Cut(r.RawTBSCertificateRequest, r.RawSubjectPublicKeyInfo)
+		return after
+	}
+	if !bytes.Equal(cr.RawSubject, plain.RawSubject) || !bytes.Equal(attributes(cr), attributes(plain)) {
+		return deny("it holds more than a common name, an organization, DNS names and IPs")
+	}
+	return nil
+}
+
+// checkNodeSubject checks that a request names the node that made it.
+func checkNodeSubject(csr *certv1.CertificateSigningRequest, cr *x509.CertificateRequest) error {
+	if cr.Subject.CommonName != csr.Spec.Username {
+		return deny("common name %q is not the requester, %q", cr.Subject.CommonName, csr.Spec.Username)
+	}
+	if !slices.Equal(cr.Subject.Organization, []string{edgev1.NodesGroup}) {
+		return deny("organization %q is not %s", cr.Subject.Organization, edgev1.NodesGroup)
+	}
+	return nil
 }
 
 // checkOther checks a kubelet's request that is not from a known edge node: it must not be for
@@ -221,11 +327,8 @@ func checkKubeAPI(cr *x509.CertificateRequest, node *corev1.Node) error {
 // apiserver's clients would trust too. A node writes its Node's addresses itself, so they do
 // not suffice to allow one.
 func (r *Reconciler) checkKubelet(ctx context.Context, csr *certv1.CertificateSigningRequest, cr *x509.CertificateRequest, node *corev1.Node) error {
-	if cr.Subject.CommonName != csr.Spec.Username {
-		return deny("common name %q is not the requester, %q", cr.Subject.CommonName, csr.Spec.Username)
-	}
-	if !slices.Equal(cr.Subject.Organization, []string{edgev1.NodesGroup}) {
-		return deny("organization %q is not %s", cr.Subject.Organization, edgev1.NodesGroup)
+	if err := checkNodeSubject(csr, cr); err != nil {
+		return err
 	}
 	if len(cr.DNSNames)+len(cr.IPAddresses) == 0 {
 		return deny("no DNS name and no IP")
@@ -243,6 +346,10 @@ func (r *Reconciler) checkKubelet(ctx context.Context, csr *certv1.CertificateSi
 			return deny("DNS name %q could be another server's: a 2k8s-edge node's name is one label", name)
 		}
 	}
+	service, err := r.APIService(ctx)
+	if err != nil {
+		return fmt.Errorf("the Service default/kubernetes: %w", err)
+	}
 	own := addresses(node, corev1.NodeInternalIP)
 	var ips []netip.Addr
 	for _, raw := range cr.IPAddresses {
@@ -252,7 +359,7 @@ func (r *Reconciler) checkKubelet(ctx context.Context, csr *certv1.CertificateSi
 		if ip.IsLoopback() || ip.IsUnspecified() || ip.IsMulticast() || ip.IsLinkLocalUnicast() {
 			return deny("IP %s is not a node's", ip)
 		}
-		if slices.ContainsFunc(apiserver.IPAddresses, raw.Equal) {
+		if slices.ContainsFunc(apiserver.IPAddresses, raw.Equal) || slices.Contains(service, ip) {
 			return deny("IP %s is the apiserver's", ip)
 		}
 		if !own.Has(ip) {
@@ -320,7 +427,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).Named("edge-csr").
 		For(&certv1.CertificateSigningRequest{}, builder.WithPredicates(predicate.NewPredicateFuncs(func(o client.Object) bool {
 			csr, ok := o.(*certv1.CertificateSigningRequest)
-			return ok && pending(csr)
+			return ok && r.pending(csr)
 		}))).
 		WithOptions(controller.Options{MaxConcurrentReconciles: 8}). // many nodes may join at once
 		Complete(r)

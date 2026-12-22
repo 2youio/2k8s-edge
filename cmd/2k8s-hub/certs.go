@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	certv1 "k8s.io/api/certificates/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/kubernetes"
 
@@ -21,10 +22,12 @@ import (
 // certOptions are the flags about certificates.
 type certOptions struct {
 	tunnelNames, caNamespaces []string
+	podSigner                 *string
 }
 
 func certFlags(fs *flag.FlagSet) *certOptions {
-	o := &certOptions{}
+	o := &certOptions{podSigner: fs.String("pod-signer", certv1.KubeletServingSignerName,
+		"signer of the certificates that edge nodes show their pods as kubernetes.default; the hub needs the right to approve for it, the nodes the same --pod-signer")}
 	list := func(name, usage string, to *[]string) {
 		fs.Func(name, usage, func(s string) error {
 			*to = strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == ' ' })
@@ -44,6 +47,9 @@ func (o *certOptions) check() error {
 		if net.ParseIP(name) == nil && len(validation.IsDNS1123Subdomain(name)) > 0 && len(validation.IsWildcardDNS1123Subdomain(name)) > 0 {
 			return fmt.Errorf("--tunnel-names: %q is neither a DNS name nor an IP", name)
 		}
+	}
+	if *o.podSigner == "" {
+		return errors.New("--pod-signer must not be empty")
 	}
 	return nil
 }

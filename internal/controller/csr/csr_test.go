@@ -7,8 +7,10 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/asn1"
 	"encoding/pem"
 	"net"
+	"net/netip"
 	"net/url"
 	"strings"
 	"testing"
@@ -51,6 +53,7 @@ type request struct {
 	ips              []string
 	email            string
 	uri              string
+	more             func(*x509.CertificateRequest)
 	usages           []certv1.KeyUsage
 	age              time.Duration
 	seconds          *int32
@@ -73,6 +76,9 @@ func (q request) build(t *testing.T) *certv1.CertificateSigningRequest {
 	if q.uri != "" {
 		tmpl.URIs = []*url.URL{{Scheme: "spiffe", Host: q.uri}}
 	}
+	if q.more != nil {
+		q.more(tmpl)
+	}
 	der, err := x509.CreateCertificateRequest(rand.Reader, tmpl, key)
 	if err != nil {
 		t.Fatal(err)
@@ -92,6 +98,18 @@ func kubelet(change func(*request)) request {
 	q := request{signer: certv1.KubeletServingSignerName, user: "system:node:edge-1", cn: "system:node:edge-1",
 		groups: []string{"system:nodes", "system:authenticated"}, orgs: []string{"system:nodes"},
 		dns: []string{"edge-1"}, ips: []string{"10.1.0.5"}, usages: []certv1.KeyUsage{certv1.UsageDigitalSignature, certv1.UsageServerAuth}}
+	if change != nil {
+		change(&q)
+	}
+	return q
+}
+
+// forPods is what a node asks for to be kubernetes.default to its pods.
+func forPods(change func(*request)) request {
+	q := kubelet(func(q *request) {
+		q.dns = []string{"kubernetes", "kubernetes.default", "kubernetes.default.svc", "kubernetes.default.svc.cluster.local"}
+		q.ips = []string{"10.152.183.1", "169.254.20.11"}
+	})
 	if change != nil {
 		change(&q)
 	}
@@ -135,8 +153,12 @@ func newEnv(t *testing.T, objs ...client.Object) *env {
 	)
 	c := fake.NewClientBuilder().WithScheme(nodes.Scheme()).WithStatusSubresource(&certv1.CertificateSigningRequest{}).WithObjects(objs...).Build()
 	return &env{ca: ca, r: &Reconciler{Client: c, APIServer: func(context.Context) (*x509.Certificate, error) {
-		return &x509.Certificate{DNSNames: []string{"kubernetes", "kubernetes.default.svc"}, IPAddresses: []net.IP{net.IPv4(10, 152, 183, 1)}}, nil
+		return &x509.Certificate{DNSNames: []string{"kubernetes", "kubernetes.default.svc", "kubernetes.default.svc.cluster.local", "api.example.com"}, IPAddresses: []net.IP{net.IPv4(10, 152, 183, 1), net.IPv4(192, 0, 2, 1)}}, nil
 	},
+		PodSigner: certv1.KubeletServingSignerName,
+		APIService: func(context.Context) ([]netip.Addr, error) {
+			return []netip.Addr{netip.MustParseAddr("10.152.183.1")}, nil
+		},
 		CA: func() *pki.CA { return ca }}}
 }
 
@@ -190,7 +212,9 @@ func TestAnswers(t *testing.T) {
 		{"no names", kubelet(func(q *request) { q.dns, q.ips = nil, nil }), "no DNS name"},
 		{"email", kubelet(func(q *request) { q.email = "a@b.c" }), "email"},
 		{"URI", kubelet(func(q *request) { q.uri = "a" }), "URI"},
-		{"the apiserver's name", kubelet(func(q *request) { q.dns = append(q.dns, "kubernetes.default.svc") }), "not the node's"},
+		{"the apiserver's name", kubelet(func(q *request) { q.dns = append(q.dns, "kubernetes.default.svc") }), "not those of default/kubernetes"},
+		{"a short name of the apiserver", kubelet(func(q *request) { q.dns = append(q.dns, "kubernetes") }), "not the node's"},
+		{"the pods' address", kubelet(func(q *request) { q.ips = append(q.ips, "169.254.20.11") }), "not a node's"},
 		{"a node named as the apiserver", kubelet(asNode("kubernetes")), "could be another server's"},
 		{"a node named as a Service", kubelet(asNode("a.default.svc")), "could be another server's"},
 		{"a core node's IP", kubelet(asNode("greedy", "10.9.0.1")), "of core node core-1"},
@@ -203,6 +227,55 @@ func TestAnswers(t *testing.T) {
 		{"a core node's", kubelet(asNode("core-1", "10.9.0.1")), left},
 		{"a user's for no node", kubelet(func(q *request) { q.user, q.cn = "alice", "bob" }), left},
 		{"another signer", kubelet(func(q *request) { q.signer = certv1.KubeAPIServerClientKubeletSignerName }), left},
+
+		{"for pods", forPods(nil), approved},
+		{"for pods, with an RSA key", forPods(func(q *request) { q.usages = append(q.usages, certv1.UsageKeyEncipherment) }), approved},
+		{"for pods, no cluster domain", forPods(func(q *request) { q.dns = q.dns[:3] }), approved},
+		{"for pods, another address of 2k8s-kube-api", forPods(func(q *request) { q.ips = q.ips[:1] }), approved},
+		{"for pods, a name less", forPods(func(q *request) { q.dns = q.dns[1:] }), "not those of default/kubernetes"},
+		{"for pods, a name twice", forPods(func(q *request) { q.dns = append(q.dns, "kubernetes") }), "not those of default/kubernetes"},
+		{"for pods, the node's name too", forPods(func(q *request) { q.dns = append(q.dns, "edge-1") }), "not those of default/kubernetes"},
+		{"for pods, another name of the apiserver", forPods(func(q *request) { q.dns[3] = "api.example.com" }), "not those of default/kubernetes"},
+		{"for pods, another Service", forPods(func(q *request) { q.dns[3] = "web.default.svc.cluster.local" }), "not those of default/kubernetes"},
+		{"for pods, another cluster's domain", forPods(func(q *request) { q.dns[3] = "kubernetes.default.svc.other" }), "clusterDomain"},
+		{"for pods, the apiserver's own IP", forPods(func(q *request) { q.ips = append(q.ips, "192.0.2.1") }), "not one of default/kubernetes"},
+		{"for pods, the node's IP", forPods(func(q *request) { q.ips = append(q.ips, "10.1.0.5") }), "not one of default/kubernetes"},
+		{"for pods, without the Service's IP", forPods(func(q *request) { q.ips = q.ips[1:] }), "not all in it"},
+		{"for pods, as another node", forPods(func(q *request) { q.cn = "system:node:edge-2" }), "not the requester"},
+		{"for pods, another organization", forPods(func(q *request) { q.orgs = []string{"system:masters"} }), "organization"},
+		{"for pods, as a client", forPods(func(q *request) { q.usages = append(q.usages, certv1.UsageClientAuth) }), "usages"},
+		{"for pods, to be a CA", forPods(func(q *request) {
+			q.more = func(cr *x509.CertificateRequest) {
+				cr.ExtraExtensions = []pkix.Extension{{Id: asn1.ObjectIdentifier{2, 5, 29, 19}, Value: []byte{0x30, 3, 1, 1, 0xff}}}
+			}
+		}), "holds more"},
+		{"for pods, a unit in the subject", forPods(func(q *request) {
+			q.more = func(cr *x509.CertificateRequest) { cr.Subject.OrganizationalUnit = []string{"x"} }
+		}), "holds more"},
+		{"for pods, another common name first", forPods(func(q *request) {
+			q.more = func(cr *x509.CertificateRequest) {
+				cn := asn1.ObjectIdentifier{2, 5, 4, 3}
+				cr.RawSubject, _ = asn1.Marshal(pkix.RDNSequence{{{Type: asn1.ObjectIdentifier{2, 5, 4, 10}, Value: "system:nodes"}}, {{Type: cn, Value: "admin"}}, {{Type: cn, Value: "system:node:edge-1"}}})
+			}
+		}), "holds more"},
+		{"for pods, a SAN that Go does not read", forPods(func(q *request) {
+			q.more = func(cr *x509.CertificateRequest) {
+				names := []asn1.RawValue{{Class: asn1.ClassContextSpecific, Tag: 8, Bytes: []byte{42, 3}}} // a registered ID
+				for _, n := range cr.DNSNames {
+					names = append(names, asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 2, Bytes: []byte(n)})
+				}
+				for _, ip := range cr.IPAddresses {
+					names = append(names, asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 7, Bytes: ip.To4()})
+				}
+				san, _ := asn1.Marshal(names)
+				cr.DNSNames, cr.IPAddresses = nil, nil
+				cr.ExtraExtensions = []pkix.Extension{{Id: asn1.ObjectIdentifier{2, 5, 29, 17}, Value: san}}
+			}
+		}), "holds more"},
+		{"for pods, with an email", forPods(func(q *request) { q.email = "a@b.c" }), "email"},
+		{"for pods, for an edge node by a user", forPods(func(q *request) { q.user, q.groups = "alice", nil }), "may not request"},
+		{"for pods, by a core node", forPods(func(q *request) { q.user, q.cn = "system:node:core-1", "system:node:core-1" }), left},
+		{"for pods, no Node yet", forPods(func(q *request) { q.user, q.cn = "system:node:edge-3", "system:node:edge-3" }), waits},
 
 		{"2k8s-kube-api", kubeAPI(nil), approved},
 		{"2k8s-kube-api of another node", kubeAPI(func(q *request) { q.cn = "2k8s-kube-api:edge-2" }), "subject"},
@@ -235,6 +308,45 @@ func TestAnswers(t *testing.T) {
 				t.Errorf("not denied for %q: %+v", tt.want, c)
 			}
 		})
+	}
+}
+
+// Others use the signer too, and a node that asks another one is told.
+func TestAnotherPodSigner(t *testing.T) {
+	const signer = "example.com/serving"
+	for name, tt := range map[string]struct {
+		q    request
+		want string
+	}{
+		"for pods":               {forPods(func(q *request) { q.signer = signer }), "approved"},
+		"something else by us":   {kubelet(func(q *request) { q.signer = signer }), ""},
+		"for a user":             {forPods(func(q *request) { q.signer, q.user, q.groups = signer, "alice", nil }), ""},
+		"garbage in it":          {forPods(func(q *request) { q.signer, q.ips = signer, []string{"10.1.0.5"} }), "not one of default/kubernetes"},
+		"from the other signer":  {forPods(nil), "set POD_SIGNER"},
+		"a kubelet's, as before": {kubelet(nil), "approved"},
+	} {
+		e := newEnv(t)
+		e.r.PodSigner = signer
+		csr, _ := e.answer(t, tt.q)
+		got := ""
+		for _, c := range csr.Status.Conditions {
+			if got = c.Message; c.Type == certv1.CertificateApproved {
+				got = "approved"
+			}
+		}
+		if (tt.want == "") != (got == "") || !strings.Contains(got, tt.want) || len(csr.Status.Certificate) > 0 {
+			t.Errorf("%s: %q, want %q", name, got, tt.want)
+		}
+	}
+}
+
+// The Service's address is no kubelet's, also where the apiserver's certificate does not have it.
+func TestServiceAddressOfAKubelet(t *testing.T) {
+	e := newEnv(t)
+	e.r.APIServer = func(context.Context) (*x509.Certificate, error) { return &x509.Certificate{}, nil }
+	csr, _ := e.answer(t, kubelet(asNode("greedier", "10.152.183.1")))
+	if !Has(csr, certv1.CertificateDenied) {
+		t.Errorf("%+v", csr.Status)
 	}
 }
 

@@ -2,6 +2,11 @@ package clustercheck
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"errors"
 	"fmt"
 	"io"
@@ -23,8 +28,10 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
 	clienttesting "k8s.io/client-go/testing"
+	certutil "k8s.io/client-go/util/cert"
 
 	edgev1 "github.com/2youio/2k8s-edge/api/edge/v1alpha1"
+	"github.com/2youio/2k8s-edge/internal/pki"
 	"github.com/2youio/2k8s-edge/internal/redirect"
 	"github.com/2youio/2k8s-edge/internal/tunnel"
 	"github.com/2youio/2k8s-edge/internal/tunnel/tunneltest"
@@ -246,6 +253,66 @@ func TestSigner(t *testing.T) {
 	}
 }
 
+func TestPodSigner(t *testing.T) {
+	const signer = "example.com/serving"
+	ca, other := tunneltest.NewCA(t, "cluster-ca"), tunneltest.NewCA(t, "other-ca")
+	now := time.Now()
+	csr := func(name string, age time.Duration, dns string, by *tunneltest.CA, conditions ...certv1.CertificateSigningRequestCondition) *certv1.CertificateSigningRequest {
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req, err := certutil.MakeCSR(key, &pkix.Name{CommonName: "system:node:edge-1"}, []string{dns}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := &certv1.CertificateSigningRequest{ObjectMeta: metav1.ObjectMeta{Name: name, CreationTimestamp: metav1.NewTime(now.Add(-age))},
+			Spec:   certv1.CertificateSigningRequestSpec{SignerName: signer, Username: "system:node:edge-1", Request: req},
+			Status: certv1.CertificateSigningRequestStatus{Conditions: conditions}}
+		if by != nil {
+			c.Status.Certificate = pki.EncodeCerts(by.Issue(t, tunneltest.Leaf{CN: "x", DNS: []string{dns}}).TLS.Leaf)
+		}
+		return c
+	}
+	asked := func(signer string, r *certv1.CertificateSigningRequest) *certv1.CertificateSigningRequest {
+		r.Spec.SignerName = signer
+		return r
+	}
+	const name = "kubernetes.default.svc"
+	approved := certv1.CertificateSigningRequestCondition{Type: certv1.CertificateApproved}
+	denied := certv1.CertificateSigningRequestCondition{Type: certv1.CertificateDenied, Message: "wrong domain"}
+	type csrs = []*certv1.CertificateSigningRequest
+	for title, c := range map[string]struct {
+		asked  csrs
+		status corev1.ConditionStatus
+		reason string
+		msg    string
+	}{
+		"nothing asked":     {nil, corev1.ConditionUnknown, "NoneAsked", ""},
+		"a kubelet's":       {csrs{csr("a", time.Hour, "edge-1", nil)}, corev1.ConditionUnknown, "NoneAsked", ""},
+		"too young":         {csrs{csr("a", time.Minute, name, nil, approved)}, corev1.ConditionUnknown, "NoneAsked", ""},
+		"signed":            {csrs{csr("b", time.Minute, name, ca, approved), csr("a", time.Hour, name, nil)}, corev1.ConditionTrue, "OK", ""},
+		"another CA":        {csrs{csr("a", time.Minute, name, other, approved)}, corev1.ConditionFalse, "OtherCA", "kube-root-ca.crt"},
+		"not signed":        {csrs{csr("a", time.Hour, name, nil, approved)}, corev1.ConditionFalse, "NoSigner", "--pod-signer"},
+		"not approved":      {csrs{csr("a", time.Hour, name, nil)}, corev1.ConditionFalse, "NotApproved", signer},
+		"another signer":    {csrs{asked("x.example/y", csr("a", time.Hour, name, nil))}, corev1.ConditionFalse, "OtherSigner", "x.example/y"},
+		"refused before":    {csrs{csr("b", 5*time.Minute, name, nil, approved), csr("a", time.Hour, name, nil, denied)}, corev1.ConditionFalse, "NoSigner", "request b"},
+		"one node waits":    {csrs{asked("x.example/y", csr("b", 5*time.Minute, name, nil)), csr("a", time.Hour, name, ca, approved)}, corev1.ConditionTrue, "OK", ""},
+		"another CA before": {csrs{csr("b", 5*time.Minute, name, nil, approved), csr("a", time.Hour, name, other, approved)}, corev1.ConditionFalse, "NoSigner", "request b"},
+		"another CA now":    {csrs{csr("b", 5*time.Minute, name, other, approved), csr("a", time.Hour, name, ca, approved)}, corev1.ConditionFalse, "OtherCA", ""},
+		"one node refused":  {csrs{csr("b", time.Second, name, nil, denied), csr("a", time.Minute, name, ca, approved)}, corev1.ConditionTrue, "OK", ""},
+		"refused":           {csrs{csr("a", time.Second, name, nil, denied)}, corev1.ConditionFalse, "Refused", "wrong domain"},
+	} {
+		t.Run(title, func(t *testing.T) {
+			var objs []runtime.Object
+			for _, r := range c.asked {
+				objs = append(objs, r)
+			}
+			want(t, PodSigner(fake.NewClientset(objs...), signer, ca.Pool()).Run(t.Context()), c.status, c.reason, c.msg)
+		})
+	}
+}
+
 func TestAuthorized(t *testing.T) {
 	for _, allowed := range []bool{true, false} {
 		client := fake.NewClientset()
@@ -262,4 +329,6 @@ func TestAuthorized(t *testing.T) {
 	client.PrependReactor("*", "*", func(clienttesting.Action) (bool, runtime.Object, error) { return true, nil, errors.New("away") })
 	want(t, Authorized(client).Run(t.Context()), corev1.ConditionUnknown, "NotRead", "away")
 	want(t, Signer(client).Run(t.Context()), corev1.ConditionUnknown, "NotRead", "away")
+	want(t, PodSigner(client, "x", nil).Run(t.Context()), corev1.ConditionUnknown, "NoCA", "")
+	want(t, PodSigner(client, "x", x509.NewCertPool()).Run(t.Context()), corev1.ConditionUnknown, "NotRead", "away")
 }

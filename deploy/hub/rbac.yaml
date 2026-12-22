@@ -23,6 +23,7 @@ rules:
     verbs: [update]
   - apiGroups: [certificates.k8s.io]
     resources: [signers]
+    # And that of --pod-signer, if it is another.
     resourceNames: [kubernetes.io/kubelet-serving, edge.2you.io/kube-api-serving]
     verbs: [approve]
   - apiGroups: [certificates.k8s.io]
@@ -148,6 +149,11 @@ rules:
     resources: [endpointslices]
     resourceNames: [kubernetes]
     verbs: [list, watch]
+  # The address of kubernetes.default, for the certificates that edge nodes show their pods.
+  - apiGroups: [""]
+    resources: [services]
+    resourceNames: [kubernetes]
+    verbs: [get]
   # Events about Nodes and EdgeNodeUpgrades: those of cluster-scoped objects are in default.
   - apiGroups: [events.k8s.io]
     resources: [events]

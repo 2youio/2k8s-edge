@@ -170,6 +170,18 @@ func (ca *CA) Pool() *x509.CertPool {
 	return p
 }
 
+// Trusted returns an error if a server's certificate, with those that came behind it, does not lead to
+// roots. It does not look at the server's names and at whether it has expired.
+func Trusted(roots *x509.CertPool, chain ...*x509.Certificate) error {
+	between := x509.NewCertPool()
+	for _, ca := range chain[1:] {
+		between.AddCert(ca)
+	}
+	life := chain[0].NotAfter.Sub(chain[0].NotBefore) // it may begin before its CA
+	_, err := chain[0].Verify(x509.VerifyOptions{Roots: roots, Intermediates: between, CurrentTime: chain[0].NotBefore.Add(life / 2)})
+	return err
+}
+
 // EncodeCerts returns certificates in PEM.
 func EncodeCerts(certs ...*x509.Certificate) []byte {
 	b, _ := certutil.EncodeCertificates(certs...) // only a writer can fail

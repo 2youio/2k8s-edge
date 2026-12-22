@@ -14,6 +14,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/kubernetes"
@@ -68,6 +69,8 @@ type Config struct {
 	CANamespaces []string
 	// APIServer returns the apiserver's serving certificate: no node gets one for its names.
 	APIServer func(ctx context.Context) (*x509.Certificate, error)
+	// PodSigner signs the certificates that nodes show their pods as kubernetes.default.
+	PodSigner string
 	// DefaultRange gives podCIDRs to nodes without a Site's range; without it they get none.
 	DefaultRange netip.Prefix
 	// KubeletPort is the port that the kubelets of all edge nodes should have.
@@ -182,7 +185,8 @@ func (cfg Config) setup(mgr ctrl.Manager, crds discovery.DiscoveryInterface, kub
 		podCIDRs,
 		&autonomy.Reconciler{Nodes: mgr.GetClient(), Pods: pods, MinBackoff: time.Second, MaxBackoff: time.Minute},
 		&kubeletaddress.Reconciler{Client: mgr.GetClient(), Recorder: mgr.GetEventRecorder("edge-kubelet-address"), Port: cfg.KubeletPort},
-		&csr.Reconciler{Client: mgr.GetClient(), CA: ca.Load, APIServer: cfg.APIServer},
+		&csr.Reconciler{Client: mgr.GetClient(), CA: ca.Load, APIServer: cfg.APIServer,
+			PodSigner: cfg.PodSigner, APIService: func(ctx context.Context) ([]netip.Addr, error) { return apiService(ctx, clientset) }},
 		&csr.NodeReconciler{Client: mgr.GetClient(), Tunnels: cfg.Tunnels},
 	}
 	if kubeEdge {
@@ -202,6 +206,23 @@ func (cfg Config) setup(mgr ctrl.Manager, crds discovery.DiscoveryInterface, kub
 		}
 	}
 	return nil
+}
+
+// apiService returns the addresses of the Service default/kubernetes.
+func apiService(ctx context.Context, client kubernetes.Interface) ([]netip.Addr, error) {
+	svc, err := client.CoreV1().Services(metav1.NamespaceDefault).Get(ctx, "kubernetes", metav1.GetOptions{})
+	if err != nil {
+		return nil, err
+	}
+	var out []netip.Addr
+	for _, s := range svc.Spec.ClusterIPs {
+		ip, err := netip.ParseAddr(s)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, ip)
+	}
+	return out, nil
 }
 
 // hasKubeEdge reports whether the cluster has KubeEdge's CRDs and lets 2k8s-hub read them: a cache

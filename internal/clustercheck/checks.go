@@ -1,7 +1,9 @@
 package clustercheck
 
 import (
+	"cmp"
 	"context"
+	"crypto/x509"
 	"fmt"
 	"slices"
 	"time"
@@ -12,9 +14,11 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/client-go/kubernetes"
+	certutil "k8s.io/client-go/util/cert"
 
 	edgev1 "github.com/2youio/2k8s-edge/api/edge/v1alpha1"
 	"github.com/2youio/2k8s-edge/internal/controller/csr"
+	"github.com/2youio/2k8s-edge/internal/pki"
 	"github.com/2youio/2k8s-edge/internal/redirect"
 )
 
@@ -22,6 +26,7 @@ import (
 const (
 	KubeletAccess    corev1.PodConditionType = "edge.2you.io/KubeletAccess"
 	NodeCertificates corev1.PodConditionType = "edge.2you.io/NodeCertificates"
+	PodCertificates  corev1.PodConditionType = "edge.2you.io/PodCertificates"
 	Authorization    corev1.PodConditionType = "edge.2you.io/Authorization"
 )
 
@@ -90,6 +95,91 @@ func judge(list []certv1.CertificateSigningRequest, now time.Time) Result {
 	}
 	return missing("NotApproved", "edge nodes cannot join: request %s of %s for a kubelet client certificate is not approved. "+
 		"Apply deploy/node/bootstrap-rbac.yaml, and see that kube-controller-manager runs its certificate controllers", last.Name, last.Spec.Username)
+}
+
+const noPodAccess = "pods on edge nodes cannot use the API as kubernetes.default: "
+
+// PodSigner checks that the certificates which nodes show their pods get signed, by a CA that pods
+// trust. It can tell only while there are requests: they are deleted after a while.
+func PodSigner(client kubernetes.Interface, signer string, roots *x509.CertPool) Check {
+	return Check{Type: PodCertificates, Holds: holds, Run: func(ctx context.Context) Result {
+		if roots == nil {
+			return unknown("NoCA", "2k8s-hub does not know the cluster's CA")
+		}
+		// Of all signers: a node may ask another one than the hub expects.
+		list, err := client.CertificatesV1().CertificateSigningRequests().List(ctx, metav1.ListOptions{ResourceVersion: "0"})
+		if err != nil {
+			return unknown("NotRead", err.Error())
+		}
+		return judgeForPods(list.Items, signer, roots, time.Now())
+	}}
+}
+
+// judgeForPods goes by the newest certificate that a node got, if it is good: requests without one may
+// say something of their node alone. Else it goes by the newest request that is answered or should be.
+func judgeForPods(list []certv1.CertificateSigningRequest, signer string, roots *x509.CertPool, now time.Time) Result {
+	var signed, without *certv1.CertificateSigningRequest
+	for i := range list {
+		r := &list[i]
+		if _, ok := edgev1.NodeOfUser(r.Spec.Username); !ok {
+			continue
+		}
+		if cr, err := pki.ParseRequest(r.Spec.Request); err != nil || !csr.ForPods(cr) {
+			continue
+		}
+		last := &without
+		if len(r.Status.Certificate) > 0 {
+			last = &signed
+		} else if refusal(r) == "" && now.Sub(r.CreationTimestamp.Time) < answerTime {
+			continue
+		}
+		if *last == nil || r.CreationTimestamp.After((*last).CreationTimestamp.Time) {
+			*last = r
+		}
+	}
+	if signed != nil {
+		err := trusted(signed.Status.Certificate, roots)
+		if err == nil {
+			return ok("edge nodes get certificates that their pods trust")
+		}
+		if without == nil || !without.CreationTimestamp.After(signed.CreationTimestamp.Time) {
+			return missing("OtherCA", noPodAccess+"the signer %s signs with a CA that pods do not have in ca.crt, the one in ConfigMap kube-root-ca.crt: %v. "+
+				"Set another one with --pod-signer, here and on the nodes", signed.Spec.SignerName, err)
+		}
+	}
+	if without == nil {
+		return unknown("NoneAsked", "no edge node has asked for a certificate for its pods lately")
+	}
+	name, node, asked := without.Name, without.Spec.Username, without.Spec.SignerName
+	why := refusal(without)
+	switch {
+	case why != "":
+		return missing("Refused", noPodAccess+"request %s of %s is refused: %s", name, node, why)
+	case asked != signer:
+		return missing("OtherSigner", noPodAccess+"%s asks the signer %s, but --pod-signer of 2k8s-hub is %s", node, asked, signer)
+	case csr.Has(without, certv1.CertificateApproved):
+		return missing("NoSigner", noPodAccess+"the signer %s does not sign for them (request %s is approved, and has no certificate). "+
+			"Set another one with --pod-signer, here and on the nodes: docs/requirements.md has one for EKS", signer, name)
+	}
+	return missing("NotApproved", noPodAccess+"request %s of %s is not approved. May 2k8s-hub approve for the signer %s?", name, node, signer)
+}
+
+// refusal is why a request will not get a certificate, "" if it may.
+func refusal(r *certv1.CertificateSigningRequest) string {
+	for _, c := range r.Status.Conditions {
+		if c.Type == certv1.CertificateDenied || c.Type == certv1.CertificateFailed {
+			return cmp.Or(c.Message, c.Reason, string(c.Type))
+		}
+	}
+	return ""
+}
+
+func trusted(chain []byte, roots *x509.CertPool) error {
+	certs, err := certutil.ParseCertsPEM(chain)
+	if err != nil {
+		return err
+	}
+	return pki.Trusted(roots, certs...)
 }
 
 // Authorized checks that the apiserver limits its clients at all: the hub must not be allowed

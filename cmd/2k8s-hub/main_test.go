@@ -275,7 +275,7 @@ func TestRBAC(t *testing.T) {
 	tunneltest.Eventually(t, func() bool {
 		return nodes.Condition(c.node("edge-1"), hub.ConditionEdgeConnected) != nil
 	})
-	want := map[corev1.PodConditionType]string{clustercheck.KubeletAccess: "NoRedirect", clustercheck.NodeCertificates: "NoneAsked", clustercheck.Authorization: "OK"}
+	want := map[corev1.PodConditionType]string{clustercheck.KubeletAccess: "NoRedirect", clustercheck.NodeCertificates: "NoneAsked", clustercheck.PodCertificates: "NoCA", clustercheck.Authorization: "OK"}
 	tunneltest.Eventually(t, func() bool { return maps.Equal(conditions(), want) })
 	if _, body := c.get("/metrics"); !strings.Contains(body, `edge_hub_cluster_check{check="edge.2you.io/KubeletAccess"} 0`) {
 		t.Error("the check is not in the metrics")
@@ -295,10 +295,13 @@ func TestRBAC(t *testing.T) {
 			return c.api.Get(apitest.CSRs, "", csr.Name, csr) && len(csr.Status.Conditions) == 1 && csr.Status.Conditions[0].Type == certv1.CertificateApproved
 		})
 	}
+	c.api.Put(&corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "kubernetes"}, Spec: corev1.ServiceSpec{ClusterIPs: []string{"10.96.0.1"}}})
 	kubeAPI := request(t, "a", edgev1.SignerKubeAPIServing, &pkix.Name{CommonName: edgev1.KubeAPINamePrefix + "edge-1"}, nil, []net.IP{pki.Loopback})
 	answered(kubeAPI)
 	tunneltest.Eventually(t, func() bool { return c.api.Get(apitest.CSRs, "", "a", kubeAPI) && len(kubeAPI.Status.Certificate) > 0 })
 	answered(request(t, "b", certv1.KubeletServingSignerName, &pkix.Name{CommonName: "system:node:edge-1", Organization: []string{"system:nodes"}}, []string{"edge-1"}, nil))
+	answered(request(t, "c", certv1.KubeletServingSignerName, &pkix.Name{CommonName: "system:node:edge-1", Organization: []string{"system:nodes"}},
+		edgev1.APIServiceNames, []net.IP{net.ParseIP("10.96.0.1"), net.ParseIP(edgev1.PodAPIAddress)}))
 	c.api.Delete(apitest.Nodes, "", "edge-1")
 	tunneltest.Eventually(t, func() bool { return !c.api.Get(apitest.CSRs, "", "a", &certv1.CertificateSigningRequest{}) })
 	stop()
