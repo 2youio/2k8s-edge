@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/2youio/2k8s-edge/internal/tunnel"
@@ -514,28 +515,30 @@ func TestKubeletTransportFollowsRotation(t *testing.T) {
 }
 
 func TestCredentialsLastUsedFirst(t *testing.T) {
-	c := &Cache{cfg: Config{Now: time.Now}, creds: map[Identity][]*client{}}
-	soon := time.Now().Add(50 * time.Millisecond)
-	for i := range maxCredentials + 5 {
-		c.remember(&client{id: "x", token: "t", tokenHash: strconv.Itoa(i)})
-	}
-	if n := len(c.creds["x"]); n != maxCredentials {
-		t.Fatalf("%d credentials kept", n)
-	}
-	c.remember(&client{id: "x", token: "t", tokenHash: "10"})
-	c.remember(&client{id: "x", token: "t", tokenHash: "short", expiry: soon})
-	c.remember(&client{id: "y", token: "t", tokenHash: "short", expiry: soon})
-	if cl := c.credential("x"); cl.tokenHash != "short" {
-		t.Fatal(cl.tokenHash)
-	}
-	time.Sleep(time.Until(soon))
-	if cl := c.credential("x"); cl.tokenHash != "10" {
-		t.Fatal(cl.tokenHash)
-	}
-	c.pruneCredentials(time.Now(), nil)
-	if len(c.creds["y"]) != 0 || c.remembered(&client{id: "x", tokenHash: "short"}) || c.credential("y") != nil {
-		t.Fatal("expired credential kept")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		c := &Cache{cfg: Config{Now: time.Now}, creds: map[Identity][]*client{}}
+		soon := time.Now().Add(50 * time.Millisecond)
+		for i := range maxCredentials + 5 {
+			c.remember(&client{id: "x", token: "t", tokenHash: strconv.Itoa(i)})
+		}
+		if n := len(c.creds["x"]); n != maxCredentials {
+			t.Fatalf("%d credentials kept", n)
+		}
+		c.remember(&client{id: "x", token: "t", tokenHash: "10"})
+		c.remember(&client{id: "x", token: "t", tokenHash: "short", expiry: soon})
+		c.remember(&client{id: "y", token: "t", tokenHash: "short", expiry: soon})
+		if cl := c.credential("x"); cl.tokenHash != "short" {
+			t.Fatal(cl.tokenHash)
+		}
+		time.Sleep(time.Until(soon))
+		if cl := c.credential("x"); cl.tokenHash != "10" {
+			t.Fatal(cl.tokenHash)
+		}
+		c.pruneCredentials(time.Now(), nil)
+		if len(c.creds["y"]) != 0 || c.remembered(&client{id: "x", tokenHash: "short"}) || c.credential("y") != nil {
+			t.Fatal("expired credential kept")
+		}
+	})
 }
 
 func TestBuiltinResources(t *testing.T) {

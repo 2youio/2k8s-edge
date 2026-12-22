@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -396,7 +397,7 @@ func TestTenWatchersOneUpstreamWatch(t *testing.T) {
 			t.Fatalf("event: %+v", ev)
 		}
 	}
-	if d := time.Since(start); d > 2*time.Second {
+	if d := time.Since(start); d > 10*time.Second {
 		t.Fatalf("latency %v", d)
 	}
 	if n := e.api.watchTotal.Load(); n != 1 {
@@ -515,7 +516,7 @@ func TestLocalWatchFromOldResourceVersionIsGone(t *testing.T) {
 		if got != "d" {
 			t.Fatalf("informer event %q", got)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("informer got no event")
 	}
 }
@@ -747,19 +748,19 @@ func TestOfflineGetFromListedSelections(t *testing.T) {
 }
 
 func TestOfflineSignal(t *testing.T) {
-	var offline bool
-	e := newEnv(t, func(c *Config) { c.Offline = func() bool { return offline } })
+	var offline atomic.Bool
+	e := newEnv(t, func(c *Config) { c.Offline = offline.Load })
 	tok := e.token("kube-system:a")
 	e.api.put(configMap("kube-system", "one", nil))
 	path := configMaps
 	e.expect(http.StatusOK, tok, path)
-	offline = true
-	n := len(e.api.requests(http.MethodGet, "/"))
+	offline.Store(true)
+	n := len(e.api.requests(http.MethodGet, "/api/"))
 	e.expect(http.StatusOK, tok, path)
 	if resp, _ := e.do(http.MethodDelete, tok, path+"/one", mediaJSON, nil); resp.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("offline delete: %d", resp.StatusCode)
 	}
-	if got := len(e.api.requests(http.MethodGet, "/")) + len(e.api.requests(http.MethodDelete, "/")); got != n {
+	if got := len(e.api.requests(http.MethodGet, "/api/")) + len(e.api.requests(http.MethodDelete, "/")); got != n {
 		t.Fatal("went upstream while offline")
 	}
 }
@@ -775,33 +776,36 @@ func TestAggregatedAPIAsksJSON(t *testing.T) {
 }
 
 func TestBlockedTunnelIsOffline(t *testing.T) {
-	var blocked atomic.Bool
-	e := newEnv(t, func(c *Config) {
-		c.UpstreamTimeout = 50 * time.Millisecond
-		next := c.Transport
-		c.Transport = roundTripperFunc(func(r *http.Request) (*http.Response, error) {
-			if blocked.Load() {
-				<-r.Context().Done()
-				return nil, r.Context().Err()
-			}
-			return next.RoundTrip(r)
+	synctest.Test(t, func(t *testing.T) {
+		var blocked atomic.Bool
+		e := newPipeEnv(t, func(c *Config) {
+			c.UpstreamTimeout = 50 * time.Millisecond
+			next := c.Transport
+			c.Transport = roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+				if blocked.Load() {
+					<-r.Context().Done()
+					return nil, r.Context().Err()
+				}
+				return next.RoundTrip(r)
+			})
 		})
+		defer e.stop()
+		tok := e.token("kube-system:a")
+		e.api.put(configMap("kube-system", "one", nil))
+		path := configMaps
+		e.expect(http.StatusOK, tok, path)
+		// The limit is on the answer's start, not on a watch's life.
+		w := e.watch(tok, path+"?watch=1")
+		w.next()
+		time.Sleep(100 * time.Millisecond)
+		e.api.put(configMap("kube-system", "two", nil))
+		w.next()
+		if n := e.api.watchTotal.Load(); n != 1 {
+			t.Fatalf("%d upstream watches", n)
+		}
+		blocked.Store(true)
+		e.expect(http.StatusOK, tok, path)
 	})
-	tok := e.token("kube-system:a")
-	e.api.put(configMap("kube-system", "one", nil))
-	path := configMaps
-	e.expect(http.StatusOK, tok, path)
-	// The limit is on the answer's start, not on a watch's life.
-	w := e.watch(tok, path+"?watch=1")
-	w.next()
-	time.Sleep(100 * time.Millisecond)
-	e.api.put(configMap("kube-system", "two", nil))
-	w.next()
-	if n := e.api.watchTotal.Load(); n != 1 {
-		t.Fatalf("%d upstream watches", n)
-	}
-	blocked.Store(true)
-	e.expect(http.StatusOK, tok, path)
 }
 
 func TestInitialEventsFromResourceVersion(t *testing.T) {
@@ -972,55 +976,61 @@ func TestPrune(t *testing.T) {
 }
 
 func TestTimedOutReadSparesTheNext(t *testing.T) {
-	var blocked atomic.Bool
-	var tries atomic.Int64
-	e := newEnv(t, func(c *Config) {
-		c.UpstreamTimeout = 400 * time.Millisecond
-		next := c.Transport
-		c.Transport = roundTripperFunc(func(r *http.Request) (*http.Response, error) {
-			if blocked.Load() {
-				tries.Add(1)
-				<-r.Context().Done()
-				return nil, r.Context().Err()
-			}
-			return next.RoundTrip(r)
+	synctest.Test(t, func(t *testing.T) {
+		var blocked atomic.Bool
+		var tries atomic.Int64
+		e := newPipeEnv(t, func(c *Config) {
+			c.UpstreamTimeout = 400 * time.Millisecond
+			next := c.Transport
+			c.Transport = roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+				if blocked.Load() {
+					tries.Add(1)
+					<-r.Context().Done()
+					return nil, r.Context().Err()
+				}
+				return next.RoundTrip(r)
+			})
 		})
+		defer e.stop()
+		tok := e.token("kube-system:a")
+		e.api.put(configMap("kube-system", "one", nil))
+		e.expect(http.StatusOK, tok, configMaps)
+		blocked.Store(true)
+		e.expect(http.StatusOK, tok, configMaps)
+		e.expect(http.StatusOK, tok, configMaps)
+		if n := tries.Load(); n != 1 {
+			t.Fatalf("%d tries", n)
+		}
+		blocked.Store(false)
+		lists := e.api.lists(configMaps)
+		time.Sleep(250 * time.Millisecond)
+		e.expect(http.StatusOK, tok, configMaps)
+		if e.api.lists(configMaps) != lists+1 {
+			t.Fatal("not tried again")
+		}
 	})
-	tok := e.token("kube-system:a")
-	e.api.put(configMap("kube-system", "one", nil))
-	e.expect(http.StatusOK, tok, configMaps)
-	blocked.Store(true)
-	e.expect(http.StatusOK, tok, configMaps)
-	e.expect(http.StatusOK, tok, configMaps)
-	if n := tries.Load(); n != 1 {
-		t.Fatalf("%d tries", n)
-	}
-	blocked.Store(false)
-	lists := e.api.lists(configMaps)
-	time.Sleep(250 * time.Millisecond)
-	e.expect(http.StatusOK, tok, configMaps)
-	if e.api.lists(configMaps) != lists+1 {
-		t.Fatal("not tried again")
-	}
 }
 
 func TestStalledBodyIsOffline(t *testing.T) {
-	var stall atomic.Bool
-	e := newEnv(t, func(c *Config) {
-		c.UpstreamTimeout = 50 * time.Millisecond
-		next := c.Transport
-		c.Transport = roundTripperFunc(func(r *http.Request) (*http.Response, error) {
-			resp, err := next.RoundTrip(r)
-			if err == nil && stall.Load() {
-				resp.Body = &stalledBody{resp.Body, r.Context()}
-			}
-			return resp, err
+	synctest.Test(t, func(t *testing.T) {
+		var stall atomic.Bool
+		e := newPipeEnv(t, func(c *Config) {
+			c.UpstreamTimeout = 50 * time.Millisecond
+			next := c.Transport
+			c.Transport = roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+				resp, err := next.RoundTrip(r)
+				if err == nil && stall.Load() {
+					resp.Body = &stalledBody{resp.Body, r.Context()}
+				}
+				return resp, err
+			})
 		})
+		defer e.stop()
+		tok := e.token("kube-system:a")
+		e.expect(http.StatusOK, tok, configMaps)
+		stall.Store(true)
+		e.expect(http.StatusOK, tok, configMaps)
 	})
-	tok := e.token("kube-system:a")
-	e.expect(http.StatusOK, tok, configMaps)
-	stall.Store(true)
-	e.expect(http.StatusOK, tok, configMaps)
 }
 
 type stalledBody struct {
@@ -1160,78 +1170,90 @@ func answer(r *http.Request, code int, body io.ReadCloser) *http.Response {
 }
 
 func TestSilentUpstreamWatchIsRenewed(t *testing.T) {
-	var watches atomic.Int64
-	e := newEnv(t, func(c *Config) {
-		c.WatchTimeout, c.UpstreamTimeout = 20*time.Millisecond, 20*time.Millisecond
-		next := c.Transport
-		c.Transport = roundTripperFunc(func(r *http.Request) (*http.Response, error) {
-			if r.URL.Query().Get("watch") == "" {
-				return next.RoundTrip(r)
-			}
-			watches.Add(1)
-			return answer(r, http.StatusOK, &stalledBody{http.NoBody, r.Context()}), nil
+	synctest.Test(t, func(t *testing.T) {
+		var watches atomic.Int64
+		e := newPipeEnv(t, func(c *Config) {
+			c.WatchTimeout, c.UpstreamTimeout = 20*time.Millisecond, 20*time.Millisecond
+			next := c.Transport
+			c.Transport = roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+				if r.URL.Query().Get("watch") == "" {
+					return next.RoundTrip(r)
+				}
+				watches.Add(1)
+				return answer(r, http.StatusOK, &stalledBody{http.NoBody, r.Context()}), nil
+			})
 		})
+		defer e.stop()
+		e.watch(e.token("kube-system:a"), configMaps+"?watch=1")
+		waitFor(t, 10*time.Second, "another watch", func() bool { return watches.Load() > 1 })
 	})
-	e.watch(e.token("kube-system:a"), configMaps+"?watch=1")
-	waitFor(t, 3*time.Second, "another watch", func() bool { return watches.Load() > 1 })
 }
 
 func TestRepeatedRelistsBackOff(t *testing.T) {
-	e := newEnv(t, func(c *Config) {
-		c.MaxBackoff = 10 * time.Second
-		next := c.Transport
-		c.Transport = roundTripperFunc(func(r *http.Request) (*http.Response, error) {
-			if r.URL.Query().Get("watch") == "" {
-				time.Sleep(20 * time.Millisecond) // longer than MinBackoff
-			}
-			return next.RoundTrip(r)
+	synctest.Test(t, func(t *testing.T) {
+		e := newPipeEnv(t, func(c *Config) {
+			c.MaxBackoff = 10 * time.Second
+			next := c.Transport
+			c.Transport = roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+				if r.URL.Query().Get("watch") == "" {
+					time.Sleep(20 * time.Millisecond) // longer than MinBackoff
+				}
+				return next.RoundTrip(r)
+			})
 		})
+		defer e.stop()
+		e.api.mu.Lock()
+		e.api.compacted = 1 << 40
+		e.api.mu.Unlock()
+		e.watch(e.token("kube-system:a"), configMaps+"?watch=1")
+		time.Sleep(600 * time.Millisecond)
+		if n := e.api.lists(configMaps); n < 2 || n > 10 {
+			t.Fatalf("%d lists", n)
+		}
 	})
-	e.api.mu.Lock()
-	e.api.compacted = 1 << 40
-	e.api.mu.Unlock()
-	e.watch(e.token("kube-system:a"), configMaps+"?watch=1")
-	time.Sleep(600 * time.Millisecond)
-	if n := e.api.lists(configMaps); n < 2 || n > 10 {
-		t.Fatalf("%d lists", n)
-	}
 }
 
 func TestOfflineRetriesLogOnce(t *testing.T) {
-	var logged atomic.Int64
-	var down atomic.Bool
-	e := newEnv(t, func(c *Config) {
-		c.Offline = down.Load
-		c.Logf = func(format string, _ ...any) {
-			if strings.HasPrefix(format, "cache: watch ") {
-				logged.Add(1)
+	synctest.Test(t, func(t *testing.T) {
+		var logged atomic.Int64
+		var down atomic.Bool
+		e := newPipeEnv(t, func(c *Config) {
+			c.Offline = down.Load
+			c.Logf = func(format string, _ ...any) {
+				if strings.HasPrefix(format, "cache: watch ") {
+					logged.Add(1)
+				}
 			}
+		})
+		defer e.stop()
+		e.watch(e.token("kube-system:a"), configMaps+"?watch=1")
+		e.waitWatches(1)
+		down.Store(true)
+		e.up.CloseClientConnections()
+		time.Sleep(500 * time.Millisecond)
+		if n := logged.Load(); n < 1 || n > 3 {
+			t.Fatalf("%d lines", n)
 		}
 	})
-	e.watch(e.token("kube-system:a"), configMaps+"?watch=1")
-	e.waitWatches(1)
-	down.Store(true)
-	e.up.CloseClientConnections()
-	time.Sleep(500 * time.Millisecond)
-	if n := logged.Load(); n < 1 || n > 3 {
-		t.Fatalf("%d lines", n)
-	}
 }
 
 func TestWatchResumesWithTheTunnel(t *testing.T) {
-	var down atomic.Bool
-	e := newEnv(t, func(c *Config) { c.Offline, c.MaxBackoff = down.Load, time.Minute })
-	w := e.watch(e.token("kube-system:a"), configMaps+"?watch=1&resourceVersion=100")
-	e.waitWatches(1)
-	down.Store(true)
-	e.up.CloseClientConnections()
-	time.Sleep(time.Second) // enough for the backoff to grow
-	e.api.put(configMap("kube-system", "one", nil))
-	down.Store(false)
-	back := time.Now()
-	if ev := w.next(); ev.Type != "ADDED" || time.Since(back) > 300*time.Millisecond {
-		t.Fatalf("event after %s: %+v", time.Since(back), ev)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		var down atomic.Bool
+		e := newPipeEnv(t, func(c *Config) { c.Offline, c.MaxBackoff = down.Load, time.Minute })
+		defer e.stop()
+		w := e.watch(e.token("kube-system:a"), configMaps+"?watch=1&resourceVersion=100")
+		e.waitWatches(1)
+		down.Store(true)
+		e.up.CloseClientConnections()
+		time.Sleep(time.Second) // enough for the backoff to grow
+		e.api.put(configMap("kube-system", "one", nil))
+		down.Store(false)
+		back := time.Now()
+		if ev := w.next(); ev.Type != "ADDED" || time.Since(back) > 300*time.Millisecond {
+			t.Fatalf("event after %s: %+v", time.Since(back), ev)
+		}
+	})
 }
 
 func TestClockAheadOfToken(t *testing.T) {

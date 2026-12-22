@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"testing"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -95,7 +96,7 @@ type fakeAPI struct {
 	watchTotal  atomic.Int64
 }
 
-func newFakeAPI() *fakeAPI {
+func newFakeAPI(testing.TB) *fakeAPI {
 	return &fakeAPI{
 		objs: map[string]map[string]runtime.Object{}, users: map[string]string{},
 		deny: map[string]bool{}, changed: make(chan struct{}), activeWatch: map[string]int{},

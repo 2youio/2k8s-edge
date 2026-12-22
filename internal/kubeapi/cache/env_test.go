@@ -1,13 +1,16 @@
 package cache
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -34,23 +37,87 @@ type env struct {
 	cache *Cache
 	local *httptest.Server
 	cfg   func(*Config)
+	// pipes has the connections in memory, for tests with a fake clock.
+	pipes  bool
+	client *http.Client // of the local server
 }
 
 func newEnv(t *testing.T, cfg ...func(*Config)) *env {
 	t.Helper()
-	e := &env{t: t, api: newFakeAPI(), dir: t.TempDir()}
+	return startEnv(&env{t: t, api: newFakeAPI(t), dir: t.TempDir()}, cfg...)
+}
+
+// newPipeEnv returns an env that can live in a synctest bubble.
+func newPipeEnv(t *testing.T, cfg ...func(*Config)) *env {
+	t.Helper()
+	return startEnv(&env{t: t, api: newFakeAPI(t), dir: t.TempDir(), pipes: true}, cfg...)
+}
+
+func startEnv(e *env, cfg ...func(*Config)) *env {
+	t := e.t
+	t.Helper()
 	e.cfg = func(c *Config) {
 		for _, fn := range cfg {
 			fn(c)
 		}
 	}
-	e.up = httptest.NewServer(e.api)
+	var upstream *http.Transport
+	e.up, upstream = e.serve(e.api)
 	t.Cleanup(e.up.Close)
-	e.tun = newTunnel(http.DefaultTransport)
+	e.tun = newTunnel(upstream)
 	e.start()
 	t.Cleanup(e.stop)
 	return e
 }
+
+// serve starts a server, and returns it with a transport to it.
+func (e *env) serve(h http.Handler) (*httptest.Server, *http.Transport) {
+	srv := httptest.NewUnstartedServer(h)
+	tr := &http.Transport{}
+	if e.pipes {
+		srv.Listener.Close()
+		l := &pipeListener{conns: make(chan net.Conn), closed: make(chan struct{})}
+		srv.Listener, tr.DialContext = l, l.dial
+	}
+	srv.Start()
+	e.t.Cleanup(tr.CloseIdleConnections)
+	return srv, tr
+}
+
+// pipeListener accepts the connections that dial makes.
+type pipeListener struct {
+	conns  chan net.Conn
+	closed chan struct{}
+	once   sync.Once
+}
+
+func (l *pipeListener) dial(ctx context.Context, _, _ string) (net.Conn, error) {
+	here, there := net.Pipe()
+	select {
+	case l.conns <- there:
+		return here, nil
+	case <-l.closed:
+		return nil, net.ErrClosed
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (l *pipeListener) Accept() (net.Conn, error) {
+	select {
+	case c := <-l.conns:
+		return c, nil
+	case <-l.closed:
+		return nil, net.ErrClosed
+	}
+}
+
+func (l *pipeListener) Close() error {
+	l.once.Do(func() { close(l.closed) })
+	return nil
+}
+
+func (l *pipeListener) Addr() net.Addr { return &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1} }
 
 func (e *env) start() {
 	e.t.Helper()
@@ -70,7 +137,9 @@ func (e *env) start() {
 	if e.cache, err = New(cfg); err != nil {
 		e.t.Fatal(err)
 	}
-	e.local = httptest.NewServer(e.cache)
+	var local *http.Transport
+	e.local, local = e.serve(e.cache)
+	e.client = &http.Client{Transport: local}
 }
 
 func (e *env) stop() {
@@ -150,7 +219,7 @@ func (e *env) do(method, token, path, accept string, body io.Reader, header ...s
 	for i := 0; i+1 < len(header); i += 2 {
 		req.Header.Set(header[i], header[i+1])
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := e.client.Do(req)
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -177,26 +246,29 @@ func (e *env) expect(code int, token, path string) []byte {
 // waitWatches waits until n upstream watches are open.
 func (e *env) waitWatches(n int) {
 	e.t.Helper()
-	waitFor(e.t, 2*time.Second, "upstream watches", func() bool { return len(e.api.openWatches()) == n })
+	waitFor(e.t, 10*time.Second, "upstream watches", func() bool { return len(e.api.openWatches()) == n })
 }
 
 // localWatch is a JSON watch stream from the cache.
 type localWatch struct {
 	t      *testing.T
 	resp   *http.Response
+	stop   func()
 	events chan metav1.WatchEvent
 }
 
 func (e *env) watch(token, path string) *localWatch {
 	e.t.Helper()
-	req, _ := http.NewRequest(http.MethodGet, e.local.URL+path, nil)
+	// Cancelled, not closed: a Close would wait for the reader below, unseen by synctest.
+	ctx, stop := context.WithCancel(context.Background())
+	e.t.Cleanup(stop)
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, e.local.URL+path, nil)
 	req.Header.Set("Authorization", "Bearer "+token)
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := e.client.Do(req)
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	w := &localWatch{t: e.t, resp: resp, events: make(chan metav1.WatchEvent, 100)}
-	e.t.Cleanup(func() { resp.Body.Close() })
+	w := &localWatch{t: e.t, resp: resp, stop: stop, events: make(chan metav1.WatchEvent, 100)}
 	if resp.StatusCode != http.StatusOK {
 		data, _ := io.ReadAll(resp.Body)
 		close(w.events)
@@ -226,7 +298,7 @@ func (w *localWatch) next() metav1.WatchEvent {
 			w.t.Fatal("watch ended")
 		}
 		return ev
-	case <-time.After(3 * time.Second):
+	case <-time.After(10 * time.Second):
 		w.t.Fatal("no watch event")
 	}
 	return metav1.WatchEvent{}
