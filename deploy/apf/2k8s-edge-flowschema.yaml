@@ -1,7 +1,5 @@
-# API Priority and Fairness for the edge DaemonSets (2k8s-kube-api-cache, S4):
-# their ServiceAccounts list all Services and EndpointSlices, so a reconnect
-# storm of edges queues on this level and never starves core controllers.
-# Edge kubelets stay in system:nodes' default flow. Applied by the core install.
+# The edge DaemonSets' own API priority level (S4): a reconnect storm of edges
+# queues here and never starves core controllers. Applied by the core install.
 apiVersion: flowcontrol.apiserver.k8s.io/v1
 kind: PriorityLevelConfiguration
 metadata:
@@ -25,8 +23,8 @@ metadata:
 spec:
   priorityLevelConfiguration:
     name: 2k8s-edge
-  # Below the built-in system-nodes (500), above service-accounts (9000).
-  matchingPrecedence: 1000
+  # Before the built-in kube-system-service-accounts (900), or it never matches.
+  matchingPrecedence: 850
   distinguisherMethod:
     type: ByUser
   rules:

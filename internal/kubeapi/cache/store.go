@@ -3,7 +3,7 @@ package cache
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
+	"errors"
 	"slices"
 	"time"
 
@@ -39,15 +39,17 @@ type selMeta struct {
 	// APIVersion and Kind are of the list, or of the object for a get.
 	APIVersion string `json:"apiVersion"`
 	Kind       string `json:"kind"`
+	// Stored is when an answer last filled the set.
+	Stored time.Time `json:"stored"`
 }
 
 func (m selMeta) gvk() schema.GroupVersionKind {
 	return schema.FromAPIVersionAndKind(m.APIVersion, m.Kind)
 }
 
-func newMeta(s selector, gvk schema.GroupVersionKind, rv uint64) selMeta {
+func newMeta(s selector, gvk schema.GroupVersionKind, rv uint64, now time.Time) selMeta {
 	apiVersion, kind := gvk.ToAPIVersionAndKind()
-	return selMeta{Selector: s, RV: rv, APIVersion: apiVersion, Kind: kind}
+	return selMeta{Selector: s, RV: rv, APIVersion: apiVersion, Kind: kind, Stored: now}
 }
 
 type storedObject struct {
@@ -129,6 +131,12 @@ func (s *Store) putToken(hash string, rec tokenRecord, now time.Time) error {
 	})
 }
 
+func (s *Store) dropToken(hash string) error {
+	return s.db.Update(func(tx *bolt.Tx) error {
+		return tx.Bucket(bucketTokens).Delete([]byte(hash))
+	})
+}
+
 // selBucket returns the selection's bucket, nil when it is not stored.
 func selBucket(tx *bolt.Tx, id, key string) *bolt.Bucket {
 	idb := tx.Bucket(bucketIDs).Bucket([]byte(id))
@@ -166,7 +174,7 @@ func readMeta(b *bolt.Bucket) (selMeta, error) {
 	var m selMeta
 	v := b.Get(keyMeta)
 	if v == nil {
-		return m, fmt.Errorf("selection without meta")
+		return m, errors.New("selection without meta")
 	}
 	return m, json.Unmarshal(v, &m)
 }
@@ -248,10 +256,17 @@ func (s *Store) object(id, key, objKey string) (storedObject, bool, error) {
 	return o, found, err
 }
 
+// supersedes reports whether an answer at m may replace the set at have. A
+// repeated get renews its entry (see pruneGets).
+func (m selMeta) supersedes(have selMeta) bool {
+	return m.RV > have.RV || (m.Selector.Get && m.RV == have.RV && m.Stored.Sub(have.Stored) > 24*time.Hour)
+}
+
 // replace makes objs, current at m.RV, the selection's whole set in one
-// transaction and returns the differences; false if the set is as new already.
-func (s *Store) replace(id, key string, m selMeta, objs []storedObject) ([]change, bool, error) {
-	if have, found, err := s.meta(id, key); err != nil || (found && m.RV <= have.RV) {
+// transaction and returns the differences. Unless forced it does nothing, and
+// returns false, when the set is as new already.
+func (s *Store) replace(id, key string, m selMeta, objs []storedObject, force bool) ([]change, bool, error) {
+	if have, found, err := s.meta(id, key); err != nil || (found && !force && !m.supersedes(have)) {
 		return nil, false, err
 	}
 	var changes []change
@@ -261,8 +276,8 @@ func (s *Store) replace(id, key string, m selMeta, objs []storedObject) ([]chang
 		if err != nil {
 			return err
 		}
-		if b.Get(keyMeta) != nil {
-			if have, err := readMeta(b); err != nil || m.RV <= have.RV {
+		if b.Get(keyMeta) != nil && !force {
+			if have, err := readMeta(b); err != nil || !m.supersedes(have) {
 				return err
 			}
 		}
@@ -338,5 +353,27 @@ func (s *Store) drop(id, key string) error {
 			return nil
 		}
 		return tx.Bucket(bucketIDs).Bucket([]byte(id)).DeleteBucket([]byte(key))
+	})
+}
+
+// pruneGets removes entries of single gets last stored before cutoff.
+func (s *Store) pruneGets(cutoff time.Time) error {
+	return s.db.Update(func(tx *bolt.Tx) error {
+		ids := tx.Bucket(bucketIDs)
+		return ids.ForEachBucket(func(id []byte) error {
+			idb := ids.Bucket(id)
+			var old [][]byte
+			err := idb.ForEachBucket(func(k []byte) error {
+				m, err := readMeta(idb.Bucket(k))
+				if err == nil && m.Selector.Get && m.Stored.Before(cutoff) {
+					old = append(old, bytes.Clone(k))
+				}
+				return err
+			})
+			for _, k := range old {
+				err = errors.Join(err, idb.DeleteBucket(k))
+			}
+			return err
+		})
 	})
 }

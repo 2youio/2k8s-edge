@@ -11,10 +11,13 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
+	edgetunnel "github.com/2youio/2k8s-edge/internal/tunnel"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/labels"
@@ -52,6 +55,7 @@ func TestParseRequest(t *testing.T) {
 		{url: "/api/v1/watch/pods"},
 		{url: "/api/v1/namespaces/a/services/s/proxy/x"},
 		{url: "/api/v1/pods?sendInitialEvents=true"},
+		{url: "/api/v1/pods?watch=1&sendInitialEvents=false"},
 		{url: "/api/v1/pods?watch=1&timeoutSeconds=x"},
 		{url: "/api/v1/pods?labelSelector=%3D%3D%3D"},
 		{url: "/api"},
@@ -113,7 +117,7 @@ func TestNegotiate(t *testing.T) {
 		{mediaProto, verbList, false, false, "", nil},
 		{"application/yaml", verbGet, true, false, "", nil},
 		{"application/json;as=Table;v=v1;g=meta.k8s.io", verbList, true, false, "", nil},
-		{"application/json;as=Table;v=v1;g=meta.k8s.io, application/json", verbList, true, true, mediaJSON, nil},
+		{"application/json;as=Table;v=v1;g=meta.k8s.io,application/json;as=Table;v=v1beta1;g=meta.k8s.io,application/json", verbList, true, false, "", nil},
 		{acceptMetaList, verbList, false, true, mediaJSON, meta1},
 		{acceptMetaList, verbGet, true, false, "", nil},
 		{"application/vnd.kubernetes.protobuf;as=PartialObjectMetadata;g=meta.k8s.io;v=v1", verbWatch, false, true, mediaProto, meta1},
@@ -240,12 +244,12 @@ func TestStoreReplaceApplyAndReopen(t *testing.T) {
 	}
 	m := selMeta{Selector: selector{Version: "v1", Resource: "pods"}, RV: 10, APIVersion: "v1", Kind: "PodList"}
 	key := m.Selector.key()
-	ch, _, err := s.replace("id", key, m, []storedObject{stored(t, "a", "1"), stored(t, "b", "2")})
+	ch, _, err := s.replace("id", key, m, []storedObject{stored(t, "a", "1"), stored(t, "b", "2")}, false)
 	if err != nil || len(ch) != 2 {
 		t.Fatalf("first replace: %v %v", err, ch)
 	}
 	m.RV = 20
-	ch, _, err = s.replace("id", key, m, []storedObject{stored(t, "b", "3"), stored(t, "c", "4")})
+	ch, _, err = s.replace("id", key, m, []storedObject{stored(t, "b", "3"), stored(t, "c", "4")}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -256,7 +260,7 @@ func TestStoreReplaceApplyAndReopen(t *testing.T) {
 	if types["a/a"] != watch.Deleted || types["a/b"] != watch.Modified || types["a/c"] != watch.Added || len(types) != 3 {
 		t.Fatalf("diff %v", types)
 	}
-	if _, replaced, err := s.replace("id", key, m, nil); err != nil || replaced {
+	if _, replaced, err := s.replace("id", key, m, nil, false); err != nil || replaced {
 		t.Fatalf("set replaced by one as old: %v", err)
 	}
 	m.RV = 21
@@ -363,29 +367,101 @@ func writeCert(t *testing.T, path, cn string, mod time.Time) {
 	}
 }
 
-func TestCertFileReloadsOnRotation(t *testing.T) {
+func TestKubeletNameFollowsRotation(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "kubelet-client-current.pem")
-	f := NewCertFile(path)
-	if _, err := f.Certificate(); err == nil {
+	name := CommonName(edgetunnel.KeyPairLoader(path, path))
+	if _, err := name(); err == nil {
 		t.Fatal("missing file read")
 	}
-	writeCert(t, path, "system:node:a", time.Now().Add(-time.Minute))
-	if cn, err := f.CommonName(); err != nil || cn != "system:node:a" {
-		t.Fatal(cn, err)
+	for i, want := range []string{"system:node:a", "system:node:b"} {
+		writeCert(t, path, want, time.Now().Add(time.Duration(i-2)*time.Minute))
+		if cn, err := name(); err != nil || cn != want {
+			t.Fatal(cn, err)
+		}
 	}
-	c1, _ := f.GetClientCertificate(nil)
-	if c2, _ := f.Certificate(); c1 != c2 {
-		t.Fatal("unchanged file read again")
-	}
-	writeCert(t, path, "system:node:b", time.Now())
-	if cn, err := f.CommonName(); err != nil || cn != "system:node:b" {
-		t.Fatal(cn, err)
-	}
-	if err := os.WriteFile(path, []byte("junk"), 0o600); err != nil {
+}
+
+func TestPruneGets(t *testing.T) {
+	s, err := OpenStore(filepath.Join(t.TempDir(), "c.db"))
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.CommonName(); err == nil {
-		t.Fatal("junk certificate accepted")
+	defer s.Close()
+	now := time.Now()
+	put := func(sel selector, at time.Time) {
+		t.Helper()
+		m := newMeta(sel, schema.GroupVersionKind{Version: "v1", Kind: "Pod"}, 5, at)
+		if _, _, err := s.replace("id", sel.key(), m, []storedObject{stored(t, "a", "5")}, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	get := func(name string) selector {
+		return selector{Get: true, Version: "v1", Resource: "pods", Namespace: "a", Name: name}
+	}
+	old := now.Add(-40 * 24 * time.Hour)
+	put(get("old"), old)
+	put(get("renewed"), old)
+	put(get("renewed"), now)
+	put(selector{Version: "v1", Resource: "pods"}, old)
+	if err := s.pruneGets(now.Add(-30 * 24 * time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	ms, err := s.metas("id")
+	if err != nil || len(ms) != 2 || ms[0].Selector.Name != "renewed" || ms[1].Selector.Get {
+		t.Fatalf("left: %v %+v", err, ms)
+	}
+}
+
+func TestReplaceHistory(t *testing.T) {
+	e := newEnv(t)
+	s, err := e.cache.selection("id", selector{Version: "v1", Resource: "configmaps"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gvk := schema.GroupVersionKind{Version: "v1", Kind: "ConfigMapList"}
+	set := func(rv uint64, force bool, objs ...string) {
+		t.Helper()
+		var items []runtime.Object
+		for i := 0; i < len(objs); i += 2 {
+			c := configMap("a", objs[i], nil)
+			c.ResourceVersion = objs[i+1]
+			items = append(items, c)
+		}
+		if err := s.replace(gvk, items, rv, force); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set(100, false, "x", "50", "gone", "60", "y", "70")
+	// The first fill is no history: older watches must re-list.
+	if _, _, err := s.subscribe("5", false, false); !apierrors.IsResourceExpired(err) {
+		t.Fatalf("watch from before the first fill: %v", err)
+	}
+	set(200, false, "x", "200", "y", "150")
+	_, first, err := s.subscribe("100", false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, ev := range first {
+		got = append(got, string(ev.typ)+" "+ev.obj.(*corev1.ConfigMap).Name)
+	}
+	if want := []string{"DELETED gone", "MODIFIED y", "MODIFIED x"}; !slices.Equal(got, want) {
+		t.Fatalf("differences %v, want %v", got, want)
+	}
+	// Only a forced list takes the set back, and it starts a new history.
+	set(80, false, "z", "80")
+	if m, _, _ := s.state(); m.RV != 200 {
+		t.Fatalf("older list applied: %d", m.RV)
+	}
+	set(80, true, "z", "80")
+	if m, _, _ := s.state(); m.RV != 80 {
+		t.Fatalf("forced list ignored: %d", m.RV)
+	}
+	if _, _, err := s.subscribe("79", false, false); !apierrors.IsResourceExpired(err) {
+		t.Fatalf("history kept over a restore: %v", err)
+	}
+	if _, _, err := s.subscribe("abc", false, false); !apierrors.IsBadRequest(err) {
+		t.Fatalf("bad resourceVersion: %v", err)
 	}
 }
 
@@ -432,10 +508,10 @@ func TestSelectionHistoryAndSlowWatchers(t *testing.T) {
 		c.ResourceVersion = rv
 		return c
 	}
-	if err := s.replace(schema.GroupVersionKind{Version: "v1", Kind: "ConfigMapList"}, []runtime.Object{cm("x", "5")}, 10); err != nil {
+	if err := s.replace(schema.GroupVersionKind{Version: "v1", Kind: "ConfigMapList"}, []runtime.Object{cm("x", "5")}, 10, false); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.replace(schema.GroupVersionKind{Version: "v1", Kind: "ConfigMapList"}, nil, 9); err != nil {
+	if err := s.replace(schema.GroupVersionKind{Version: "v1", Kind: "ConfigMapList"}, nil, 9, false); err != nil {
 		t.Fatal(err)
 	}
 	if objs, _ := e.store.objects("id", s.key); len(objs) != 1 {
@@ -449,7 +525,7 @@ func TestSelectionHistoryAndSlowWatchers(t *testing.T) {
 	if err := s.apply(watch.Modified, cm("x", "12")); err != nil {
 		t.Fatal(err)
 	}
-	if m, _ := s.snapshot(); m.RV != 14 {
+	if m, _, _ := s.state(); m.RV != 14 {
 		t.Fatalf("stale event applied: %d", m.RV)
 	}
 	if _, _, err := s.subscribe("10", false, false); err == nil {

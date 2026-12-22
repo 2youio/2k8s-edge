@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -178,7 +179,7 @@ func TestTableOfflineIs503(t *testing.T) {
 	e.api.put(pod("default", "p1", "edge-0001", nil))
 	e.expect(http.StatusOK, tok, "/api/v1/namespaces/default/pods")
 	e.tun.set(true)
-	resp, _ := e.get(tok, "/api/v1/namespaces/default/pods", "application/json;as=Table;v=v1;g=meta.k8s.io")
+	resp, _ := e.get(tok, "/api/v1/namespaces/default/pods", "application/json;as=Table;v=v1;g=meta.k8s.io,application/json")
 	if resp.StatusCode != http.StatusServiceUnavailable || resp.Header.Get("Retry-After") == "" {
 		t.Fatalf("table offline: %d %v", resp.StatusCode, resp.Header)
 	}
@@ -733,5 +734,157 @@ func TestOfflineSignal(t *testing.T) {
 	}
 	if got := len(e.api.requests(http.MethodGet, "/")) + len(e.api.requests(http.MethodDelete, "/")); got != n {
 		t.Fatal("went upstream while offline")
+	}
+}
+
+func TestAggregatedAPIAsksJSON(t *testing.T) {
+	e := newEnv(t)
+	tok := e.token("kube-system:a")
+	e.get(tok, "/apis/metrics.k8s.io/v1beta1/nodes", mediaJSON)
+	got := e.api.requests(http.MethodGet, "/apis/metrics.k8s.io")
+	if len(got) != 1 || got[0].accept != mediaJSON {
+		t.Fatalf("upstream requests %+v", got)
+	}
+}
+
+func TestBlockedTunnelIsOffline(t *testing.T) {
+	var blocked atomic.Bool
+	e := newEnv(t, func(c *Config) {
+		c.UpstreamTimeout = 50 * time.Millisecond
+		next := c.Transport
+		c.Transport = roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+			if blocked.Load() {
+				<-r.Context().Done()
+				return nil, r.Context().Err()
+			}
+			return next.RoundTrip(r)
+		})
+	})
+	tok := e.token("kube-system:a")
+	e.api.put(configMap("kube-system", "one", nil))
+	path := "/api/v1/namespaces/kube-system/configmaps"
+	e.expect(http.StatusOK, tok, path)
+	// The limit is on the answer's start, not on a watch's life.
+	w := e.watch(tok, path+"?watch=1")
+	w.next(2 * time.Second)
+	time.Sleep(100 * time.Millisecond)
+	e.api.put(configMap("kube-system", "two", nil))
+	w.next(2 * time.Second)
+	if n := e.api.watchTotal.Load(); n != 1 {
+		t.Fatalf("%d upstream watches", n)
+	}
+	blocked.Store(true)
+	e.expect(http.StatusOK, tok, path)
+}
+
+func TestInitialEventsFromResourceVersion(t *testing.T) {
+	e := newEnv(t)
+	tok := e.token("kube-system:a")
+	e.api.put(configMap("kube-system", "one", nil))
+	path := "/api/v1/namespaces/kube-system/configmaps"
+	var l corev1.ConfigMapList
+	if err := json.Unmarshal(e.expect(http.StatusOK, tok, path), &l); err != nil {
+		t.Fatal(err)
+	}
+	q := "?watch=1&sendInitialEvents=true&resourceVersionMatch=NotOlderThan&resourceVersion=" + l.ResourceVersion
+	w := e.watch(tok, path+q+"&allowWatchBookmarks=true")
+	if ev := w.next(2 * time.Second); ev.Type != "ADDED" {
+		t.Fatalf("initial: %+v", ev)
+	}
+	if ev := w.next(2 * time.Second); eventMeta(t, ev).Annotations[metav1.InitialEventsAnnotationKey] != "true" {
+		t.Fatalf("initial events end: %+v", ev)
+	}
+	w = e.watch(tok, path+q)
+	w.next(2 * time.Second)
+	w.expectNone(100 * time.Millisecond)
+}
+
+func TestRevokedAccess(t *testing.T) {
+	const user = "system:serviceaccount:kube-system:a"
+	e := newEnv(t)
+	tok := e.token("kube-system:a")
+	e.api.put(configMap("kube-system", "one", nil))
+	path := "/api/v1/namespaces/kube-system/configmaps"
+	e.expect(http.StatusOK, tok, path)
+	e.expect(http.StatusOK, tok, path+"/one")
+	e.api.denyFor(user, "list", "/v1/configmaps")
+	e.api.denyFor(user, "get", "/v1/configmaps")
+	// The set is stored, but no upstream watch vouches for it.
+	if w := e.watch(tok, path+"?watch=1"); w.resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("watch: %d", w.resp.StatusCode)
+	}
+	e.expect(http.StatusForbidden, tok, path)
+	e.expect(http.StatusForbidden, tok, path+"/one")
+	e.tun.set(true)
+	e.expect(http.StatusServiceUnavailable, tok, path)
+	e.expect(http.StatusServiceUnavailable, tok, path+"/one")
+}
+
+func TestRefusedTokenIsForgotten(t *testing.T) {
+	t.Run("by the upstream watch", func(t *testing.T) { testRefusedToken(t, false) })
+	t.Run("by its own request", func(t *testing.T) { testRefusedToken(t, true) })
+}
+
+func testRefusedToken(t *testing.T, deadAsks bool) {
+	const user = "system:serviceaccount:kube-system:a"
+	e := newEnv(t)
+	live := e.token("kube-system:a")
+	// A second pod's token, the latest of the ServiceAccount.
+	dead := jwt(map[string]any{"sub": user, "exp": time.Now().Add(2 * time.Hour).Unix()})
+	accept := func(tok, user string) {
+		e.api.mu.Lock()
+		defer e.api.mu.Unlock()
+		e.api.users[tok] = user
+	}
+	accept(dead, user)
+	e.api.put(configMap("kube-system", "one", nil))
+	path := "/api/v1/namespaces/kube-system/configmaps"
+	w := e.watch(live, path+"?watch=1")
+	w.next(2 * time.Second)
+	e.waitWatches(1)
+	e.expect(http.StatusOK, dead, path)
+	accept(dead, "") // its pod is deleted
+	if deadAsks {
+		e.expect(http.StatusUnauthorized, dead, path)
+	}
+	e.tun.set(true)
+	e.tun.set(false)
+	if ev := w.next(2 * time.Second); ev.Type != "ERROR" || !bytes.Contains(ev.Object.Raw, []byte(`"code":401`)) {
+		t.Fatalf("want 401 ERROR, got %s %s", ev.Type, ev.Object.Raw)
+	}
+	// The live pod reconnects and its token takes over.
+	w = e.watch(live, path+"?watch=1")
+	w.next(2 * time.Second)
+	e.waitWatches(1)
+	e.api.put(configMap("kube-system", "two", nil))
+	if ev := w.next(2 * time.Second); eventMeta(t, ev).Name != "two" {
+		t.Fatalf("event: %+v", ev)
+	}
+	e.tun.set(true)
+	e.expect(http.StatusServiceUnavailable, dead, path)
+	e.expect(http.StatusOK, live, path)
+}
+
+func TestRestoredClusterReplacesNewerSet(t *testing.T) {
+	e := newEnv(t)
+	tok := e.token("kube-system:a")
+	path := "/api/v1/namespaces/kube-system/configmaps"
+	for i := range 5 {
+		e.api.put(configMap("kube-system", "lost", map[string]string{"i": strconv.Itoa(i)}))
+	}
+	w := e.watch(tok, path+"?watch=1")
+	w.next(2 * time.Second)
+	e.waitWatches(1)
+	e.tun.set(true)
+	e.api.restore(50)
+	e.api.put(configMap("kube-system", "kept", nil))
+	e.tun.set(false)
+	got := map[string]string{}
+	for range 2 {
+		ev := w.next(2 * time.Second)
+		got[eventMeta(t, ev).Name] = ev.Type
+	}
+	if got["lost"] != "DELETED" || got["kept"] != "ADDED" {
+		t.Fatalf("after restore: %v", got)
 	}
 }

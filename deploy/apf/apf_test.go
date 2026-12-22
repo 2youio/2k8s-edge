@@ -48,8 +48,9 @@ func TestFlowSchemaManifest(t *testing.T) {
 	if fs.Spec.PriorityLevelConfiguration.Name != pl.Name || pl.Spec.Type != flowcontrolv1.PriorityLevelEnablementLimited {
 		t.Fatalf("FlowSchema points at %q, level %q is %s", fs.Spec.PriorityLevelConfiguration.Name, pl.Name, pl.Spec.Type)
 	}
-	// Must win over the built-in service-accounts schema (9000), not over system-nodes (500).
-	if p := fs.Spec.MatchingPrecedence; p <= 500 || p >= 9000 {
+	// Must win over the built-in kube-system-service-accounts (900), not over
+	// kube-controller-manager and kube-scheduler (800).
+	if p := fs.Spec.MatchingPrecedence; p <= 800 || p >= 900 {
 		t.Fatalf("matchingPrecedence %d", p)
 	}
 	want := map[string]bool{"kube-proxy-edge": true, "coredns-edge": true, "calico-node-edge": true}

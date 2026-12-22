@@ -28,7 +28,7 @@ func (c *Cache) serveRead(w http.ResponseWriter, r *http.Request, cl *client, re
 			q.Set(k, v)
 		}
 	}
-	answer, err := c.fetch(r.Context(), cl, sel.path(), q)
+	answer, err := c.fetch(r.Context(), cl, sel, q)
 	switch {
 	case err == nil:
 		if serr := c.storeRead(cl.id, sel, answer); serr != nil {
@@ -44,8 +44,8 @@ func (c *Cache) serveRead(w http.ResponseWriter, r *http.Request, cl *client, re
 			answer, err = c.objectAnswer(cl, req, answer)
 		}
 	case !isOffline(err):
-		if sel.Get && cl.known && apierrors.IsNotFound(err) {
-			if derr := c.cfg.Store.drop(string(cl.id), sel.key()); derr != nil {
+		if cl.known && (apierrors.IsForbidden(err) || (sel.Get && apierrors.IsNotFound(err))) {
+			if derr := c.dropRead(cl.id, sel, err); derr != nil {
 				c.cfg.Logf("cache: dropping %s: %v", sel.path(), derr)
 			}
 		}
@@ -64,6 +64,18 @@ func (c *Cache) serveRead(w http.ResponseWriter, r *http.Request, cl *client, re
 	}
 }
 
+// dropRead removes what is stored for sel after the apiserver's refusal err.
+func (c *Cache) dropRead(id Identity, sel selector, err error) error {
+	if sel.Get {
+		return c.cfg.Store.drop(string(id), sel.key())
+	}
+	s, serr := c.selection(id, sel)
+	if serr == nil {
+		s.refuse(err)
+	}
+	return serr
+}
+
 // storeRead stores an online answer under the client's identity.
 func (c *Cache) storeRead(id Identity, sel selector, obj runtime.Object) error {
 	if !sel.Get {
@@ -71,7 +83,7 @@ func (c *Cache) storeRead(id Identity, sel selector, obj runtime.Object) error {
 		if err != nil {
 			return err
 		}
-		return c.storeList(s, obj)
+		return c.storeList(s, obj, false)
 	}
 	rv, err := objectRV(obj)
 	if err != nil {
@@ -81,8 +93,8 @@ func (c *Cache) storeRead(id Identity, sel selector, obj runtime.Object) error {
 	if err != nil {
 		return err
 	}
-	m := newMeta(sel, obj.GetObjectKind().GroupVersionKind(), rv)
-	_, _, err = c.cfg.Store.replace(string(id), sel.key(), m, []storedObject{o})
+	m := newMeta(sel, obj.GetObjectKind().GroupVersionKind(), rv, c.now())
+	_, _, err = c.cfg.Store.replace(string(id), sel.key(), m, []storedObject{o}, false)
 	return err
 }
 
@@ -256,7 +268,7 @@ func (c *Cache) serveWatch(w http.ResponseWriter, r *http.Request, cl *client, r
 		return
 	}
 	defer s.unsubscribe(wch)
-	m, _ := s.snapshot()
+	m, _, _ := s.state()
 	itemKind := itemGVK(m.gvk())
 	info, _ := serializerFor(req.target.mediaType)
 	fw := info.StreamSerializer.Framer.NewFrameWriter(w)
@@ -316,15 +328,21 @@ func (c *Cache) openWatch(r *http.Request, cl *client, req *request) (*selection
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	if _, stored := s.snapshot(); !stored {
-		err = c.relist(r.Context(), cl, s)
-	} else if !cl.known {
-		// The set is there; the apiserver only has to accept the new token.
+	if _, stored, live := s.state(); !stored {
+		err = c.relist(r.Context(), cl, s, false)
+	} else if !cl.known || !live {
+		// The set is there; the apiserver only has to authorize the client.
 		q := s.sel.query()
 		q.Set("limit", "1")
-		_, err = c.fetch(r.Context(), cl, s.sel.path(), q)
+		_, err = c.fetch(r.Context(), cl, s.sel, q)
+		if cl.known && isOffline(err) {
+			err = nil
+		}
 	}
 	if err != nil {
+		if apierrors.IsForbidden(err) {
+			s.refuse(err)
+		}
 		return nil, nil, nil, err
 	}
 	c.remember(cl)
@@ -332,7 +350,7 @@ func (c *Cache) openWatch(r *http.Request, cl *client, req *request) (*selection
 	var tooNew errTooNew
 	if errors.As(err, &tooNew) {
 		// The client saw a newer resourceVersion elsewhere: catch up by a list.
-		if c.relist(r.Context(), cl, s) == nil {
+		if c.relist(r.Context(), cl, s, false) == nil {
 			wch, first, err = s.subscribe(req.rv, req.bookmarks, req.initial)
 		}
 		if errors.As(err, &tooNew) {

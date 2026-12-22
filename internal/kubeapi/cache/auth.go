@@ -7,9 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
-	"os"
 	"strings"
-	"sync"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -44,9 +42,9 @@ func (c *Cache) authenticate(r *http.Request) (*client, error) {
 			return &client{id: Identity(cn), known: true}, nil
 		}
 	}
-	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	auth, token, _ := strings.Cut(r.Header.Get("Authorization"), " ")
 	token = strings.TrimSpace(token)
-	if !ok || token == "" {
+	if !strings.EqualFold(auth, "Bearer") || token == "" {
 		return nil, errUnauthenticated
 	}
 	sum := sha256.Sum256([]byte(token))
@@ -55,16 +53,11 @@ func (c *Cache) authenticate(r *http.Request) (*client, error) {
 	if !cl.expiry.IsZero() && !c.now().Before(cl.expiry) {
 		return cl, nil
 	}
-	c.mu.Lock()
-	_, cl.known = c.tokens[cl.tokenHash]
-	c.mu.Unlock()
-	if !cl.known {
-		rec, found, err := c.cfg.Store.token(cl.tokenHash)
-		if err != nil {
-			return nil, err
-		}
-		cl.known = found && rec.Identity == string(cl.id)
+	rec, found, err := c.cfg.Store.token(cl.tokenHash)
+	if err != nil {
+		return nil, err
 	}
+	cl.known = found && rec.Identity == string(cl.id)
 	if cl.known {
 		c.remember(cl)
 	}
@@ -83,13 +76,25 @@ func (c *Cache) accepted(cl *client) {
 	c.remember(cl)
 }
 
+// refused forgets a token the apiserver no longer accepts, as a deleted pod's.
+func (c *Cache) refused(cl *client) {
+	if cl.kubelet() || !cl.known {
+		return
+	}
+	if err := c.cfg.Store.dropToken(cl.tokenHash); err != nil {
+		c.cfg.Logf("cache: forgetting token of %s: %v", cl.id, err)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if cur := c.creds[cl.id]; cur != nil && cur.tokenHash == cl.tokenHash {
+		delete(c.creds, cl.id)
+	}
+}
+
 // remember keeps cl's token as its identity's upstream credential.
 func (c *Cache) remember(cl *client) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if !cl.kubelet() {
-		c.tokens[cl.tokenHash] = struct{}{}
-	}
 	if prev, ok := c.creds[cl.id]; !ok || prev.kubelet() || !cl.expiry.Before(prev.expiry) {
 		c.creds[cl.id] = cl
 	}
@@ -132,54 +137,14 @@ func tokenIdentity(token, hash string) (Identity, time.Time) {
 	return Identity("jwt:" + claims.Iss + "#" + claims.Sub), exp
 }
 
-// CertFile is the kubelet's client certificate and key in one PEM file
-// (kubelet-client-current.pem), reloaded when the kubelet rotates it.
-type CertFile struct {
-	path string
-	mu   sync.Mutex
-	mod  time.Time
-	size int64
-	cert *tls.Certificate
-}
-
-// NewCertFile returns a CertFile reading path.
-func NewCertFile(path string) *CertFile {
-	return &CertFile{path: path}
-}
-
-// Certificate returns the current certificate, reading the file again when it changed.
-func (f *CertFile) Certificate() (*tls.Certificate, error) {
-	st, err := os.Stat(f.path)
-	if err != nil {
-		return nil, err
+// CommonName returns the subject of the certificate load returns: with the
+// kubelet's, its user (system:node:<name>), for Config.KubeletName.
+func CommonName(load func() (*tls.Certificate, error)) func() (string, error) {
+	return func() (string, error) {
+		cert, err := load()
+		if err != nil {
+			return "", err
+		}
+		return cert.Leaf.Subject.CommonName, nil
 	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.cert != nil && st.ModTime().Equal(f.mod) && st.Size() == f.size {
-		return f.cert, nil
-	}
-	data, err := os.ReadFile(f.path)
-	if err != nil {
-		return nil, err
-	}
-	cert, err := tls.X509KeyPair(data, data)
-	if err != nil {
-		return nil, err
-	}
-	f.cert, f.mod, f.size = &cert, st.ModTime(), st.Size()
-	return f.cert, nil
-}
-
-// GetClientCertificate serves as tls.Config.GetClientCertificate upstream.
-func (f *CertFile) GetClientCertificate(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
-	return f.Certificate()
-}
-
-// CommonName is the certificate's subject, the kubelet's user (system:node:<name>).
-func (f *CertFile) CommonName() (string, error) {
-	cert, err := f.Certificate()
-	if err != nil {
-		return "", err
-	}
-	return cert.Leaf.Subject.CommonName, nil
 }

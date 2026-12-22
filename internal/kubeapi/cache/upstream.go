@@ -62,29 +62,50 @@ func (s selector) query() url.Values {
 	return q
 }
 
-// upstream sends a GET with cl's credentials. Transport failures are
-// errOffline, answers other than 200 API errors.
-func (c *Cache) upstream(ctx context.Context, cl *client, path string, q url.Values) (*http.Response, error) {
+// upstream gets sel with cl's credentials. Failing to reach the apiserver
+// within UpstreamTimeout is errOffline, answers other than 200 API errors.
+func (c *Cache) upstream(ctx context.Context, cl *client, sel selector, q url.Values) (*http.Response, error) {
 	if c.offline() {
 		return nil, errOffline{errors.New("tunnel down")}
 	}
-	u := c.cfg.Server.JoinPath(path)
+	ctx, cancel := context.WithCancel(ctx)
+	u := c.cfg.Server.JoinPath(sel.path())
 	u.RawQuery = q.Encode()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
+		cancel()
 		return nil, err
 	}
-	req.Header.Set("Accept", storageAccept)
+	accept := storageAccept
+	if !scheme.IsVersionRegistered(sel.gvr().GroupVersion()) {
+		accept = mediaJSON // an aggregated API may have a protobuf unknown here
+	}
+	req.Header.Set("Accept", accept)
 	req.Header.Set("User-Agent", userAgent)
+	timer := time.AfterFunc(c.cfg.UpstreamTimeout, cancel)
 	resp, err := c.send(cl, req)
+	timer.Stop()
 	if err != nil {
+		cancel()
 		return nil, errOffline{err}
 	}
+	resp.Body = cancelBody{resp.Body, cancel}
 	if resp.StatusCode != http.StatusOK {
 		defer resp.Body.Close()
 		return nil, statusError(resp)
 	}
 	return resp, nil
+}
+
+// cancelBody releases its request's context when closed.
+type cancelBody struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (b cancelBody) Close() error {
+	defer b.cancel()
+	return b.ReadCloser.Close()
 }
 
 // statusError turns a non-200 answer into an API error.
@@ -100,8 +121,8 @@ func statusError(resp *http.Response) error {
 }
 
 // fetch gets and decodes an upstream answer.
-func (c *Cache) fetch(ctx context.Context, cl *client, path string, q url.Values) (runtime.Object, error) {
-	resp, err := c.upstream(ctx, cl, path, q)
+func (c *Cache) fetch(ctx context.Context, cl *client, sel selector, q url.Values) (runtime.Object, error) {
+	resp, err := c.upstream(ctx, cl, sel, q)
 	if err != nil {
 		return nil, err
 	}
@@ -113,17 +134,18 @@ func (c *Cache) fetch(ctx context.Context, cl *client, path string, q url.Values
 	return decode(data)
 }
 
-// relist lists a list selection upstream and replaces its stored set.
-func (c *Cache) relist(ctx context.Context, cl *client, s *selection) error {
-	obj, err := c.fetch(ctx, cl, s.sel.path(), s.sel.query())
+// relist lists a list selection upstream and replaces its stored set, when
+// forced even by one with an older resourceVersion.
+func (c *Cache) relist(ctx context.Context, cl *client, s *selection, force bool) error {
+	obj, err := c.fetch(ctx, cl, s.sel, s.sel.query())
 	if err != nil {
 		return err
 	}
-	return c.storeList(s, obj)
+	return c.storeList(s, obj, force)
 }
 
 // storeList replaces s's set with a list answer.
-func (c *Cache) storeList(s *selection, list runtime.Object) error {
+func (c *Cache) storeList(s *selection, list runtime.Object, force bool) error {
 	items, rvs, err := listItems(list)
 	if err != nil {
 		return err
@@ -132,11 +154,11 @@ func (c *Cache) storeList(s *selection, list runtime.Object) error {
 	if err != nil {
 		return fmt.Errorf("list resourceVersion %q: %w", rvs, err)
 	}
-	return s.replace(list.GetObjectKind().GroupVersionKind(), items, rv)
+	return s.replace(list.GetObjectKind().GroupVersionKind(), items, rv, force)
 }
 
 // reflect keeps s current from one upstream watch until ctx ends: it resumes
-// from the set's resourceVersion and re-lists only on 410 Gone.
+// from the set's resourceVersion and re-lists only when that is refused.
 func (c *Cache) reflect(ctx context.Context, s *selection) {
 	backoff := c.cfg.MinBackoff
 	for {
@@ -147,8 +169,9 @@ func (c *Cache) reflect(ctx context.Context, s *selection) {
 		}
 		if err != nil {
 			c.cfg.Logf("cache: watch %s for %s: %v", s.sel.path(), s.id, err)
-			if apierrors.IsForbidden(err) {
-				s.fail(statusObject(err))
+			if apierrors.IsForbidden(err) || apierrors.IsUnauthorized(err) {
+				s.refuse(err)
+				return
 			}
 		}
 		// A watch that held was not a failed attempt.
@@ -167,28 +190,27 @@ func (c *Cache) reflect(ctx context.Context, s *selection) {
 func (c *Cache) reflectOnce(ctx context.Context, s *selection) error {
 	cl := c.credential(s.id)
 	if cl == nil {
-		return errors.New("no credential")
+		return apierrors.NewUnauthorized("the apiserver no longer accepts the client's token")
 	}
-	m, stored := s.snapshot()
-	if !stored {
-		return c.relist(ctx, cl, s)
-	}
-	err := c.watchUpstream(ctx, cl, s, m)
-	if apierrors.IsGone(err) || apierrors.IsResourceExpired(err) {
+	err := c.watchUpstream(ctx, cl, s)
+	// Too large: the apiserver's store went back, as after a restore.
+	if apierrors.IsGone(err) || apierrors.IsResourceExpired(err) ||
+		apierrors.HasStatusCause(err, metav1.CauseTypeResourceVersionTooLarge) {
 		c.cfg.Logf("cache: %s for %s: %v; re-listing", s.sel.path(), s.id, err)
-		return c.relist(ctx, cl, s)
+		return c.relist(ctx, cl, s, true)
 	}
 	return err
 }
 
 // watchUpstream applies one upstream watch stream to s until it ends.
-func (c *Cache) watchUpstream(ctx context.Context, cl *client, s *selection, m selMeta) error {
-	q := m.Selector.query()
+func (c *Cache) watchUpstream(ctx context.Context, cl *client, s *selection) error {
+	m, _, _ := s.state()
+	q := s.sel.query()
 	q.Set("watch", "true")
 	q.Set("allowWatchBookmarks", "true")
 	q.Set("resourceVersion", strconv.FormatUint(m.RV, 10))
 	q.Set("timeoutSeconds", strconv.Itoa(300+rand.N(300)))
-	resp, err := c.upstream(ctx, cl, m.Selector.path(), q)
+	resp, err := c.upstream(ctx, cl, s.sel, q)
 	if err != nil {
 		return err
 	}

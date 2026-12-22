@@ -154,6 +154,14 @@ func (f *fakeAPI) compact() {
 	f.compacted = f.rv
 }
 
+// restore empties the cluster and takes it back to resourceVersion rv.
+func (f *fakeAPI) restore(rv uint64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.rv, f.compacted, f.log = rv, 0, nil
+	f.objs = map[string]map[string]runtime.Object{}
+}
+
 // bookmark sends a bookmark at the current resourceVersion to watches that allow them.
 func (f *fakeAPI) bookmark() {
 	f.mu.Lock()
@@ -386,8 +394,14 @@ func (f *fakeAPI) serveWatch(w http.ResponseWriter, r *http.Request, fp fakePath
 	fs, _ := fields.ParseSelector(q.Get("fieldSelector"))
 	bookmarks := q.Get("allowWatchBookmarks") == "true"
 	f.mu.Lock()
-	expired := from < f.compacted
+	expired, tooLarge := from < f.compacted, from > f.rv
 	f.mu.Unlock()
+	if tooLarge {
+		err := apierrors.NewTimeoutError("Too large resource version", 1)
+		err.ErrStatus.Details.Causes = []metav1.StatusCause{{Type: metav1.CauseTypeResourceVersionTooLarge}}
+		f.status(w, r, err)
+		return
+	}
 	gone := apierrors.NewResourceExpired(fmt.Sprintf("too old resource version: %d", from))
 	if expired && !f.goneAsEvent {
 		f.status(w, r, gone)
@@ -408,6 +422,7 @@ func (f *fakeAPI) serveWatch(w http.ResponseWriter, r *http.Request, fp fakePath
 	info, _ := serializerFor(mt)
 	w.Header().Set("Content-Type", target{mediaType: mt}.contentType(verbWatch))
 	w.WriteHeader(http.StatusOK)
+	w.(http.Flusher).Flush()
 	fw := info.StreamSerializer.Framer.NewFrameWriter(w)
 	send := func(typ watch.EventType, obj runtime.Object) bool {
 		raw, err := encode(obj, mt)
@@ -491,7 +506,7 @@ func (t *tunnel) RoundTrip(r *http.Request) (*http.Response, error) {
 		t.forget(&cancel)
 		return nil, err
 	}
-	resp.Body = &tunnelBody{ReadCloser: resp.Body, done: func() { t.forget(&cancel) }}
+	resp.Body = &tunnelBody{ReadCloser: resp.Body, ctx: ctx, done: func() { t.forget(&cancel) }}
 	return resp, nil
 }
 
@@ -531,7 +546,17 @@ func (t *tunnel) with(header http.Header) http.RoundTripper {
 
 type tunnelBody struct {
 	io.ReadCloser
+	ctx  context.Context
 	done func()
+}
+
+// Read delivers nothing once the tunnel is cut, whatever is still in flight.
+func (b *tunnelBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if b.ctx.Err() != nil {
+		return 0, b.ctx.Err()
+	}
+	return n, err
 }
 
 func (b *tunnelBody) Close() error {

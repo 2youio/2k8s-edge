@@ -172,9 +172,10 @@ func parseQuery(req *request, q url.Values) bool {
 		req.verb = verbList
 	}
 	req.rv, req.bookmarks = opts.ResourceVersion, opts.AllowWatchBookmarks
-	req.initial = opts.SendInitialEvents != nil && *opts.SendInitialEvents
-	if req.initial && req.verb != verbWatch {
-		return false
+	if opts.SendInitialEvents != nil {
+		if req.initial = *opts.SendInitialEvents; !req.initial || req.verb != verbWatch {
+			return false
+		}
 	}
 	if opts.TimeoutSeconds != nil {
 		req.timeout = time.Duration(*opts.TimeoutSeconds) * time.Second
@@ -215,7 +216,9 @@ func negotiate(accept, verb string, isBuiltin bool) (target, bool) {
 		default:
 			continue
 		}
-		if as := rng.Params["as"]; as != "" {
+		if as := rng.Params["as"]; as == "Table" {
+			return target{}, false // kubectl's columns, with plain JSON as a fallback
+		} else if as != "" {
 			gv := schema.GroupVersion{Group: rng.Params["g"], Version: rng.Params["v"]}
 			if as != metaKind(verb) || gv.Group != metav1.GroupName || (gv.Version != "v1" && gv.Version != "v1beta1") {
 				continue
