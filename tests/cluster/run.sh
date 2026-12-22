@@ -380,8 +380,8 @@ metadata:
   name: bootstrap-token-$token_id
 type: bootstrap.kubernetes.io/token
 stringData:
-  token-id: $token_id
-  token-secret: $token_secret
+  token-id: "$token_id"
+  token-secret: "$token_secret"
   usage-bootstrap-authentication: "true"
   auth-extra-groups: system:bootstrappers:2k8s-edge
   expiration: "$expiration"
