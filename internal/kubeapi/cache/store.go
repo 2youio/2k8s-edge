@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"time"
 
 	bolt "go.etcd.io/bbolt"
@@ -15,7 +16,6 @@ var (
 	bucketTokens  = []byte("tokens")
 	bucketIDs     = []byte("ids")
 	bucketObjects = []byte("o")
-	bucketRVs     = []byte("v")
 	keyMeta       = []byte("meta")
 )
 
@@ -43,6 +43,11 @@ type selMeta struct {
 
 func (m selMeta) gvk() schema.GroupVersionKind {
 	return schema.FromAPIVersionAndKind(m.APIVersion, m.Kind)
+}
+
+func newMeta(s selector, gvk schema.GroupVersionKind, rv uint64) selMeta {
+	apiVersion, kind := gvk.ToAPIVersionAndKind()
+	return selMeta{Selector: s, RV: rv, APIVersion: apiVersion, Kind: kind}
 }
 
 type storedObject struct {
@@ -124,21 +129,37 @@ func (s *Store) putToken(hash string, rec tokenRecord, now time.Time) error {
 	})
 }
 
-// selBucket returns the selection's bucket, creating it when create is set.
-func selBucket(tx *bolt.Tx, id, key string, create bool) (*bolt.Bucket, error) {
-	ids := tx.Bucket(bucketIDs)
-	if !create {
-		idb := ids.Bucket([]byte(id))
-		if idb == nil {
-			return nil, nil
-		}
-		return idb.Bucket([]byte(key)), nil
+// selBucket returns the selection's bucket, nil when it is not stored.
+func selBucket(tx *bolt.Tx, id, key string) *bolt.Bucket {
+	idb := tx.Bucket(bucketIDs).Bucket([]byte(id))
+	if idb == nil {
+		return nil
 	}
-	idb, err := ids.CreateBucketIfNotExists([]byte(id))
+	return idb.Bucket([]byte(key))
+}
+
+// createSelBucket returns the selection's bucket and its objects bucket.
+func createSelBucket(tx *bolt.Tx, id, key string) (b, objects *bolt.Bucket, err error) {
+	idb, err := tx.Bucket(bucketIDs).CreateBucketIfNotExists([]byte(id))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return idb.CreateBucketIfNotExists([]byte(key))
+	if b, err = idb.CreateBucketIfNotExists([]byte(key)); err != nil {
+		return nil, nil, err
+	}
+	objects, err = b.CreateBucketIfNotExists(bucketObjects)
+	return b, objects, err
+}
+
+// record is the stored form of an object: its resourceVersion, NUL, its encoding.
+func (o storedObject) record() []byte {
+	return slices.Concat([]byte(o.RV), []byte{0}, o.Data)
+}
+
+// readRecord copies a record out of the transaction.
+func readRecord(k, v []byte) storedObject {
+	rv, data, _ := bytes.Cut(v, []byte{0})
+	return storedObject{Key: string(k), RV: string(rv), Data: bytes.Clone(data)}
 }
 
 func readMeta(b *bolt.Bucket) (selMeta, error) {
@@ -162,7 +183,7 @@ func (s *Store) meta(id, key string) (selMeta, bool, error) {
 	var m selMeta
 	var found bool
 	err := s.db.View(func(tx *bolt.Tx) error {
-		b, _ := selBucket(tx, id, key, false)
+		b := selBucket(tx, id, key)
 		if b == nil {
 			return nil
 		}
@@ -198,16 +219,12 @@ func (s *Store) metas(id string) ([]selMeta, error) {
 func (s *Store) objects(id, key string) ([]storedObject, error) {
 	var out []storedObject
 	err := s.db.View(func(tx *bolt.Tx) error {
-		b, _ := selBucket(tx, id, key, false)
+		b := selBucket(tx, id, key)
 		if b == nil {
 			return nil
 		}
-		ob, rb := b.Bucket(bucketObjects), b.Bucket(bucketRVs)
-		if ob == nil {
-			return nil
-		}
-		return ob.ForEach(func(k, v []byte) error {
-			out = append(out, storedObject{Key: string(k), RV: string(rb.Get(k)), Data: bytes.Clone(v)})
+		return b.Bucket(bucketObjects).ForEach(func(k, v []byte) error {
+			out = append(out, readRecord(k, v))
 			return nil
 		})
 	})
@@ -219,109 +236,85 @@ func (s *Store) object(id, key, objKey string) (storedObject, bool, error) {
 	var o storedObject
 	var found bool
 	err := s.db.View(func(tx *bolt.Tx) error {
-		b, _ := selBucket(tx, id, key, false)
-		if b == nil || b.Bucket(bucketObjects) == nil {
+		b := selBucket(tx, id, key)
+		if b == nil {
 			return nil
 		}
-		v := b.Bucket(bucketObjects).Get([]byte(objKey))
-		if v == nil {
-			return nil
+		if v := b.Bucket(bucketObjects).Get([]byte(objKey)); v != nil {
+			o, found = readRecord([]byte(objKey), v), true
 		}
-		found = true
-		o = storedObject{Key: objKey, RV: string(b.Bucket(bucketRVs).Get([]byte(objKey))), Data: bytes.Clone(v)}
 		return nil
 	})
 	return o, found, err
 }
 
-// replace makes objs the selection's whole set in one transaction and returns
-// the differences to the set it held.
-func (s *Store) replace(id, key string, m selMeta, objs []storedObject) ([]change, error) {
+// replace makes objs, current at m.RV, the selection's whole set in one
+// transaction and returns the differences; false if the set is as new already.
+func (s *Store) replace(id, key string, m selMeta, objs []storedObject) ([]change, bool, error) {
+	if have, found, err := s.meta(id, key); err != nil || (found && m.RV <= have.RV) {
+		return nil, false, err
+	}
 	var changes []change
+	replaced := false
 	err := s.db.Update(func(tx *bolt.Tx) error {
-		changes = nil
-		b, err := selBucket(tx, id, key, true)
+		b, ob, err := createSelBucket(tx, id, key)
 		if err != nil {
 			return err
 		}
-		old := map[string]storedObject{}
-		if ob, rb := b.Bucket(bucketObjects), b.Bucket(bucketRVs); ob != nil {
-			err := ob.ForEach(func(k, v []byte) error {
-				old[string(k)] = storedObject{Key: string(k), RV: string(rb.Get(k)), Data: bytes.Clone(v)}
-				return nil
-			})
-			if err != nil {
-				return err
-			}
-			if err := b.DeleteBucket(bucketObjects); err != nil {
-				return err
-			}
-			if err := b.DeleteBucket(bucketRVs); err != nil {
+		if b.Get(keyMeta) != nil {
+			if have, err := readMeta(b); err != nil || m.RV <= have.RV {
 				return err
 			}
 		}
-		ob, err := b.CreateBucket(bucketObjects)
-		if err != nil {
-			return err
-		}
-		rb, err := b.CreateBucket(bucketRVs)
-		if err != nil {
-			return err
-		}
+		keep := make(map[string]struct{}, len(objs))
 		for _, o := range objs {
-			if err := ob.Put([]byte(o.Key), o.Data); err != nil {
+			keep[o.Key] = struct{}{}
+			old := ob.Get([]byte(o.Key))
+			typ := watch.Added
+			if old != nil {
+				if rv, _, _ := bytes.Cut(old, []byte{0}); string(rv) == o.RV {
+					continue
+				}
+				typ = watch.Modified
+			}
+			changes = append(changes, change{Type: typ, Obj: o})
+		}
+		err = ob.ForEach(func(k, v []byte) error {
+			if _, ok := keep[string(k)]; !ok {
+				changes = append(changes, change{Type: watch.Deleted, Obj: readRecord(k, v)})
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		for _, ch := range changes {
+			if err := applyChange(ob, ch); err != nil {
 				return err
 			}
-			if err := rb.Put([]byte(o.Key), []byte(o.RV)); err != nil {
-				return err
-			}
-			prev, had := old[o.Key]
-			delete(old, o.Key)
-			switch {
-			case !had:
-				changes = append(changes, change{Type: watch.Added, Obj: o})
-			case prev.RV != o.RV:
-				changes = append(changes, change{Type: watch.Modified, Obj: o})
-			}
 		}
-		for _, o := range old {
-			changes = append(changes, change{Type: watch.Deleted, Obj: o})
-		}
+		replaced = true
 		return writeMeta(b, m)
 	})
-	return changes, err
+	return changes, replaced, err
+}
+
+func applyChange(ob *bolt.Bucket, ch change) error {
+	if ch.Type == watch.Deleted {
+		return ob.Delete([]byte(ch.Obj.Key))
+	}
+	return ob.Put([]byte(ch.Obj.Key), ch.Obj.record())
 }
 
 // apply stores one watch event and the selection's new meta.
-func (s *Store) apply(id, key string, m selMeta, typ watch.EventType, o storedObject) error {
+func (s *Store) apply(id, key string, m selMeta, ch change) error {
 	return s.db.Update(func(tx *bolt.Tx) error {
-		b, err := selBucket(tx, id, key, true)
+		b, ob, err := createSelBucket(tx, id, key)
 		if err != nil {
 			return err
 		}
-		ob, err := b.CreateBucketIfNotExists(bucketObjects)
-		if err != nil {
+		if err := applyChange(ob, ch); err != nil {
 			return err
-		}
-		rb, err := b.CreateBucketIfNotExists(bucketRVs)
-		if err != nil {
-			return err
-		}
-		switch typ {
-		case watch.Added, watch.Modified:
-			if err := ob.Put([]byte(o.Key), o.Data); err != nil {
-				return err
-			}
-			if err := rb.Put([]byte(o.Key), []byte(o.RV)); err != nil {
-				return err
-			}
-		case watch.Deleted:
-			if err := ob.Delete([]byte(o.Key)); err != nil {
-				return err
-			}
-			if err := rb.Delete([]byte(o.Key)); err != nil {
-				return err
-			}
 		}
 		return writeMeta(b, m)
 	})
@@ -330,9 +323,9 @@ func (s *Store) apply(id, key string, m selMeta, typ watch.EventType, o storedOb
 // setMeta updates a stored selection's meta, as on a bookmark.
 func (s *Store) setMeta(id, key string, m selMeta) error {
 	return s.db.Update(func(tx *bolt.Tx) error {
-		b, err := selBucket(tx, id, key, false)
-		if err != nil || b == nil {
-			return err
+		b := selBucket(tx, id, key)
+		if b == nil {
+			return nil
 		}
 		return writeMeta(b, m)
 	})
@@ -341,10 +334,9 @@ func (s *Store) setMeta(id, key string, m selMeta) error {
 // drop removes a selection, as when its object is gone.
 func (s *Store) drop(id, key string) error {
 	return s.db.Update(func(tx *bolt.Tx) error {
-		idb := tx.Bucket(bucketIDs).Bucket([]byte(id))
-		if idb == nil || idb.Bucket([]byte(key)) == nil {
+		if selBucket(tx, id, key) == nil {
 			return nil
 		}
-		return idb.DeleteBucket([]byte(key))
+		return tx.Bucket(bucketIDs).Bucket([]byte(id)).DeleteBucket([]byte(key))
 	})
 }

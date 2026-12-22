@@ -25,7 +25,6 @@ import (
 )
 
 const (
-	acceptClientGo = mediaProto + ", " + mediaJSON
 	acceptMetaList = "application/json;as=PartialObjectMetadataList;g=meta.k8s.io;v=v1"
 )
 
@@ -50,7 +49,7 @@ func TestListJSONAndProtobufOnlineAndOffline(t *testing.T) {
 		if len(l.Items) != 2 || l.Items[0].Name != "one" || l.Items[0].Data["k"] != "v" {
 			t.Fatalf("%s: protobuf list = %+v", phase, l.Items)
 		}
-		resp, body := e.get(tok, "/api/v1/namespaces/kube-system/configmaps", acceptClientGo)
+		resp, body := e.get(tok, "/api/v1/namespaces/kube-system/configmaps", storageAccept)
 		if ct := resp.Header.Get("Content-Type"); ct != mediaProto {
 			t.Fatalf("%s: content type %q", phase, ct)
 		}
@@ -106,7 +105,7 @@ func TestCustomResourceJSON(t *testing.T) {
 	pool.Object["spec"] = map[string]any{"cidr": "10.1.0.0/16"}
 	e.api.put(pool)
 	for _, phase := range []string{"online", "offline"} {
-		resp, body := e.get(tok, "/apis/crd.projectcalico.org/v1/ippools", acceptClientGo)
+		resp, body := e.get(tok, "/apis/crd.projectcalico.org/v1/ippools", storageAccept)
 		if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != mediaJSON {
 			t.Fatalf("%s: %d %q %s", phase, resp.StatusCode, resp.Header.Get("Content-Type"), body)
 		}
@@ -119,7 +118,9 @@ func TestCustomResourceJSON(t *testing.T) {
 		if err := json.Unmarshal(body, &l); err != nil || l.Kind != "IPPoolList" || len(l.Items) != 1 || l.Items[0].Spec.CIDR != "10.1.0.0/16" {
 			t.Fatalf("%s: %v %s", phase, err, body)
 		}
-		if resp, _ := e.get(tok, "/apis/crd.projectcalico.org/v1/ippools", mediaProto); resp.StatusCode != http.StatusNotAcceptable {
+		// The apiserver refuses protobuf-only requests for custom resources.
+		want := map[string]int{"online": http.StatusNotAcceptable, "offline": http.StatusServiceUnavailable}[phase]
+		if resp, _ := e.get(tok, "/apis/crd.projectcalico.org/v1/ippools", mediaProto); resp.StatusCode != want {
 			t.Fatalf("%s: protobuf-only Accept got %d", phase, resp.StatusCode)
 		}
 		e.tun.set(true)
@@ -149,7 +150,7 @@ func TestPartialObjectMetadata(t *testing.T) {
 		}
 		resp, body = e.get(tok, "/api/v1/namespaces/default/pods",
 			mediaProto+";as=PartialObjectMetadataList;g=meta.k8s.io;v=v1")
-		obj, err := decode(body, mediaProto)
+		obj, err := decode(body)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -175,9 +176,7 @@ func TestTableOfflineIs503(t *testing.T) {
 	e := newEnv(t)
 	tok := e.token("default:kubectl")
 	e.api.put(pod("default", "p1", "edge-0001", nil))
-	if resp, _ := e.get(tok, "/api/v1/namespaces/default/pods", mediaJSON); resp.StatusCode != http.StatusOK {
-		t.Fatal(resp.Status)
-	}
+	e.expect(http.StatusOK, tok, "/api/v1/namespaces/default/pods")
 	e.tun.set(true)
 	resp, _ := e.get(tok, "/api/v1/namespaces/default/pods", "application/json;as=Table;v=v1;g=meta.k8s.io")
 	if resp.StatusCode != http.StatusServiceUnavailable || resp.Header.Get("Retry-After") == "" {
@@ -189,22 +188,18 @@ func TestTableOfflineIs503(t *testing.T) {
 	}
 	// Unsupported field selectors and non-resource paths pass through too.
 	for _, p := range []string{"/api/v1/pods?fieldSelector=status.phase%3DRunning", "/version", "/api/v1/namespaces/default/pods/p1/log"} {
-		if resp, _ := e.get(tok, p, mediaJSON); resp.StatusCode != http.StatusServiceUnavailable {
-			t.Fatalf("%s offline: %d", p, resp.StatusCode)
-		}
+		e.expect(http.StatusServiceUnavailable, tok, p)
 	}
 }
 
 func TestIdentitiesNeverShare(t *testing.T) {
 	e := newEnv(t)
 	a, b := e.token("kube-system:a"), e.token("kube-system:b")
-	e.api.deny["system:serviceaccount:kube-system:b|list|/v1/configmaps"] = true
-	e.api.deny["system:serviceaccount:kube-system:b|watch|/v1/configmaps"] = true
+	e.api.denyFor("system:serviceaccount:kube-system:b", "list", "/v1/configmaps")
+	e.api.denyFor("system:serviceaccount:kube-system:b", "watch", "/v1/configmaps")
 	e.api.put(configMap("kube-system", "secret-ish", nil))
 	path := "/api/v1/namespaces/kube-system/configmaps"
-	if resp, _ := e.get(a, path, mediaJSON); resp.StatusCode != http.StatusOK {
-		t.Fatal(resp.Status)
-	}
+	e.expect(http.StatusOK, a, path)
 	resp, _ := e.get(b, path, mediaJSON)
 	if resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("B online: %d", resp.StatusCode)
@@ -222,21 +217,35 @@ func TestIdentitiesNeverShare(t *testing.T) {
 	}
 	// A token claiming A's identity, never accepted upstream, gets nothing.
 	forged := jwt(map[string]any{"sub": "system:serviceaccount:kube-system:a", "exp": time.Now().Add(time.Hour).Unix()})
-	if resp, _ := e.get(forged, path, mediaJSON); resp.StatusCode != http.StatusServiceUnavailable {
-		t.Fatalf("forged offline: %d", resp.StatusCode)
-	}
-	if resp, _ := e.get(a, path, mediaJSON); resp.StatusCode != http.StatusOK {
-		t.Fatalf("A offline: %d", resp.StatusCode)
-	}
+	e.expect(http.StatusServiceUnavailable, forged, path)
+	e.expect(http.StatusOK, a, path)
 	// A rotated token of A, accepted online once, shares A's entries offline.
 	e.tun.set(false)
 	a2 := e.token("kube-system:a")
-	if resp, _ := e.get(a2, "/api/v1/namespaces/kube-system/configmaps/secret-ish", mediaJSON); resp.StatusCode != http.StatusOK {
-		t.Fatal(resp.Status)
-	}
+	e.expect(http.StatusOK, a2, "/api/v1/namespaces/kube-system/configmaps/secret-ish")
 	e.tun.set(true)
-	if resp, _ := e.get(a2, path, mediaJSON); resp.StatusCode != http.StatusOK {
-		t.Fatalf("rotated A offline: %d", resp.StatusCode)
+	e.expect(http.StatusOK, a2, path)
+}
+
+func TestRotatedTokenWatchesWithoutRelist(t *testing.T) {
+	e := newEnv(t)
+	path := "/api/v1/namespaces/kube-system/configmaps"
+	e.api.put(configMap("kube-system", "one", nil))
+	e.watch(e.token("kube-system:a"), path+"?watch=1").next(2 * time.Second)
+	// Another token of the same ServiceAccount.
+	tok := jwt(map[string]any{"sub": "system:serviceaccount:kube-system:a", "jti": "2"})
+	e.api.mu.Lock()
+	e.api.users[tok] = "system:serviceaccount:kube-system:a"
+	e.api.mu.Unlock()
+	e.watch(tok, path+"?watch=1").next(2 * time.Second)
+	full := 0
+	for _, r := range e.api.requests(http.MethodGet, path) {
+		if r.query == "" {
+			full++
+		}
+	}
+	if full != 1 {
+		t.Fatalf("%d full lists", full)
 	}
 }
 
@@ -245,9 +254,7 @@ func TestRestartWhileOffline(t *testing.T) {
 	tok := e.token("kube-system:a")
 	e.api.put(configMap("kube-system", "one", nil))
 	path := "/api/v1/namespaces/kube-system/configmaps"
-	if resp, _ := e.get(tok, path, mediaJSON); resp.StatusCode != http.StatusOK {
-		t.Fatal(resp.Status)
-	}
+	e.expect(http.StatusOK, tok, path)
 	w := e.watch(tok, path+"?watch=1&resourceVersion=0")
 	w.next(2 * time.Second)
 	e.tun.set(true)
@@ -267,14 +274,10 @@ func TestExpiredTokenNotServedOffline(t *testing.T) {
 	e := newEnv(t, func(c *Config) { c.Now = func() time.Time { return now } })
 	tok := e.token("kube-system:a")
 	e.api.put(configMap("kube-system", "one", nil))
-	if resp, _ := e.get(tok, "/api/v1/namespaces/kube-system/configmaps", mediaJSON); resp.StatusCode != http.StatusOK {
-		t.Fatal(resp.Status)
-	}
+	e.expect(http.StatusOK, tok, "/api/v1/namespaces/kube-system/configmaps")
 	e.tun.set(true)
 	now = now.Add(2 * time.Hour)
-	if resp, _ := e.get(tok, "/api/v1/namespaces/kube-system/configmaps", mediaJSON); resp.StatusCode != http.StatusServiceUnavailable {
-		t.Fatalf("expired token: %d", resp.StatusCode)
-	}
+	e.expect(http.StatusServiceUnavailable, tok, "/api/v1/namespaces/kube-system/configmaps")
 }
 
 func TestUnauthenticated(t *testing.T) {
@@ -377,7 +380,7 @@ func TestTenWatchersOneUpstreamWatch(t *testing.T) {
 		}
 		ws = append(ws, w)
 	}
-	waitFor(t, 2*time.Second, "one upstream watch", func() bool { return len(e.api.openWatches()) == 1 })
+	e.waitWatches(1)
 	for k, n := range e.api.openWatches() {
 		if n != 1 {
 			t.Fatalf("%s: %d upstream watches", k, n)
@@ -400,7 +403,7 @@ func TestTenWatchersOneUpstreamWatch(t *testing.T) {
 	for _, w := range ws {
 		w.resp.Body.Close()
 	}
-	waitFor(t, 2*time.Second, "upstream watch to end", func() bool { return len(e.api.openWatches()) == 0 })
+	e.waitWatches(0)
 }
 
 func TestShortOutageResumesWithoutList(t *testing.T) {
@@ -410,7 +413,7 @@ func TestShortOutageResumesWithoutList(t *testing.T) {
 	e.api.put(configMap("kube-system", "one", nil))
 	w := e.watch(tok, path+"?watch=1")
 	w.next(2 * time.Second)
-	waitFor(t, 2*time.Second, "upstream watch", func() bool { return len(e.api.openWatches()) == 1 })
+	e.waitWatches(1)
 	lists := e.api.lists(path)
 	e.tun.set(true)
 	e.api.put(configMap("kube-system", "one", map[string]string{"changed": "yes"}))
@@ -435,13 +438,11 @@ func testDeleteWhileOffline(t *testing.T, goneAsEvent bool) {
 	path := "/api/v1/namespaces/default/pods"
 	gone := e.api.put(pod("default", "gone", "edge-0001", nil))
 	e.api.put(pod("default", "stays", "edge-0001", nil))
-	if resp, _ := e.get(tok, path+"/gone", mediaJSON); resp.StatusCode != http.StatusOK {
-		t.Fatal(resp.Status)
-	}
+	e.expect(http.StatusOK, tok, path+"/gone")
 	w := e.watch(tok, path+"?watch=1")
 	w.next(2 * time.Second)
 	w.next(2 * time.Second)
-	waitFor(t, 2*time.Second, "upstream watch", func() bool { return len(e.api.openWatches()) == 1 })
+	e.waitWatches(1)
 	e.tun.set(true)
 	e.api.remove(gone)
 	e.api.compact()
@@ -450,15 +451,13 @@ func testDeleteWhileOffline(t *testing.T, goneAsEvent bool) {
 	if ev.Type != "DELETED" || eventMeta(t, ev).Name != "gone" {
 		t.Fatalf("want DELETED gone, got %+v", ev)
 	}
-	waitFor(t, 2*time.Second, "watch after re-list", func() bool { return len(e.api.openWatches()) == 1 })
+	e.waitWatches(1)
 	e.tun.set(true)
 	resp, body := e.get(tok, path, mediaJSON)
 	if resp.StatusCode != http.StatusOK || bytes.Contains(body, []byte(`"gone"`)) || !bytes.Contains(body, []byte(`"stays"`)) {
 		t.Fatalf("list after delete: %d %s", resp.StatusCode, body)
 	}
-	if resp, _ := e.get(tok, path+"/gone", mediaJSON); resp.StatusCode != http.StatusNotFound {
-		t.Fatalf("get after delete: %d", resp.StatusCode)
-	}
+	e.expect(http.StatusNotFound, tok, path+"/gone")
 }
 
 func TestDeleteWhileOfflineHTTPGone(t *testing.T)   { testDeleteWhileOffline(t, false) }
@@ -542,7 +541,7 @@ func TestBookmarksAndInitialEvents(t *testing.T) {
 	if m := eventMeta(t, ev); ev.Type != "BOOKMARK" || m.Annotations[initialEventsAnnotation] != "true" {
 		t.Fatalf("initial-events-end: %+v", ev)
 	}
-	waitFor(t, 2*time.Second, "upstream watch", func() bool { return len(e.api.openWatches()) == 1 })
+	e.waitWatches(1)
 	plain := e.watch(tok, path+"?watch=1&resourceVersion="+eventMeta(t, ev).ResourceVersion)
 	e.api.bookmark()
 	ev = w.next(2 * time.Second)
@@ -568,7 +567,7 @@ func TestProtobufWatchStream(t *testing.T) {
 	}
 	req, _ := http.NewRequest(http.MethodGet, e.local.URL+"/api/v1/namespaces/kube-system/configmaps?watch=1", nil)
 	req.Header.Set("Authorization", "Bearer "+tok)
-	req.Header.Set("Accept", acceptClientGo)
+	req.Header.Set("Accept", storageAccept)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -600,16 +599,12 @@ func TestWatchEndsWhenAuthorizationRevoked(t *testing.T) {
 	e.api.put(configMap("kube-system", "a", nil))
 	w := e.watch(tok, path+"?watch=1")
 	w.next(2 * time.Second)
-	waitFor(t, 2*time.Second, "upstream watch", func() bool { return len(e.api.openWatches()) == 1 })
-	e.api.mu.Lock()
-	e.api.deny["system:serviceaccount:kube-system:a|watch|/v1/configmaps"] = true
-	e.api.mu.Unlock()
+	e.waitWatches(1)
+	e.api.denyFor("system:serviceaccount:kube-system:a", "watch", "/v1/configmaps")
 	e.api.compact()
 	e.tun.set(true)
 	e.tun.set(false)
-	e.api.mu.Lock()
-	e.api.deny["system:serviceaccount:kube-system:a|list|/v1/configmaps"] = true
-	e.api.mu.Unlock()
+	e.api.denyFor("system:serviceaccount:kube-system:a", "list", "/v1/configmaps")
 	ev := w.next(3 * time.Second)
 	if ev.Type != "ERROR" || !bytes.Contains(ev.Object.Raw, []byte(`"code":403`)) {
 		t.Fatalf("want 403 ERROR, got %s %s", ev.Type, ev.Object.Raw)
@@ -662,25 +657,29 @@ func TestNonResourceSeam(t *testing.T) {
 
 func TestFilterSeam(t *testing.T) {
 	e := newEnv(t, func(c *Config) {
-		c.Filter = func(_ Identity, _ schema.GroupVersionResource, obj runtime.Object) (runtime.Object, bool) {
-			return obj, obj.(*corev1.ConfigMap).Name != "hidden"
+		c.Filter = func(id Identity, gvr schema.GroupVersionResource, obj runtime.Object) runtime.Object {
+			cm := obj.(*corev1.ConfigMap).DeepCopy()
+			cm.Data = map[string]string{"for": string(id) + " " + gvr.Resource}
+			return cm
 		}
 	})
 	tok := e.token("kube-system:a")
-	e.api.put(configMap("kube-system", "shown", nil))
-	e.api.put(configMap("kube-system", "hidden", nil))
-	_, body := e.get(tok, "/api/v1/namespaces/kube-system/configmaps", mediaJSON)
-	if bytes.Contains(body, []byte("hidden")) || !bytes.Contains(body, []byte("shown")) {
-		t.Fatalf("filter: %s", body)
+	e.api.put(configMap("kube-system", "one", map[string]string{"raw": "yes"}))
+	path := "/api/v1/namespaces/kube-system/configmaps"
+	check := func(what string, body []byte) {
+		t.Helper()
+		if !bytes.Contains(body, []byte(`"for":"system:serviceaccount:kube-system:a configmaps"`)) || bytes.Contains(body, []byte("raw")) {
+			t.Fatalf("%s not filtered: %s", what, body)
+		}
 	}
-	if resp, _ := e.get(tok, "/api/v1/namespaces/kube-system/configmaps/hidden", mediaJSON); resp.StatusCode != http.StatusNotFound {
-		t.Fatalf("filtered get: %d", resp.StatusCode)
+	check("list", e.expect(http.StatusOK, tok, path))
+	check("get", e.expect(http.StatusOK, tok, path+"/one"))
+	check("watch", e.watch(tok, path+"?watch=1").next(2*time.Second).Object.Raw)
+	// The cache itself holds unfiltered objects.
+	objs, err := e.store.objects("system:serviceaccount:kube-system:a", selector{Version: "v1", Resource: "configmaps", Namespace: "kube-system"}.key())
+	if err != nil || len(objs) != 1 || !bytes.Contains(objs[0].Data, []byte("raw")) {
+		t.Fatalf("stored: %v %q", err, objs)
 	}
-	w := e.watch(tok, "/api/v1/namespaces/kube-system/configmaps?watch=1")
-	if ev := w.next(2 * time.Second); eventMeta(t, ev).Name != "shown" {
-		t.Fatalf("filtered watch: %+v", ev)
-	}
-	w.expectNone(100 * time.Millisecond)
 }
 
 func TestGetOfDeletedObjectLeavesNoEntry(t *testing.T) {
@@ -688,22 +687,16 @@ func TestGetOfDeletedObjectLeavesNoEntry(t *testing.T) {
 	tok := e.token("kube-system:a")
 	p := e.api.put(pod("default", "p", "edge-0001", nil))
 	path := "/api/v1/namespaces/default/pods/p"
-	if resp, _ := e.get(tok, path, mediaJSON); resp.StatusCode != http.StatusOK {
-		t.Fatal(resp.Status)
-	}
+	e.expect(http.StatusOK, tok, path)
 	e.api.remove(p)
-	if resp, _ := e.get(tok, path, mediaJSON); resp.StatusCode != http.StatusNotFound {
-		t.Fatalf("online get of deleted: %d", resp.StatusCode)
-	}
+	e.expect(http.StatusNotFound, tok, path)
 	e.tun.set(true)
 	resp, body := e.get(tok, path, mediaJSON)
 	if resp.StatusCode != http.StatusServiceUnavailable || bytes.Contains(body, []byte(`"uid"`)) {
 		t.Fatalf("offline get of deleted: %d %s", resp.StatusCode, body)
 	}
 	// A selection never listed online cannot be answered offline.
-	if resp, _ := e.get(tok, "/api/v1/namespaces/default/pods?labelSelector=x%3Dy", mediaJSON); resp.StatusCode != http.StatusServiceUnavailable {
-		t.Fatalf("unseen selection offline: %d", resp.StatusCode)
-	}
+	e.expect(http.StatusServiceUnavailable, tok, "/api/v1/namespaces/default/pods?labelSelector=x%3Dy")
 	if w := e.watch(tok, "/api/v1/namespaces/default/pods?watch=1"); w.resp.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("unseen watch offline: %d", w.resp.StatusCode)
 	}
@@ -714,9 +707,7 @@ func TestOfflineGetFromListedSelections(t *testing.T) {
 	tok := e.token("kube-system:a")
 	e.api.put(pod("default", "p", "edge-0001", map[string]string{"app": "x"}))
 	for _, q := range []string{"?labelSelector=app%3Dx", "?fieldSelector=spec.nodeName%3Dedge-0001"} {
-		if resp, _ := e.get(tok, "/api/v1/namespaces/default/pods"+q, mediaJSON); resp.StatusCode != http.StatusOK {
-			t.Fatal(resp.Status)
-		}
+		e.expect(http.StatusOK, tok, "/api/v1/namespaces/default/pods"+q)
 	}
 	e.tun.set(true)
 	resp, body := e.get(tok, "/api/v1/namespaces/default/pods/p", mediaJSON)
@@ -724,9 +715,7 @@ func TestOfflineGetFromListedSelections(t *testing.T) {
 		t.Fatalf("get from a filtered list: %d %s", resp.StatusCode, body)
 	}
 	// Filtered lists cannot prove absence.
-	if resp, _ := e.get(tok, "/api/v1/namespaces/default/pods/q", mediaJSON); resp.StatusCode != http.StatusServiceUnavailable {
-		t.Fatalf("absent from filtered lists: %d", resp.StatusCode)
-	}
+	e.expect(http.StatusServiceUnavailable, tok, "/api/v1/namespaces/default/pods/q")
 }
 
 func TestOfflineSignal(t *testing.T) {
@@ -735,14 +724,10 @@ func TestOfflineSignal(t *testing.T) {
 	tok := e.token("kube-system:a")
 	e.api.put(configMap("kube-system", "one", nil))
 	path := "/api/v1/namespaces/kube-system/configmaps"
-	if resp, _ := e.get(tok, path, mediaJSON); resp.StatusCode != http.StatusOK {
-		t.Fatal(resp.Status)
-	}
+	e.expect(http.StatusOK, tok, path)
 	offline = true
 	n := len(e.api.requests(http.MethodGet, "/"))
-	if resp, _ := e.get(tok, path, mediaJSON); resp.StatusCode != http.StatusOK {
-		t.Fatalf("offline list: %d", resp.StatusCode)
-	}
+	e.expect(http.StatusOK, tok, path)
 	if resp, _ := e.do(http.MethodDelete, tok, path+"/one", mediaJSON, nil); resp.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("offline delete: %d", resp.StatusCode)
 	}

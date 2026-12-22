@@ -1,13 +1,14 @@
 package cache
 
 import (
-	"mime"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"time"
 
+	"github.com/munnerz/goautoneg"
+	metainternalversion "k8s.io/apimachinery/pkg/apis/meta/internalversion"
+	metainternalversionscheme "k8s.io/apimachinery/pkg/apis/meta/internalversion/scheme"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/labels"
@@ -20,9 +21,18 @@ const (
 	verbWatch = "watch"
 )
 
-// selectableFields are the field selectors the cache answers; others pass through.
-var selectableFields = map[string]bool{
-	"metadata.name": true, "metadata.namespace": true, "spec.nodeName": true,
+// podsResource is the one resource with a spec.nodeName selector.
+var podsResource = schema.GroupVersionResource{Version: "v1", Resource: "pods"}
+
+// selectable reports whether the cache answers field selectors on field.
+func selectable(gvr schema.GroupVersionResource, field string) bool {
+	switch field {
+	case "metadata.name", "metadata.namespace":
+		return true
+	case "spec.nodeName":
+		return gvr == podsResource
+	}
+	return false
 }
 
 // cacheableParams are the query parameters of requests the cache answers.
@@ -45,6 +55,7 @@ type request struct {
 	timeout     time.Duration
 	bookmarks   bool
 	initial     bool // sendInitialEvents=true
+	target      target
 }
 
 // selector is the identity-independent part of a selection's key.
@@ -83,32 +94,31 @@ func (r *request) selector() selector {
 	return s
 }
 
+// splitPath splits a resource path into its group, version and the rest; false
+// for discovery, /version and other non-resource paths.
+func splitPath(p string) (gv schema.GroupVersion, rest []string, ok bool) {
+	parts := strings.Split(strings.Trim(p, "/"), "/")
+	switch {
+	case len(parts) >= 3 && parts[0] == "api":
+		return schema.GroupVersion{Version: parts[1]}, parts[2:], true
+	case len(parts) >= 4 && parts[0] == "apis":
+		return schema.GroupVersion{Group: parts[1], Version: parts[2]}, parts[3:], true
+	}
+	return gv, nil, false
+}
+
 // parseRequest returns the request if the cache can answer it, else false.
 func parseRequest(r *http.Request) (*request, bool) {
-	if r.Method != http.MethodGet {
+	gv, parts, ok := splitPath(r.URL.Path)
+	if r.Method != http.MethodGet || !ok || parts[0] == "watch" || parts[0] == "proxy" {
 		return nil, false
 	}
 	req := &request{}
-	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
-	switch {
-	case len(parts) >= 3 && parts[0] == "api":
-		req.gvr.Version, parts = parts[1], parts[2:]
-	case len(parts) >= 4 && parts[0] == "apis":
-		req.gvr.Group, req.gvr.Version, parts = parts[1], parts[2], parts[3:]
-	default:
-		return nil, false
-	}
-	if parts[0] == "watch" || parts[0] == "proxy" {
-		return nil, false
-	}
 	// As the apiserver: namespaces/<ns>/status and /finalize are of the Namespace.
-	if parts[0] == "namespaces" && len(parts) > 1 {
-		req.namespace = parts[1]
-		if len(parts) > 2 && parts[2] != "status" && parts[2] != "finalize" {
-			parts = parts[2:]
-		}
+	if parts[0] == "namespaces" && len(parts) > 2 && parts[2] != "status" && parts[2] != "finalize" {
+		req.namespace, parts = parts[1], parts[2:]
 	}
-	req.gvr.Resource = parts[0]
+	req.gvr = gv.WithResource(parts[0])
 	if len(parts) > 1 {
 		req.name = parts[1]
 	}
@@ -118,14 +128,11 @@ func parseRequest(r *http.Request) (*request, bool) {
 	if len(parts) > 3 || (req.subresource != "" && req.subresource != "status") {
 		return nil, false
 	}
-	if req.gvr.Resource == "namespaces" && req.name != "" {
-		req.namespace = ""
-	}
-	q := r.URL.Query()
-	if !parseQuery(req, q) {
+	if !parseQuery(req, r.URL.Query()) {
 		return nil, false
 	}
-	return req, true
+	req.target, ok = negotiate(r.Header.Get("Accept"), req.verb, scheme.IsVersionRegistered(gv))
+	return req, ok
 }
 
 func parseQuery(req *request, q url.Values) bool {
@@ -134,53 +141,45 @@ func parseQuery(req *request, q url.Values) bool {
 			return false
 		}
 	}
-	if q.Get("resourceVersionMatch") == string(metav1.ResourceVersionMatchExact) {
+	var opts metainternalversion.ListOptions
+	if err := metainternalversionscheme.ParameterCodec.DecodeParameters(q, metav1.SchemeGroupVersion, &opts); err != nil {
 		return false
 	}
-	watch := boolParam(q.Get("watch"))
-	switch {
-	case req.name != "" && watch:
+	if opts.ResourceVersionMatch == metav1.ResourceVersionMatchExact {
 		return false
+	}
+	req.labels, req.fields = labels.Everything(), fields.Everything()
+	if opts.LabelSelector != nil {
+		req.labels = opts.LabelSelector
+	}
+	if opts.FieldSelector != nil {
+		req.fields = opts.FieldSelector
+	}
+	for _, f := range req.fields.Requirements() {
+		if !selectable(req.gvr, f.Field) {
+			return false
+		}
+	}
+	switch {
 	case req.name != "":
+		if opts.Watch || !req.labels.Empty() || !req.fields.Empty() {
+			return false
+		}
 		req.verb = verbGet
-	case watch:
+	case opts.Watch:
 		req.verb = verbWatch
 	default:
 		req.verb = verbList
 	}
-	var err error
-	if req.labels, err = labels.Parse(q.Get("labelSelector")); err != nil {
-		return false
-	}
-	if req.fields, err = fields.ParseSelector(q.Get("fieldSelector")); err != nil {
-		return false
-	}
-	for _, f := range req.fields.Requirements() {
-		if !selectableFields[f.Field] {
-			return false
-		}
-	}
-	if req.verb == verbGet && (!req.labels.Empty() || !req.fields.Empty()) {
-		return false
-	}
-	req.rv = q.Get("resourceVersion")
-	req.bookmarks = boolParam(q.Get("allowWatchBookmarks"))
-	req.initial = boolParam(q.Get("sendInitialEvents"))
+	req.rv, req.bookmarks = opts.ResourceVersion, opts.AllowWatchBookmarks
+	req.initial = opts.SendInitialEvents != nil && *opts.SendInitialEvents
 	if req.initial && req.verb != verbWatch {
 		return false
 	}
-	if s := q.Get("timeoutSeconds"); s != "" {
-		n, err := strconv.Atoi(s)
-		if err != nil || n < 0 {
-			return false
-		}
-		req.timeout = time.Duration(n) * time.Second
+	if opts.TimeoutSeconds != nil {
+		req.timeout = time.Duration(*opts.TimeoutSeconds) * time.Second
 	}
-	return true
-}
-
-func boolParam(s string) bool {
-	return s == "1" || s == "true"
+	return req.timeout >= 0
 }
 
 // target is the encoding of an answer.
@@ -190,33 +189,35 @@ type target struct {
 	metaGV *schema.GroupVersion
 }
 
-// negotiate picks the first media range of accept the cache can answer for a
-// resource that is built in or not; false means the apiserver must answer.
+// metaKind is the as= form of a metadata-only answer to verb.
+func metaKind(verb string) string {
+	if verb == verbList {
+		return "PartialObjectMetadataList"
+	}
+	return "PartialObjectMetadata"
+}
+
+// negotiate picks the client's preferred range of accept the cache can answer
+// for a resource that is built in or not; false leaves it to the apiserver.
 func negotiate(accept, verb string, isBuiltin bool) (target, bool) {
 	if strings.TrimSpace(accept) == "" {
 		return target{mediaType: mediaJSON}, true
 	}
-	wantAs := "PartialObjectMetadata"
-	if verb == verbList {
-		wantAs = "PartialObjectMetadataList"
-	}
-	for _, rng := range strings.Split(accept, ",") {
-		mt, params, err := mime.ParseMediaType(strings.TrimSpace(rng))
-		if err != nil || params["q"] == "0" {
-			continue
-		}
+	for _, rng := range goautoneg.ParseAccept(accept) {
 		var t target
-		switch mt {
-		case mediaJSON, "application/*", "*/*":
+		switch mt := rng.Type + "/" + rng.SubType; {
+		case rng.Q == 0:
+			continue
+		case mt == mediaJSON, mt == "application/*", mt == "*/*":
 			t.mediaType = mediaJSON
-		case mediaProto:
+		case mt == mediaProto:
 			t.mediaType = mediaProto
 		default:
 			continue
 		}
-		if as := params["as"]; as != "" {
-			gv := schema.GroupVersion{Group: params["g"], Version: params["v"]}
-			if as != wantAs || gv.Group != metav1.GroupName || (gv.Version != "v1" && gv.Version != "v1beta1") {
+		if as := rng.Params["as"]; as != "" {
+			gv := schema.GroupVersion{Group: rng.Params["g"], Version: rng.Params["v"]}
+			if as != metaKind(verb) || gv.Group != metav1.GroupName || (gv.Version != "v1" && gv.Version != "v1beta1") {
 				continue
 			}
 			t.metaGV = &gv
@@ -232,11 +233,7 @@ func negotiate(accept, verb string, isBuiltin bool) (target, bool) {
 func (t target) contentType(verb string) string {
 	ct := t.mediaType
 	if t.metaGV != nil {
-		as := "PartialObjectMetadata"
-		if verb == verbList {
-			as = "PartialObjectMetadataList"
-		}
-		ct += ";as=" + as + ";g=" + t.metaGV.Group + ";v=" + t.metaGV.Version
+		ct += ";as=" + metaKind(verb) + ";g=" + t.metaGV.Group + ";v=" + t.metaGV.Version
 	}
 	if verb == verbWatch && t.mediaType == mediaProto {
 		ct += ";stream=watch"

@@ -40,6 +40,9 @@ func TestParseRequest(t *testing.T) {
 		{url: "/apis/discovery.k8s.io/v1/endpointslices?labelSelector=a%3Db&limit=500", ok: true, verb: verbList, res: "endpointslices", group: "discovery.k8s.io"},
 		{url: "/api/v1/pods?fieldSelector=spec.nodeName%3Dn", ok: true, verb: verbList, res: "pods"},
 		{url: "/api/v1/pods?fieldSelector=status.phase%3DRunning"},
+		{url: "/api/v1/services?fieldSelector=spec.nodeName%3Dn"},
+		{url: "/api/v1/pods?watch=True", ok: true, verb: verbWatch, res: "pods"},
+		{url: "/api/v1/pods?watch=1&timeoutSeconds=-1"},
 		{url: "/api/v1/pods?continue=abc"},
 		{url: "/api/v1/pods?resourceVersionMatch=Exact&resourceVersion=5"},
 		{url: "/api/v1/namespaces/a/pods/p/log"},
@@ -105,8 +108,8 @@ func TestNegotiate(t *testing.T) {
 	}{
 		{"", verbList, true, true, mediaJSON, nil},
 		{"*/*", verbGet, false, true, mediaJSON, nil},
-		{acceptClientGo, verbList, true, true, mediaProto, nil},
-		{acceptClientGo, verbList, false, true, mediaJSON, nil},
+		{storageAccept, verbList, true, true, mediaProto, nil},
+		{storageAccept, verbList, false, true, mediaJSON, nil},
 		{mediaProto, verbList, false, false, "", nil},
 		{"application/yaml", verbGet, true, false, "", nil},
 		{"application/json;as=Table;v=v1;g=meta.k8s.io", verbList, true, false, "", nil},
@@ -116,6 +119,7 @@ func TestNegotiate(t *testing.T) {
 		{"application/vnd.kubernetes.protobuf;as=PartialObjectMetadata;g=meta.k8s.io;v=v1", verbWatch, false, true, mediaProto, meta1},
 		{"application/json;as=PartialObjectMetadata;g=meta.k8s.io;v=v1beta1", verbGet, true, true, mediaJSON, &schema.GroupVersion{Group: "meta.k8s.io", Version: "v1beta1"}},
 		{"application/json;as=PartialObjectMetadata;g=other;v=v1", verbGet, true, false, "", nil},
+		{"application/json;q=0.5, application/vnd.kubernetes.protobuf", verbGet, true, true, mediaProto, nil},
 		{"application/json;q=0, application/vnd.kubernetes.protobuf", verbGet, true, true, mediaProto, nil},
 		{"garbage;;", verbGet, true, false, "", nil},
 	}
@@ -144,7 +148,7 @@ func TestCodecRoundTrips(t *testing.T) {
 	if data[0] != protoMagic[0] {
 		t.Fatal("built-in not stored as protobuf")
 	}
-	obj, err := decode(data, "")
+	obj, err := decode(data)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,7 +159,7 @@ func TestCodecRoundTrips(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if obj, err = decode(js, mediaJSON); err != nil || obj.(*corev1.Pod).Labels["a"] != "b" {
+	if obj, err = decode(js); err != nil || obj.(*corev1.Pod).Labels["a"] != "b" {
 		t.Fatalf("JSON round trip: %v", err)
 	}
 	cr := unstructuredObj("crd.projectcalico.org/v1", "IPPool", "", "pool")
@@ -164,16 +168,16 @@ func TestCodecRoundTrips(t *testing.T) {
 	if err != nil || data[0] != '{' {
 		t.Fatalf("custom resource not stored as JSON: %v", err)
 	}
-	if obj, err = decode(data, ""); err != nil || obj.GetObjectKind().GroupVersionKind().Kind != "IPPool" {
+	if obj, err = decode(data); err != nil || obj.GetObjectKind().GroupVersionKind().Kind != "IPPool" {
 		t.Fatalf("custom resource round trip: %v", err)
 	}
 	if _, err := encode(cr, mediaProto); err == nil {
 		t.Fatal("custom resource encoded as protobuf")
 	}
-	if _, err := decode([]byte(`{"metadata":{}}`), mediaJSON); err == nil {
+	if _, err := decode([]byte(`{"metadata":{}}`)); err == nil {
 		t.Fatal("object without kind decoded")
 	}
-	if _, err := decode([]byte(`nope`), mediaJSON); err == nil {
+	if _, err := decode([]byte(`nope`)); err == nil {
 		t.Fatal("garbage decoded")
 	}
 	if _, err := encode(p, "application/yaml-ish"); err == nil {
@@ -213,7 +217,7 @@ func TestListsAndPartial(t *testing.T) {
 	if fs := fieldSet(pod("a", "p", "node-1", nil)); fs["spec.nodeName"] != "node-1" || fs["metadata.namespace"] != "a" {
 		t.Fatalf("field set %v", fs)
 	}
-	if fs := fieldSet(cr); fs["spec.nodeName"] != "" || fs["metadata.name"] != "t" {
+	if fs := fieldSet(cr); fs.Has("spec.nodeName") || fs["metadata.name"] != "t" {
 		t.Fatalf("field set %v", fs)
 	}
 }
@@ -236,12 +240,12 @@ func TestStoreReplaceApplyAndReopen(t *testing.T) {
 	}
 	m := selMeta{Selector: selector{Version: "v1", Resource: "pods"}, RV: 10, APIVersion: "v1", Kind: "PodList"}
 	key := m.Selector.key()
-	ch, err := s.replace("id", key, m, []storedObject{stored(t, "a", "1"), stored(t, "b", "2")})
+	ch, _, err := s.replace("id", key, m, []storedObject{stored(t, "a", "1"), stored(t, "b", "2")})
 	if err != nil || len(ch) != 2 {
 		t.Fatalf("first replace: %v %v", err, ch)
 	}
 	m.RV = 20
-	ch, err = s.replace("id", key, m, []storedObject{stored(t, "b", "3"), stored(t, "c", "4")})
+	ch, _, err = s.replace("id", key, m, []storedObject{stored(t, "b", "3"), stored(t, "c", "4")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -252,8 +256,11 @@ func TestStoreReplaceApplyAndReopen(t *testing.T) {
 	if types["a/a"] != watch.Deleted || types["a/b"] != watch.Modified || types["a/c"] != watch.Added || len(types) != 3 {
 		t.Fatalf("diff %v", types)
 	}
+	if _, replaced, err := s.replace("id", key, m, nil); err != nil || replaced {
+		t.Fatalf("set replaced by one as old: %v", err)
+	}
 	m.RV = 21
-	if err := s.apply("id", key, m, watch.Deleted, stored(t, "c", "21")); err != nil {
+	if err := s.apply("id", key, m, change{Type: watch.Deleted, Obj: stored(t, "c", "21")}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.setMeta("id", key, selMeta{Selector: m.Selector, RV: 25, APIVersion: "v1", Kind: "PodList"}); err != nil {
@@ -398,7 +405,9 @@ func TestCoversAndMatches(t *testing.T) {
 	if !covers(all, everything(pods, "a", "")) || !covers(nsA, everything(pods, "a", "")) || covers(nsA, everything(pods, "b", "")) {
 		t.Fatal("namespace coverage")
 	}
-	if covers(labelled, everything(pods, "", "")) || covers(all, everything(schema.GroupVersionResource{Version: "v1", Resource: "services"}, "", "")) {
+	labelledReq := everything(pods, "", "")
+	labelledReq.labels, _ = labels.Parse("x=y")
+	if covers(labelled, everything(pods, "", "")) || !covers(labelled, labelledReq) || covers(all, everything(schema.GroupVersionResource{Version: "v1", Resource: "services"}, "", "")) {
 		t.Fatal("labelled or other resource")
 	}
 	ls, _ := labels.Parse("app=x")
@@ -423,10 +432,10 @@ func TestSelectionHistoryAndSlowWatchers(t *testing.T) {
 		c.ResourceVersion = rv
 		return c
 	}
-	if err := s.replace(metav1.TypeMeta{APIVersion: "v1", Kind: "ConfigMapList"}, []runtime.Object{cm("x", "5")}, 10); err != nil {
+	if err := s.replace(schema.GroupVersionKind{Version: "v1", Kind: "ConfigMapList"}, []runtime.Object{cm("x", "5")}, 10); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.replace(metav1.TypeMeta{APIVersion: "v1", Kind: "ConfigMapList"}, nil, 9); err != nil {
+	if err := s.replace(schema.GroupVersionKind{Version: "v1", Kind: "ConfigMapList"}, nil, 9); err != nil {
 		t.Fatal(err)
 	}
 	if objs, _ := e.store.objects("id", s.key); len(objs) != 1 {

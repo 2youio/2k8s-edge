@@ -6,12 +6,13 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"os"
 	"strings"
 	"sync"
 	"time"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 )
 
 // Identity is the user the apiserver resolves a client to: a ServiceAccount
@@ -32,7 +33,7 @@ type client struct {
 
 func (c *client) kubelet() bool { return c.token == "" }
 
-var errUnauthenticated = errors.New("no bearer token or kubelet client certificate")
+var errUnauthenticated = apierrors.NewUnauthorized("no bearer token or kubelet client certificate")
 
 // authenticate resolves a request's client: the kubelet by its verified client
 // certificate, anyone else by bearer token.
@@ -58,7 +59,7 @@ func (c *Cache) authenticate(r *http.Request) (*client, error) {
 	_, cl.known = c.tokens[cl.tokenHash]
 	c.mu.Unlock()
 	if !cl.known {
-		rec, found, err := c.store.token(cl.tokenHash)
+		rec, found, err := c.cfg.Store.token(cl.tokenHash)
 		if err != nil {
 			return nil, err
 		}
@@ -76,7 +77,7 @@ func (c *Cache) accepted(cl *client) {
 		return
 	}
 	cl.known = true
-	if err := c.store.putToken(cl.tokenHash, tokenRecord{Identity: string(cl.id), Expiry: cl.expiry}, c.now()); err != nil {
+	if err := c.cfg.Store.putToken(cl.tokenHash, tokenRecord{Identity: string(cl.id), Expiry: cl.expiry}, c.now()); err != nil {
 		c.cfg.Logf("cache: recording token of %s: %v", cl.id, err)
 	}
 	c.remember(cl)
@@ -104,27 +105,31 @@ func (c *Cache) credential(id Identity) *client {
 // tokenIdentity reads a JWT's claims without verifying them; they are trusted
 // only once the apiserver has accepted the token. Other tokens are their hash.
 func tokenIdentity(token, hash string) (Identity, time.Time) {
+	opaque := Identity("token:" + hash)
 	parts := strings.Split(token, ".")
-	if len(parts) == 3 {
-		if payload, err := base64.RawURLEncoding.DecodeString(parts[1]); err == nil {
-			var claims struct {
-				Iss string `json:"iss"`
-				Sub string `json:"sub"`
-				Exp int64  `json:"exp"`
-			}
-			if json.Unmarshal(payload, &claims) == nil && claims.Sub != "" {
-				var exp time.Time
-				if claims.Exp > 0 {
-					exp = time.Unix(claims.Exp, 0)
-				}
-				if strings.HasPrefix(claims.Sub, "system:serviceaccount:") {
-					return Identity(claims.Sub), exp
-				}
-				return Identity("jwt:" + claims.Iss + "#" + claims.Sub), exp
-			}
-		}
+	if len(parts) != 3 {
+		return opaque, time.Time{}
 	}
-	return Identity("token:" + hash), time.Time{}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return opaque, time.Time{}
+	}
+	var claims struct {
+		Iss string `json:"iss"`
+		Sub string `json:"sub"`
+		Exp int64  `json:"exp"`
+	}
+	if json.Unmarshal(payload, &claims) != nil || claims.Sub == "" {
+		return opaque, time.Time{}
+	}
+	var exp time.Time
+	if claims.Exp > 0 {
+		exp = time.Unix(claims.Exp, 0)
+	}
+	if strings.HasPrefix(claims.Sub, "system:serviceaccount:") {
+		return Identity(claims.Sub), exp
+	}
+	return Identity("jwt:" + claims.Iss + "#" + claims.Sub), exp
 }
 
 // CertFile is the kubelet's client certificate and key in one PEM file

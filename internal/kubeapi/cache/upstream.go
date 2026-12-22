@@ -62,61 +62,41 @@ func (s selector) query() url.Values {
 	return q
 }
 
-// transport returns the RoundTripper carrying cl's credentials upstream.
-func (c *Cache) transport(cl *client) http.RoundTripper {
-	if cl.kubelet() {
-		return c.cfg.KubeletTransport
-	}
-	return c.cfg.Transport
-}
-
-// upstream sends a GET with cl's credentials; transport failures are errOffline.
+// upstream sends a GET with cl's credentials. Transport failures are
+// errOffline, answers other than 200 API errors.
 func (c *Cache) upstream(ctx context.Context, cl *client, path string, q url.Values) (*http.Response, error) {
 	if c.offline() {
 		return nil, errOffline{errors.New("tunnel down")}
 	}
-	u := *c.cfg.Server
-	u.Path, u.RawQuery = singleSlash(u.Path, path), q.Encode()
+	u := c.cfg.Server.JoinPath(path)
+	u.RawQuery = q.Encode()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Accept", storageAccept)
 	req.Header.Set("User-Agent", userAgent)
-	if !cl.kubelet() {
-		req.Header.Set("Authorization", "Bearer "+cl.token)
-	}
-	resp, err := c.transport(cl).RoundTrip(req)
+	resp, err := c.send(cl, req)
 	if err != nil {
 		return nil, errOffline{err}
 	}
+	if resp.StatusCode != http.StatusOK {
+		defer resp.Body.Close()
+		return nil, statusError(resp)
+	}
 	return resp, nil
-}
-
-func singleSlash(base, p string) string {
-	for len(base) > 0 && base[len(base)-1] == '/' {
-		base = base[:len(base)-1]
-	}
-	return base + p
-}
-
-func mediaTypeOf(h http.Header) string {
-	mt, _, err := mime.ParseMediaType(h.Get("Content-Type"))
-	if err != nil {
-		return mediaJSON
-	}
-	return mt
 }
 
 // statusError turns a non-200 answer into an API error.
 func statusError(resp *http.Response) error {
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if obj, err := decode(data, mediaTypeOf(resp.Header)); err == nil {
+	if obj, err := decode(data); err == nil {
 		if st, ok := obj.(*metav1.Status); ok && st.Code != 0 {
-			return &apierrors.StatusError{ErrStatus: *st}
+			return apierrors.FromObject(st)
 		}
 	}
-	return apierrors.NewGenericServerResponse(resp.StatusCode, "get", schema.GroupResource{}, "", string(data), 0, false)
+	retry, _ := strconv.Atoi(resp.Header.Get("Retry-After"))
+	return apierrors.NewGenericServerResponse(resp.StatusCode, "get", schema.GroupResource{}, "", string(data), retry, true)
 }
 
 // fetch gets and decodes an upstream answer.
@@ -126,15 +106,11 @@ func (c *Cache) fetch(ctx context.Context, cl *client, path string, q url.Values
 		return nil, err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, statusError(resp)
-	}
 	data, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return nil, errOffline{err}
 	}
-	c.accepted(cl)
-	return decode(data, mediaTypeOf(resp.Header))
+	return decode(data)
 }
 
 // relist lists a list selection upstream and replaces its stored set.
@@ -156,38 +132,33 @@ func (c *Cache) storeList(s *selection, list runtime.Object) error {
 	if err != nil {
 		return fmt.Errorf("list resourceVersion %q: %w", rvs, err)
 	}
-	return s.replace(typeMeta(list), items, rv)
-}
-
-func typeMeta(obj runtime.Object) metav1.TypeMeta {
-	apiVersion, kind := obj.GetObjectKind().GroupVersionKind().ToAPIVersionAndKind()
-	return metav1.TypeMeta{APIVersion: apiVersion, Kind: kind}
+	return s.replace(list.GetObjectKind().GroupVersionKind(), items, rv)
 }
 
 // reflect keeps s current from one upstream watch until ctx ends: it resumes
 // from the set's resourceVersion and re-lists only on 410 Gone.
 func (c *Cache) reflect(ctx context.Context, s *selection) {
 	backoff := c.cfg.MinBackoff
-	for ctx.Err() == nil {
+	for {
+		start := time.Now()
 		err := c.reflectOnce(ctx, s)
-		if err == nil {
-			backoff = c.cfg.MinBackoff
-			continue
-		}
 		if ctx.Err() != nil {
 			return
 		}
-		var st apierrors.APIStatus
-		if errors.As(err, &st) && st.Status().Code == http.StatusForbidden {
-			status := st.Status()
-			s.fail(&status)
+		if err != nil {
+			c.cfg.Logf("cache: watch %s for %s: %v", s.sel.path(), s.id, err)
+			if apierrors.IsForbidden(err) {
+				s.fail(statusObject(err))
+			}
 		}
-		c.cfg.Logf("cache: watch %s for %s: %v", s.key, s.id, err)
-		wait := backoff/2 + rand.N(backoff/2+1)
+		// A watch that held was not a failed attempt.
+		if err == nil || time.Since(start) > backoff {
+			backoff = c.cfg.MinBackoff
+		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(wait):
+		case <-time.After(backoff/2 + rand.N(backoff/2+1)):
 		}
 		backoff = min(2*backoff, c.cfg.MaxBackoff)
 	}
@@ -204,7 +175,7 @@ func (c *Cache) reflectOnce(ctx context.Context, s *selection) error {
 	}
 	err := c.watchUpstream(ctx, cl, s, m)
 	if apierrors.IsGone(err) || apierrors.IsResourceExpired(err) {
-		c.cfg.Logf("cache: %s for %s: %v; re-listing", s.key, s.id, err)
+		c.cfg.Logf("cache: %s for %s: %v; re-listing", s.sel.path(), s.id, err)
 		return c.relist(ctx, cl, s)
 	}
 	return err
@@ -222,11 +193,10 @@ func (c *Cache) watchUpstream(ctx context.Context, cl *client, s *selection, m s
 		return err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return statusError(resp)
+	mt, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+	if err != nil {
+		return err
 	}
-	c.accepted(cl)
-	mt := mediaTypeOf(resp.Header)
 	info, ok := serializerFor(mt)
 	if !ok || info.StreamSerializer == nil {
 		return fmt.Errorf("no watch decoder for %q", mt)
@@ -241,7 +211,7 @@ func (c *Cache) watchUpstream(ctx context.Context, cl *client, s *selection, m s
 			}
 			return errOffline{err}
 		}
-		obj, err := decode(we.Object.Raw, mt)
+		obj, err := decode(we.Object.Raw)
 		if err != nil {
 			return err
 		}
@@ -249,20 +219,12 @@ func (c *Cache) watchUpstream(ctx context.Context, cl *client, s *selection, m s
 		case watch.Added, watch.Modified, watch.Deleted:
 			err = s.apply(typ, obj)
 		case watch.Bookmark:
-			_, rvs, kerr := objectKey(obj)
-			if kerr != nil {
-				return kerr
+			var rv uint64
+			if rv, err = objectRV(obj); err == nil {
+				err = s.bookmark(rv)
 			}
-			rv, perr := parseRV(rvs)
-			if perr != nil {
-				return perr
-			}
-			err = s.bookmark(rv)
 		case watch.Error:
-			if st, ok := obj.(*metav1.Status); ok {
-				return &apierrors.StatusError{ErrStatus: *st}
-			}
-			return fmt.Errorf("watch error event of %T", obj)
+			err = apierrors.FromObject(obj)
 		}
 		if err != nil {
 			return err

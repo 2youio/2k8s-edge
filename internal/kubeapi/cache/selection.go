@@ -7,9 +7,12 @@ import (
 	"sync"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/watch"
 )
 
@@ -28,7 +31,6 @@ type event struct {
 type watcher struct {
 	ch        chan event
 	bookmarks bool
-	closed    bool
 }
 
 // selection is one identity's selection in memory: the event history local
@@ -52,24 +54,28 @@ type selection struct {
 	linger *time.Timer
 }
 
-// selection returns id's selection for s, loading its meta from the store.
+type selKey struct {
+	id  Identity
+	key string
+}
+
+// selection returns id's list selection for s, loading its meta from the store.
 func (c *Cache) selection(id Identity, s selector) (*selection, error) {
-	key := s.key()
+	k := selKey{id, s.key()}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	mk := string(id) + "\x00" + key
-	if sel, ok := c.sels[mk]; ok {
+	if sel, ok := c.sels[k]; ok {
 		return sel, nil
 	}
-	m, found, err := c.store.meta(string(id), key)
+	m, found, err := c.cfg.Store.meta(string(id), k.key)
 	if err != nil {
 		return nil, err
 	}
 	if !found {
 		m = selMeta{Selector: s}
 	}
-	sel := &selection{c: c, id: id, sel: s, key: key, meta: m, stored: found, floor: m.RV, watchers: map[*watcher]struct{}{}}
-	c.sels[mk] = sel
+	sel := &selection{c: c, id: id, sel: s, key: k.key, meta: m, stored: found, floor: m.RV, watchers: map[*watcher]struct{}{}}
+	c.sels[k] = sel
 	return sel, nil
 }
 
@@ -77,16 +83,21 @@ func parseRV(s string) (uint64, error) {
 	return strconv.ParseUint(s, 10, 64)
 }
 
-func objectKey(obj runtime.Object) (string, string, error) {
+// objectRV is obj's resourceVersion as a number.
+func objectRV(obj runtime.Object) (uint64, error) {
 	acc, err := meta.Accessor(obj)
 	if err != nil {
-		return "", "", err
+		return 0, err
 	}
-	return acc.GetNamespace() + "/" + acc.GetName(), acc.GetResourceVersion(), nil
+	return parseRV(acc.GetResourceVersion())
+}
+
+func objectKey(namespace, name string) string {
+	return types.NamespacedName{Namespace: namespace, Name: name}.String()
 }
 
 func toStored(obj runtime.Object) (storedObject, error) {
-	key, rv, err := objectKey(obj)
+	acc, err := meta.Accessor(obj)
 	if err != nil {
 		return storedObject{}, err
 	}
@@ -94,21 +105,12 @@ func toStored(obj runtime.Object) (storedObject, error) {
 	if err != nil {
 		return storedObject{}, err
 	}
-	return storedObject{Key: key, RV: rv, Data: data}, nil
-}
-
-func fromStored(o storedObject) (runtime.Object, error) {
-	return decode(o.Data, "")
+	return storedObject{Key: objectKey(acc.GetNamespace(), acc.GetName()), RV: acc.GetResourceVersion(), Data: data}, nil
 }
 
 // replace makes items, current at rv, the selection's set unless the set is
-// already newer, and sends watchers the differences.
-func (s *selection) replace(gvk metav1.TypeMeta, items []runtime.Object, rv uint64) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.stored && rv <= s.meta.RV {
-		return nil
-	}
+// already as new, and sends watchers the differences.
+func (s *selection) replace(gvk schema.GroupVersionKind, items []runtime.Object, rv uint64) error {
 	objs := make([]storedObject, 0, len(items))
 	byKey := make(map[string]runtime.Object, len(items))
 	for _, it := range items {
@@ -119,17 +121,18 @@ func (s *selection) replace(gvk metav1.TypeMeta, items []runtime.Object, rv uint
 		objs = append(objs, o)
 		byKey[o.Key] = it
 	}
-	m := s.meta
-	m.RV, m.APIVersion, m.Kind = rv, gvk.APIVersion, gvk.Kind
-	changes, err := s.c.store.replace(string(s.id), s.key, m, objs)
-	if err != nil {
+	m := newMeta(s.sel, gvk, rv)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	changes, replaced, err := s.c.cfg.Store.replace(string(s.id), s.key, m, objs)
+	if err != nil || !replaced {
 		return err
 	}
 	s.meta, s.stored = m, true
 	for _, ch := range changes {
 		obj := byKey[ch.Obj.Key]
 		if ch.Type == watch.Deleted {
-			if obj, err = fromStored(ch.Obj); err != nil {
+			if obj, err = decode(ch.Obj.Data); err != nil {
 				return err
 			}
 		}
@@ -155,7 +158,7 @@ func (s *selection) apply(typ watch.EventType, obj runtime.Object) error {
 	}
 	m := s.meta
 	m.RV = rv
-	if err := s.c.store.apply(string(s.id), s.key, m, typ, o); err != nil {
+	if err := s.c.cfg.Store.apply(string(s.id), s.key, m, change{Type: typ, Obj: o}); err != nil {
 		return err
 	}
 	s.meta = m
@@ -172,7 +175,7 @@ func (s *selection) bookmark(rv uint64) error {
 	}
 	m := s.meta
 	m.RV = rv
-	if err := s.c.store.setMeta(string(s.id), s.key, m); err != nil {
+	if err := s.c.cfg.Store.setMeta(string(s.id), s.key, m); err != nil {
 		return err
 	}
 	s.meta = m
@@ -189,7 +192,8 @@ func (s *selection) publish(ev event) {
 	s.ring = append(s.ring, ev)
 	if n := len(s.ring) - s.c.cfg.History; n > 0 {
 		s.floor = s.ring[n-1].rv
-		s.ring = append(s.ring[:0:0], s.ring[n:]...)
+		clear(s.ring[:n])
+		s.ring = s.ring[n:]
 	}
 	for w := range s.watchers {
 		s.send(w, ev)
@@ -207,10 +211,9 @@ func (s *selection) send(w *watcher, ev event) {
 }
 
 func (s *selection) remove(w *watcher) {
-	if w.closed {
+	if _, ok := s.watchers[w]; !ok {
 		return
 	}
-	w.closed = true
 	close(w.ch)
 	delete(s.watchers, w)
 	if len(s.watchers) == 0 && s.cancel != nil && s.linger == nil {
@@ -235,13 +238,6 @@ func (e errTooNew) Error() string {
 	return fmt.Sprintf("resourceVersion %d is newer than the cache's %d", e.want, e.have)
 }
 
-// errExpired means a watch asked for a resourceVersion older than the history.
-type errExpired struct{ want, floor uint64 }
-
-func (e errExpired) Error() string {
-	return fmt.Sprintf("too old resource version: %d (%d)", e.want, e.floor)
-}
-
 // subscribe adds a watcher from resourceVersion rv ("" or "0": the whole set
 // first) and returns the events it must get before live ones.
 func (s *selection) subscribe(rv string, bookmarks, initialEnd bool) (*watcher, []event, error) {
@@ -249,12 +245,12 @@ func (s *selection) subscribe(rv string, bookmarks, initialEnd bool) (*watcher, 
 	defer s.mu.Unlock()
 	var first []event
 	if rv == "" || rv == "0" {
-		objs, err := s.c.store.objects(string(s.id), s.key)
+		objs, err := s.c.cfg.Store.objects(string(s.id), s.key)
 		if err != nil {
 			return nil, nil, err
 		}
 		for _, o := range objs {
-			obj, err := fromStored(o)
+			obj, err := decode(o.Data)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -273,7 +269,7 @@ func (s *selection) subscribe(rv string, bookmarks, initialEnd bool) (*watcher, 
 		case from > s.meta.RV:
 			return nil, nil, errTooNew{want: from, have: s.meta.RV}
 		case from < s.floor:
-			return nil, nil, errExpired{want: from, floor: s.floor}
+			return nil, nil, apierrors.NewResourceExpired(fmt.Sprintf("too old resource version: %d (%d)", from, s.floor))
 		}
 		for _, ev := range s.ring {
 			if ev.rv > from {

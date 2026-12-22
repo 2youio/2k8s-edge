@@ -2,17 +2,21 @@ package cache
 
 import (
 	"bytes"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	metav1beta1 "k8s.io/apimachinery/pkg/apis/meta/v1beta1"
+	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/runtime/serializer"
+	kjson "k8s.io/apimachinery/pkg/runtime/serializer/json"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 )
 
@@ -50,53 +54,45 @@ func serializerFor(mediaType string) (runtime.SerializerInfo, bool) {
 	return runtime.SerializerInfoForMediaType(codecs.SupportedMediaTypes(), mediaType)
 }
 
-// decode turns an upstream body of the given media type into a typed object
-// for built-in types and an unstructured one for custom resources.
-func decode(data []byte, mediaType string) (runtime.Object, error) {
-	if mediaType == mediaProto || bytes.HasPrefix(data, protoMagic) {
-		obj, gvk, err := codecs.UniversalDeserializer().Decode(data, nil, nil)
+// decode turns a protobuf or JSON object into a typed object for built-in
+// types and an unstructured one for custom resources.
+func decode(data []byte) (runtime.Object, error) {
+	if !bytes.HasPrefix(data, protoMagic) {
+		gvk, err := kjson.DefaultMetaFactory.Interpret(data)
 		if err != nil {
 			return nil, err
 		}
-		obj.GetObjectKind().SetGroupVersionKind(*gvk)
-		return obj, nil
+		if gvk.Kind == "" {
+			return nil, errors.New("object has no kind")
+		}
+		if !builtin(*gvk) {
+			obj, _, err := unstructured.UnstructuredJSONScheme.Decode(data, nil, nil)
+			return obj, err
+		}
 	}
-	var tm metav1.TypeMeta
-	if err := json.Unmarshal(data, &tm); err != nil {
+	obj, gvk, err := codecs.UniversalDeserializer().Decode(data, nil, nil)
+	if err != nil {
 		return nil, err
 	}
-	gvk := tm.GroupVersionKind()
-	if gvk.Kind == "" {
-		return nil, fmt.Errorf("object has no kind")
-	}
-	if builtin(gvk) {
-		obj, _, err := codecs.UniversalDeserializer().Decode(data, nil, nil)
-		if err != nil {
-			return nil, err
-		}
-		obj.GetObjectKind().SetGroupVersionKind(gvk)
-		return obj, nil
-	}
-	obj, _, err := unstructured.UnstructuredJSONScheme.Decode(data, nil, nil)
-	return obj, err
+	obj.GetObjectKind().SetGroupVersionKind(*gvk)
+	return obj, nil
 }
 
 // encodeStored encodes obj as the cache stores it: protobuf when built in, else JSON.
 func encodeStored(obj runtime.Object) ([]byte, error) {
 	if builtin(obj.GetObjectKind().GroupVersionKind()) {
-		info, _ := serializerFor(mediaProto)
-		return runtime.Encode(info.Serializer, obj)
+		return encode(obj, mediaProto)
 	}
-	return runtime.Encode(unstructured.UnstructuredJSONScheme, obj)
+	return encode(obj, mediaJSON)
 }
 
 // encode writes obj in mediaType, which must be JSON or protobuf.
 func encode(obj runtime.Object, mediaType string) ([]byte, error) {
-	if u, ok := obj.(runtime.Unstructured); ok {
+	if _, ok := obj.(runtime.Unstructured); ok {
 		if mediaType != mediaJSON {
 			return nil, fmt.Errorf("custom resources have no %s encoding", mediaType)
 		}
-		return runtime.Encode(unstructured.UnstructuredJSONScheme, u.(runtime.Object))
+		return runtime.Encode(unstructured.UnstructuredJSONScheme, obj)
 	}
 	info, ok := serializerFor(mediaType)
 	if !ok {
@@ -165,22 +161,11 @@ func newList(gvk schema.GroupVersionKind, items []runtime.Object, rv string) (ru
 
 // partial converts obj to a PartialObjectMetadata of meta.k8s.io version gv.
 func partial(obj runtime.Object, gv schema.GroupVersion) (*metav1.PartialObjectMetadata, error) {
-	p := &metav1.PartialObjectMetadata{}
-	switch o := obj.(type) {
-	case *unstructured.Unstructured:
-		md, _ := o.Object["metadata"].(map[string]any)
-		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(md, &p.ObjectMeta); err != nil {
-			return nil, err
-		}
-	case metav1.ObjectMetaAccessor:
-		om, ok := o.GetObjectMeta().(*metav1.ObjectMeta)
-		if !ok {
-			return nil, fmt.Errorf("no metadata in %T", obj)
-		}
-		om.DeepCopyInto(&p.ObjectMeta)
-	default:
-		return nil, fmt.Errorf("no metadata in %T", obj)
+	acc, err := meta.Accessor(obj)
+	if err != nil {
+		return nil, err
 	}
+	p := meta.AsPartialObjectMetadata(acc).DeepCopy()
 	p.SetGroupVersionKind(gv.WithKind("PartialObjectMetadata"))
 	return p, nil
 }
@@ -201,19 +186,22 @@ func partialList(items []runtime.Object, rv string, gv schema.GroupVersion) (*me
 	return l, nil
 }
 
-// fieldSet returns the fields the cache can select on locally.
-func fieldSet(obj runtime.Object) map[string]string {
-	acc, err := meta.Accessor(obj)
-	if err != nil {
-		return nil
+// fieldSet returns obj's selectable fields (see selectable).
+func fieldSet(obj metav1.Object) fields.Set {
+	set := fields.Set{"metadata.name": obj.GetName(), "metadata.namespace": obj.GetNamespace()}
+	if p, ok := obj.(*corev1.Pod); ok {
+		set["spec.nodeName"] = p.Spec.NodeName
 	}
-	set := map[string]string{"metadata.name": acc.GetName(), "metadata.namespace": acc.GetNamespace()}
-	var m map[string]any
-	if u, ok := obj.(runtime.Unstructured); ok {
-		m = u.UnstructuredContent()
-	} else if m, err = runtime.DefaultUnstructuredConverter.ToUnstructured(obj); err != nil {
-		return set
-	}
-	set["spec.nodeName"], _, _ = unstructured.NestedString(m, "spec", "nodeName")
 	return set
+}
+
+// statusObject is err as an encodable Status.
+func statusObject(err error) *metav1.Status {
+	var st apierrors.APIStatus
+	if !errors.As(err, &st) {
+		st = apierrors.NewInternalError(err)
+	}
+	status := st.Status()
+	status.TypeMeta = metav1.TypeMeta{APIVersion: "v1", Kind: "Status"}
+	return &status
 }

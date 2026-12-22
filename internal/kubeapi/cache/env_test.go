@@ -1,7 +1,6 @@
 package cache
 
 import (
-	"bufio"
 	"encoding/base64"
 	"encoding/json"
 	"io"
@@ -9,7 +8,6 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -43,7 +41,7 @@ func newEnv(t *testing.T, cfg ...func(*Config)) *env {
 	}
 	e.up = httptest.NewServer(e.api)
 	t.Cleanup(e.up.Close)
-	e.tun = newTunnel(http.DefaultTransport, nil)
+	e.tun = newTunnel(http.DefaultTransport)
 	e.start()
 	t.Cleanup(e.stop)
 	return e
@@ -107,7 +105,7 @@ func jwt(claims map[string]any) string {
 func (e *env) clientset(token string) *kubernetes.Clientset {
 	cfg := &rest.Config{Host: e.local.URL, BearerToken: token,
 		ContentConfig: rest.ContentConfig{
-			AcceptContentTypes: mediaProto + ", " + mediaJSON,
+			AcceptContentTypes: storageAccept,
 			ContentType:        mediaProto,
 		}}
 	cs, err := kubernetes.NewForConfig(cfg)
@@ -144,6 +142,22 @@ func (e *env) get(token, path, accept string) (*http.Response, []byte) {
 	return e.do(http.MethodGet, token, path, accept, nil)
 }
 
+// expect sends a JSON GET, checks its status code and returns the body.
+func (e *env) expect(code int, token, path string) []byte {
+	e.t.Helper()
+	resp, body := e.get(token, path, mediaJSON)
+	if resp.StatusCode != code {
+		e.t.Fatalf("%s: %d, want %d: %s", path, resp.StatusCode, code, body)
+	}
+	return body
+}
+
+// waitWatches waits until n upstream watches are open.
+func (e *env) waitWatches(n int) {
+	e.t.Helper()
+	waitFor(e.t, 2*time.Second, "upstream watches", func() bool { return len(e.api.openWatches()) == n })
+}
+
 // localWatch is a JSON watch stream from the cache.
 type localWatch struct {
 	t      *testing.T
@@ -169,13 +183,13 @@ func (e *env) watch(token, path string) *localWatch {
 	}
 	go func() {
 		defer close(w.events)
-		sc := bufio.NewScanner(resp.Body)
-		sc.Buffer(nil, 1<<20)
-		for sc.Scan() {
+		dec := json.NewDecoder(resp.Body)
+		for {
 			var ev metav1.WatchEvent
-			if json.Unmarshal(sc.Bytes(), &ev) == nil {
-				w.events <- ev
+			if dec.Decode(&ev) != nil {
+				return
 			}
+			w.events <- ev
 		}
 	}()
 	return w
@@ -208,7 +222,7 @@ func (w *localWatch) expectNone(d time.Duration) {
 	}
 }
 
-// eventName decodes the name and resourceVersion of a JSON watch event's object.
+// eventMeta decodes the name and resourceVersion of a JSON watch event's object.
 func eventMeta(t *testing.T, ev metav1.WatchEvent) metav1.ObjectMeta {
 	t.Helper()
 	var obj struct {
@@ -242,5 +256,3 @@ func waitFor(t *testing.T, timeout time.Duration, what string, cond func() bool)
 		time.Sleep(10 * time.Millisecond)
 	}
 }
-
-func hasPrefix(s, p string) bool { return strings.HasPrefix(s, p) }

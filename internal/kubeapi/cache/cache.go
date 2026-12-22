@@ -4,6 +4,7 @@
 package cache
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log"
@@ -40,9 +41,9 @@ type Config struct {
 	// NonResource, if set, answers paths that name no resource (discovery,
 	// /version, OpenAPI); nil passes them through.
 	NonResource http.Handler
-	// Filter, if set, rewrites or drops (false) each object on its way to a
-	// client (S6). Objects are shared: it must return a copy to change one.
-	Filter func(Identity, schema.GroupVersionResource, runtime.Object) (runtime.Object, bool)
+	// Filter, if set, rewrites each object on its way to a client (S6).
+	// Objects are shared: it must return a copy to change one.
+	Filter func(Identity, schema.GroupVersionResource, runtime.Object) runtime.Object
 
 	// History is how many events per selection local watches can resume from.
 	History int
@@ -61,7 +62,6 @@ type Config struct {
 // Cache is an http.Handler serving the local Kubernetes API.
 type Cache struct {
 	cfg   Config
-	store *Store
 	proxy *httputil.ReverseProxy
 
 	ctx  context.Context
@@ -71,7 +71,7 @@ type Cache struct {
 	mu     sync.Mutex
 	tokens map[string]struct{} // hashes of accepted tokens
 	creds  map[Identity]*client
-	sels   map[string]*selection
+	sels   map[selKey]*selection
 }
 
 // New returns a Cache; Close stops its upstream watches.
@@ -82,12 +82,12 @@ func New(cfg Config) (*Cache, error) {
 	if (cfg.KubeletTransport == nil) != (cfg.KubeletName == nil) {
 		return nil, errors.New("cache: KubeletTransport and KubeletName go together")
 	}
-	setDefault(&cfg.History, 1000)
-	setDefault(&cfg.WatcherBuffer, 1000)
-	setDefault(&cfg.Linger, time.Minute)
-	setDefault(&cfg.MinBackoff, 500*time.Millisecond)
-	setDefault(&cfg.MaxBackoff, 30*time.Second)
-	setDefault(&cfg.RetryAfter, 5*time.Second)
+	cfg.History = cmp.Or(cfg.History, 1000)
+	cfg.WatcherBuffer = cmp.Or(cfg.WatcherBuffer, 1000)
+	cfg.Linger = cmp.Or(cfg.Linger, time.Minute)
+	cfg.MinBackoff = cmp.Or(cfg.MinBackoff, 500*time.Millisecond)
+	cfg.MaxBackoff = cmp.Or(cfg.MaxBackoff, 30*time.Second)
+	cfg.RetryAfter = cmp.Or(cfg.RetryAfter, 5*time.Second)
 	if cfg.Logf == nil {
 		cfg.Logf = log.Printf
 	}
@@ -95,19 +95,12 @@ func New(cfg Config) (*Cache, error) {
 		cfg.Now = time.Now
 	}
 	c := &Cache{
-		cfg: cfg, store: cfg.Store,
-		tokens: map[string]struct{}{}, creds: map[Identity]*client{}, sels: map[string]*selection{},
+		cfg:    cfg,
+		tokens: map[string]struct{}{}, creds: map[Identity]*client{}, sels: map[selKey]*selection{},
 	}
 	c.ctx, c.stop = context.WithCancel(context.Background())
 	c.proxy = c.newProxy()
 	return c, nil
-}
-
-func setDefault[T comparable](v *T, def T) {
-	var zero T
-	if *v == zero {
-		*v = def
-	}
 }
 
 // Close stops every upstream watch and waits for them.
@@ -123,37 +116,22 @@ func (c *Cache) offline() bool { return c.cfg.Offline != nil && c.cfg.Offline() 
 func (c *Cache) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	cl, err := c.authenticate(r)
 	if err != nil {
-		if errors.Is(err, errUnauthenticated) {
-			writeStatus(w, r, unauthorized())
-		} else {
-			writeStatus(w, r, err)
-		}
+		writeStatus(w, r, err)
 		return
 	}
-	if !resourcePath(r.URL.Path) && c.cfg.NonResource != nil {
+	if _, _, ok := splitPath(r.URL.Path); !ok && c.cfg.NonResource != nil {
 		c.cfg.NonResource.ServeHTTP(w, r)
 		return
 	}
 	req, ok := parseRequest(r)
-	if ok && !impersonating(r.Header) {
-		_, ok = negotiate(r.Header.Get("Accept"), req.verb, true)
-	} else {
-		ok = false
-	}
 	switch {
-	case !ok:
+	case !ok || impersonating(r.Header):
 		c.passthrough(w, r, cl)
 	case req.verb == verbWatch:
 		c.serveWatch(w, r, cl, req)
 	default:
 		c.serveRead(w, r, cl, req)
 	}
-}
-
-// resourcePath reports whether p names a resource, not discovery or /version.
-func resourcePath(p string) bool {
-	parts := strings.Split(strings.Trim(p, "/"), "/")
-	return (parts[0] == "api" && len(parts) >= 3) || (parts[0] == "apis" && len(parts) >= 4)
 }
 
 func impersonating(h http.Header) bool {
@@ -171,29 +149,35 @@ type roundTripperFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripperFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
+// send sends r upstream with cl's own credentials, and records them as
+// accepted when the apiserver answers with success.
+func (c *Cache) send(cl *client, r *http.Request) (*http.Response, error) {
+	rt := c.cfg.Transport
+	if cl.kubelet() {
+		rt = c.cfg.KubeletTransport
+		r.Header.Del("Authorization")
+	} else {
+		r.Header.Set("Authorization", "Bearer "+cl.token)
+	}
+	resp, err := rt.RoundTrip(r)
+	if err == nil && resp.StatusCode/100 == 2 {
+		c.accepted(cl)
+	}
+	return resp, err
+}
+
 // newProxy passes requests through as sent, with the client's own credentials.
 func (c *Cache) newProxy() *httputil.ReverseProxy {
 	return &httputil.ReverseProxy{
-		Rewrite: func(pr *httputil.ProxyRequest) {
-			pr.SetURL(c.cfg.Server)
-			if pr.In.Context().Value(clientKey{}).(*client).kubelet() {
-				pr.Out.Header.Del("Authorization")
-			}
-		},
+		Rewrite: func(pr *httputil.ProxyRequest) { pr.SetURL(c.cfg.Server) },
 		Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
-			return c.transport(r.Context().Value(clientKey{}).(*client)).RoundTrip(r)
+			return c.send(r.Context().Value(clientKey{}).(*client), r)
 		}),
 		FlushInterval: -1,
-		ModifyResponse: func(resp *http.Response) error {
-			if resp.StatusCode/100 == 2 {
-				c.accepted(resp.Request.Context().Value(clientKey{}).(*client))
-			}
-			return nil
-		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			if r.Context().Err() == nil {
 				c.cfg.Logf("cache: pass-through %s %s: %v", r.Method, r.URL.Path, err)
-				c.unavailable(w, r)
+				writeStatus(w, r, c.unavailable())
 			}
 		},
 	}
@@ -202,7 +186,7 @@ func (c *Cache) newProxy() *httputil.ReverseProxy {
 // passthrough sends r upstream unchanged; offline it gets 503.
 func (c *Cache) passthrough(w http.ResponseWriter, r *http.Request, cl *client) {
 	if c.offline() {
-		c.unavailable(w, r)
+		writeStatus(w, r, c.unavailable())
 		return
 	}
 	c.proxy.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), clientKey{}, cl)))

@@ -107,7 +107,7 @@ func (f *fakeAPI) put(obj runtime.Object) runtime.Object {
 	if acc.GetUID() == "" {
 		acc.SetUID(types.UID("uid-" + acc.GetName()))
 	}
-	key := acc.GetNamespace() + "/" + acc.GetName()
+	key := objectKey(acc.GetNamespace(), acc.GetName())
 	if f.objs[res] == nil {
 		f.objs[res] = map[string]runtime.Object{}
 	}
@@ -126,7 +126,7 @@ func (f *fakeAPI) remove(obj runtime.Object) {
 	defer f.mu.Unlock()
 	res := resKey(obj)
 	acc, _ := meta.Accessor(obj)
-	key := acc.GetNamespace() + "/" + acc.GetName()
+	key := objectKey(acc.GetNamespace(), acc.GetName())
 	old, ok := f.objs[res][key]
 	if !ok {
 		return
@@ -138,6 +138,13 @@ func (f *fakeAPI) remove(obj runtime.Object) {
 	oacc.SetResourceVersion(strconv.FormatUint(f.rv, 10))
 	f.log = append(f.log, fakeEvent{res: res, typ: watch.Deleted, obj: old, rv: f.rv})
 	f.notify()
+}
+
+// denyFor refuses user verb on res from now on.
+func (f *fakeAPI) denyFor(user, verb, res string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.deny[user+"|"+verb+"|"+res] = true
 }
 
 // compact makes every watch from before the current resourceVersion get 410.
@@ -221,7 +228,9 @@ func parseFakePath(p string) (fakePath, bool) {
 }
 
 func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
 	user := f.users[strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")]
+	f.mu.Unlock()
 	if c := r.Header.Get("X-Fake-Cert"); c != "" {
 		user = c
 	}
@@ -250,7 +259,10 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	default:
 		verb = "list"
 	}
-	if f.deny[user+"|"+verb+"|"+fp.res] {
+	f.mu.Lock()
+	denied := f.deny[user+"|"+verb+"|"+fp.res]
+	f.mu.Unlock()
+	if denied {
 		gr := schema.GroupResource{Resource: fp.res}
 		f.status(w, r, apierrors.NewForbidden(gr, fp.name, errors.New("denied")))
 		return
@@ -258,6 +270,10 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if strings.Contains(r.Header.Get("Accept"), "as=Table") {
 		w.Header().Set("Content-Type", mediaJSON)
 		_, _ = w.Write([]byte(`{"kind":"Table","apiVersion":"meta.k8s.io/v1","rows":[]}`))
+		return
+	}
+	if r.Header.Get("Accept") == mediaProto && !builtin(fakeResources[fp.res].gvk) {
+		f.status(w, r, apierrors.NewGenericServerResponse(http.StatusNotAcceptable, verb, schema.GroupResource{}, "", "", 0, false))
 		return
 	}
 	switch verb {
@@ -291,9 +307,8 @@ func (f *fakeAPI) write(w http.ResponseWriter, r *http.Request, code int, obj ru
 }
 
 func (f *fakeAPI) status(w http.ResponseWriter, r *http.Request, err error) {
-	st := err.(apierrors.APIStatus).Status()
-	st.APIVersion, st.Kind = "v1", "Status"
-	f.write(w, r, int(st.Code), &st)
+	st := statusObject(err)
+	f.write(w, r, int(st.Code), st)
 }
 
 func (f *fakeAPI) serveGet(w http.ResponseWriter, r *http.Request, fp fakePath) {
@@ -315,7 +330,7 @@ func selects(obj runtime.Object, fp fakePath, ls labels.Selector, fs fields.Sele
 	if fp.namespace != "" && acc.GetNamespace() != fp.namespace {
 		return false
 	}
-	return ls.Matches(labels.Set(acc.GetLabels())) && fs.Matches(fields.Set(fieldSet(obj)))
+	return ls.Matches(labels.Set(acc.GetLabels())) && fs.Matches(fieldSet(acc))
 }
 
 func (f *fakeAPI) serveList(w http.ResponseWriter, r *http.Request, fp fakePath) {
@@ -391,11 +406,7 @@ func (f *fakeAPI) serveWatch(w http.ResponseWriter, r *http.Request, fp fakePath
 	gvk := fakeResources[fp.res].gvk
 	mt := f.encoding(r, gvk)
 	info, _ := serializerFor(mt)
-	ct := mt
-	if mt == mediaProto {
-		ct += ";stream=watch"
-	}
-	w.Header().Set("Content-Type", ct)
+	w.Header().Set("Content-Type", target{mediaType: mt}.contentType(verbWatch))
 	w.WriteHeader(http.StatusOK)
 	fw := info.StreamSerializer.Framer.NewFrameWriter(w)
 	send := func(typ watch.EventType, obj runtime.Object) bool {
@@ -408,9 +419,7 @@ func (f *fakeAPI) serveWatch(w http.ResponseWriter, r *http.Request, fp fakePath
 		return err == nil
 	}
 	if expired {
-		st := gone.Status()
-		st.APIVersion, st.Kind = "v1", "Status"
-		send(watch.Error, &st)
+		send(watch.Error, statusObject(gone))
 		return
 	}
 	ctx := r.Context()
@@ -458,15 +467,14 @@ func (f *fakeAPI) serveWatch(w http.ResponseWriter, r *http.Request, fp fakePath
 // tunnel is the upstream RoundTripper with a switch to cut it, which also
 // breaks every response in flight.
 type tunnel struct {
-	base   http.RoundTripper
-	header http.Header
-	down   atomic.Bool
-	mu     sync.Mutex
-	open   map[*context.CancelFunc]struct{}
+	base http.RoundTripper
+	down atomic.Bool
+	mu   sync.Mutex
+	open map[*context.CancelFunc]struct{}
 }
 
-func newTunnel(base http.RoundTripper, header http.Header) *tunnel {
-	return &tunnel{base: base, header: header, open: map[*context.CancelFunc]struct{}{}}
+func newTunnel(base http.RoundTripper) *tunnel {
+	return &tunnel{base: base, open: map[*context.CancelFunc]struct{}{}}
 }
 
 func (t *tunnel) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -475,9 +483,6 @@ func (t *tunnel) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	ctx, cancel := context.WithCancel(r.Context())
 	r = r.Clone(ctx)
-	for k, v := range t.header {
-		r.Header[k] = v
-	}
 	t.mu.Lock()
 	t.open[&cancel] = struct{}{}
 	t.mu.Unlock()
