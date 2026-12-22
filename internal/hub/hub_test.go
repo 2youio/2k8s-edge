@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"net"
 	"slices"
 	"strings"
 	"sync"
@@ -258,4 +259,40 @@ func TestCloseEndsTunnels(t *testing.T) {
 	a.Close()
 	eventually(t, func() bool { return s.IsClosed() })
 	eventually(t, func() bool { return metric(a.m.Disconnects.WithLabelValues(reasonShutdown)) == 1 })
+}
+
+// deadConn is a connection whose Close hangs, as one to a vanished edge may.
+type deadConn struct {
+	net.Conn
+	gone chan struct{}
+}
+
+func (c deadConn) Close() error {
+	<-c.gone
+	return c.Conn.Close()
+}
+
+func TestDeadTunnelDoesNotHoldUpItsReplacement(t *testing.T) {
+	p := newPKI(t)
+	a := startHub(t, p, "core-a", hubOpts{})
+	near, far := net.Pipe()
+	defer far.Close()
+	gone := make(chan struct{})
+	defer close(gone)
+	sess, err := tunnel.ServerSession(deadConn{near, gone})
+	if err != nil {
+		t.Fatal(err)
+	}
+	go a.serveTunnel(&tunnelConn{id: Identity{Name: "edge-1"}, sess: sess})
+	eventually(t, func() bool { return held(a, "edge-1") })
+
+	s := nodeEdge(t, p, a, "edge-1")
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	c, err := tunnel.Open(ctx, s, tunnel.Header{Target: tunnel.TargetAPIServer})
+	if err != nil {
+		t.Fatalf("new tunnel held up: %v", err)
+	}
+	c.Close()
+	eventually(t, func() bool { return metric(a.m.Disconnects.WithLabelValues(reasonReplaced)) == 1 })
 }

@@ -55,7 +55,8 @@ type tunnelConn struct {
 	reason atomic.Pointer[string]
 }
 
-// close ends the tunnel; the first reason given is the one counted.
+// close ends the tunnel; the first reason given is the one counted. On a dead
+// connection it can block for seconds.
 func (t *tunnelConn) close(reason string) {
 	t.reason.CompareAndSwap(nil, &reason)
 	_ = t.sess.Close()
@@ -157,7 +158,7 @@ func (h *Hub) addTunnel(t *tunnelConn) {
 		t.close(reasonDrain)
 	}
 	if old != nil {
-		old.close(reasonReplaced)
+		go old.close(reasonReplaced)
 	}
 	if !t.id.Bootstrap {
 		h.settle(t.id.Name)
@@ -165,7 +166,7 @@ func (h *Hub) addTunnel(t *tunnelConn) {
 }
 
 func (h *Hub) removeTunnel(t *tunnelConn) {
-	t.close(reasonClosed)
+	go t.close(reasonClosed) // its claim must not outlive it meanwhile
 	h.mu.Lock()
 	delete(h.tunnels, t)
 	held := h.byNode[t.id.Name] == t
@@ -176,8 +177,12 @@ func (h *Hub) removeTunnel(t *tunnelConn) {
 	}
 	h.mu.Unlock()
 	h.m.Tunnels.WithLabelValues(t.id.kind()).Dec()
-	h.m.Disconnects.WithLabelValues(*t.reason.Load()).Inc()
-	h.log.Info("tunnel down", "name", t.id.Name, "reason", *t.reason.Load())
+	reason := reasonClosed
+	if r := t.reason.Load(); r != nil {
+		reason = *r
+	}
+	h.m.Disconnects.WithLabelValues(reason).Inc()
+	h.log.Info("tunnel down", "name", t.id.Name, "reason", reason)
 	if held {
 		h.settle(t.id.Name)
 	}
