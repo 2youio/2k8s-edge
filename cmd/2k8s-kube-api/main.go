@@ -73,12 +73,17 @@ func serve(ctx context.Context, args []string) error {
 		storePath     = fs.String("store", "/var/lib/2k8s-kube-api/cache.db", "cache file")
 		agentDir      = agentDirFlag(fs)
 		kubeletHealth = fs.String("kubelet-health-url", "http://127.0.0.1:10248/healthz", "the kubelet's health endpoint")
+		releasesURL   = fs.String("releases-url", agent.ReleasesURL, "https:// URL of the releases' files or a mirror, with <tag>/<file> below it")
 	)
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if *hubURL == "" {
 		return errors.New("--hub-url is required")
+	}
+	releases, err := agent.ParseReleasesURL(*releasesURL)
+	if err != nil {
+		return fmt.Errorf("--releases-url: %w", err)
 	}
 
 	kubelet := tunnel.KeyPairLoader(*cert, *key)
@@ -139,7 +144,7 @@ func serve(ctx context.Context, args []string) error {
 	wg.Go(func() {
 		runAgent(agentCtx, agentConfig{
 			dir: *agentDir, apiserver: apiserver, transport: kubeletTransport, cert: kubelet,
-			health: healthChecks(*kubeletHealth, ln.Addr().String(), kubelet),
+			health: healthChecks(*kubeletHealth, ln.Addr().String(), kubelet), releases: releases,
 		})
 	})
 	defer wg.Wait()

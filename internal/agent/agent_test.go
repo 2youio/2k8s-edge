@@ -3,8 +3,6 @@ package agent
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -45,6 +43,8 @@ type host struct {
 	content  map[Artifact]string // what Fetch returns; default "<component> <version>"
 	fetchErr error
 	fetched  []Artifact
+	fetcher  Fetcher
+	onFetch  func()
 
 	bad         map[string]bool // versions, or strings in the kubelet's config, that are never healthy
 	crash       bool            // systemd gives up on what is not healthy
@@ -66,12 +66,14 @@ func (h *host) Digest(_ context.Context, build string, a Artifact) (string, erro
 	if build != "2027.01" {
 		return "", fmt.Errorf("no build %s", build)
 	}
-	sum := sha256.Sum256([]byte(string(a.Component) + " " + a.Version))
-	return "sha256:" + hex.EncodeToString(sum[:]), nil
+	return sum([]byte(string(a.Component) + " " + a.Version)), nil
 }
 
-func (h *host) Fetch(_ context.Context, _ string, a Artifact) (io.ReadCloser, error) {
+func (h *host) Fetch(_ context.Context, a Artifact) (io.ReadCloser, error) {
 	h.fetched = append(h.fetched, a)
+	if h.onFetch != nil {
+		h.onFetch()
+	}
 	s, ok := h.content[a]
 	if !ok {
 		s = string(a.Component) + " " + a.Version
@@ -149,11 +151,20 @@ func (h *host) install(c Component, version string) {
 	}
 }
 
+// put lays down a binary without linking it.
+func (h *host) put(a Artifact, b []byte) {
+	h.t.Helper()
+	if err := os.WriteFile(h.agent().path(a.Component, a.Version), b, 0o755); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
 // agent starts 2k8s-kube-api from the linked binary, as systemd does.
 func (h *host) agent() *Agent {
 	h.wantSelf = false
-	return &Agent{Client: h.c, NodeName: "edge-1", Version: h.linked(KubeAPI), Dir: h.dir, Fetcher: h, Systemd: h,
-		Health: h, Clock: h.clk, HealthTimeout: DefaultHealthTimeout, HealthPoll: DefaultHealthPoll, Interval: DefaultInterval}
+	return &Agent{Client: h.c, NodeName: "edge-1", Version: h.linked(KubeAPI), Dir: h.dir, Fetcher: h.fetcher, Systemd: h,
+		Health: h, Clock: h.clk, HealthTimeout: DefaultHealthTimeout, HealthPoll: DefaultHealthPoll,
+		FetchTimeout: DefaultFetchTimeout, Interval: DefaultInterval}
 }
 
 // pass reconciles, restarting the agent as often as it asks for.
@@ -180,6 +191,7 @@ func newHost(t *testing.T, target *edgev1.Target, objs ...client.Object) *host {
 	h := &host{t: t, dir: t.TempDir(), clk: clocktesting.NewFakeClock(epoch), content: map[Artifact]string{},
 		bad: map[string]bool{}, kubelet: oldVersions.Kubelet,
 		c: fake.NewClientBuilder().WithScheme(clientgoscheme.Scheme).WithObjects(append(objs, n)...).Build()}
+	h.fetcher = h
 	if err := os.Mkdir(filepath.Join(h.dir, "bin"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -296,15 +308,38 @@ func TestBadDigestInstallsNothing(t *testing.T) {
 	}
 }
 
-func TestFetchErrorIsRetried(t *testing.T) {
+func TestTargetChangedDuringTheDownload(t *testing.T) {
 	h := newHost(t, &newTarget)
-	h.fetchErr = errors.New("tunnel down")
-	h.pass()
-	h.want(oldVersions, corev1.ConditionFalse, edgev1.ReasonFetchFailed, "tunnel down")
-	if h.failedTarget() != "" {
-		t.Fatal("a fetch error is not a failed target")
+	h.onFetch = func() {
+		h.setNode(func(n *corev1.Node) {
+			n.Annotations[edgev1.AnnotationTargetVersion] = nodes.Encode(edgev1.Target{Versions: oldVersions})
+		})
 	}
-	h.fetchErr = nil
+	h.pass()
+	h.want(oldVersions, corev1.ConditionFalse, edgev1.ReasonInstalling, "changed during the download")
+	h.pass()
+	h.want(oldVersions, corev1.ConditionTrue, edgev1.ReasonCurrent, "")
+	if len(h.restarts) != 0 {
+		t.Fatalf("restarts %v", h.restarts)
+	}
+}
+
+func TestTargetUnreadableAfterTheDownload(t *testing.T) {
+	h := newHost(t, &newTarget)
+	a := h.agent()
+	gets := 0
+	a.Client = interceptor.NewClient(h.c, interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, k client.ObjectKey, o client.Object, opts ...client.GetOption) error {
+		if _, ok := o.(*corev1.Node); ok {
+			if gets++; gets == 2 {
+				return errors.New("tunnel down")
+			}
+		}
+		return c.Get(ctx, k, o, opts...)
+	}})
+	if err := a.Reconcile(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	h.want(oldVersions, corev1.ConditionFalse, edgev1.ReasonInstalling, "tunnel down")
 	h.pass()
 	h.want(newVersions, corev1.ConditionTrue, edgev1.ReasonCurrent, "")
 }
@@ -377,26 +412,23 @@ func TestSelfRollbackByTheNewAgent(t *testing.T) {
 	}
 }
 
-func TestNoStore(t *testing.T) {
+func TestFetchErrorIsRetried(t *testing.T) {
 	h := newHost(t, &newTarget, configMap("10.0.0.10", "maxPods: 50\n"))
-	reconcile := func() {
-		t.Helper()
-		a := h.agent()
-		a.Fetcher = NoStore{}
-		if err := a.Reconcile(t.Context()); err != nil {
-			t.Fatal(err)
-		}
-	}
-	reconcile()
-	h.want(oldVersions, corev1.ConditionFalse, edgev1.ReasonFetchFailed, "kubelet v1.34.2: no artefact store is configured")
+	h.fetchErr = errors.New("no releases")
+	h.pass()
+	h.want(oldVersions, corev1.ConditionFalse, edgev1.ReasonFetchFailed, "kubelet v1.34.2: no releases")
 	if !strings.Contains(h.config, "maxPods: 50") {
 		t.Fatalf("kubelet config not applied: %q", h.config)
 	}
-	if err := os.WriteFile(h.agent().path(Kubelet, newVersions.Kubelet), nil, 0o755); err != nil { // by hand
-		t.Fatal(err)
+	h.put(Artifact{Kubelet, newVersions.Kubelet}, nil) // by hand
+	h.pass()
+	h.want(oldVersions, corev1.ConditionFalse, edgev1.ReasonFetchFailed, "2k8s-kube-api 0.9.0: no releases")
+	if h.failedTarget() != "" {
+		t.Fatal("a fetch error is not a failed target")
 	}
-	reconcile()
-	h.want(oldVersions, corev1.ConditionFalse, edgev1.ReasonFetchFailed, "2k8s-kube-api 0.9.0: no artefact store is configured")
+	h.fetchErr = nil
+	h.pass()
+	h.want(newVersions, corev1.ConditionTrue, edgev1.ReasonCurrent, "")
 }
 
 func TestSelfRollbackByTheTimer(t *testing.T) {
@@ -578,6 +610,7 @@ func TestCorruptState(t *testing.T) {
 
 func TestRun(t *testing.T) {
 	h := newHost(t, nil)
+	left := tunneltest.Write(t, filepath.Join(h.dir, "bin"), ".tmp-1", []byte("half a download"))
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	wake := make(chan struct{})
@@ -590,6 +623,9 @@ func TestRun(t *testing.T) {
 	cancel()
 	if err := <-done; !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
+	}
+	if _, err := os.Stat(left); err == nil {
+		t.Error("the leftover of a killed process stays")
 	}
 	h.want(oldVersions, corev1.ConditionTrue, edgev1.ReasonCurrent, "")
 }

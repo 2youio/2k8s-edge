@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -90,6 +91,9 @@ func newEdge(t *testing.T) *edge {
 		"-store", filepath.Join(e.dir, "cache.db"), "-agent-dir", e.agentDir(),
 	}
 	e.installSystemctl()
+	releases := httptest.NewTLSServer(http.NotFoundHandler())
+	t.Cleanup(releases.Close)
+	e.args = append(e.args, "-releases-url", releases.URL)
 	return e
 }
 
@@ -291,12 +295,15 @@ func TestAgent(t *testing.T) {
 	e.start()
 	tunneltest.Eventually(t, func() bool { return e.condition().Reason == edgev1.ReasonCurrent })
 
-	// The watch wakes the agent, which has no store to fetch a target from.
+	// The watch wakes the agent, which finds the build's sums but does not trust the releases' server.
+	sum := strings.Repeat("0", 64)
+	e.api.Put(&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: agent.ConfigNamespace, Name: agent.ArtifactsName},
+		Data: map[string]string{"b": sum + "  kubelet-v1.34.0-linux-" + runtime.GOARCH + "\n"}})
 	e.api.Put(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "edge-1", Annotations: map[string]string{
 		edgev1.AnnotationTargetVersion: nodes.Encode(edgev1.Target{Build: "b", Versions: edgev1.Versions{Kubelet: "v1.34.0", KubeAPI: version}})}}})
 	tunneltest.Eventually(t, func() bool {
 		c := e.condition()
-		return c.Reason == edgev1.ReasonFetchFailed && strings.Contains(c.Message, "no artefact store is configured")
+		return c.Reason == edgev1.ReasonFetchFailed && strings.Contains(c.Message, "/kubelet-v1.34.0/kubelet-v1.34.0-linux-"+runtime.GOARCH+": tls: failed to verify certificate")
 	})
 
 	e.api.Put(&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: agent.ConfigNamespace, Name: agent.ConfigName},
@@ -360,6 +367,9 @@ func TestRunRefusesBadFlags(t *testing.T) {
 	}
 	if err := run(t.Context(), []string{"-bogus"}); err == nil {
 		t.Error("unknown flag accepted")
+	}
+	if err := run(t.Context(), append(slices.Clone(e.args), "-releases-url", "http://mirror")); err == nil || !strings.Contains(err.Error(), "releases-url") {
+		t.Errorf("a mirror without TLS: %v", err)
 	}
 	for _, f := range []string{"-hub-ca", "-tls-cert", "-tls-key", "-client-ca", "-apiserver-ca", "-store"} {
 		args := slices.Clone(e.args)

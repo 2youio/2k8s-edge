@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"sigs.k8s.io/controller-runtime/pkg/log"
@@ -94,8 +95,10 @@ func writeFrom(path string, mode os.FileMode, fill func(io.Writer) error) error 
 	return err
 }
 
+const tempPrefix = ".tmp-"
+
 func replace(path string, mode os.FileMode, fill func(io.Writer) error) error {
-	f, err := os.CreateTemp(filepath.Dir(path), ".tmp-")
+	f, err := os.CreateTemp(filepath.Dir(path), tempPrefix)
 	if err != nil {
 		return err
 	}
@@ -141,11 +144,10 @@ func (a *Agent) fetch(ctx context.Context, build string, art Artifact) error {
 		}
 		return err
 	}
-	want = strings.ToLower(strings.TrimPrefix(want, "sha256:"))
 	if have, err := fileDigest(path); err == nil && have == want {
 		return nil
 	}
-	r, err := a.Fetcher.Fetch(ctx, build, art)
+	r, err := a.Fetcher.Fetch(ctx, art)
 	if err != nil {
 		return err
 	}
@@ -241,13 +243,20 @@ func (a *Agent) prune(ctx context.Context, c Component, keep string) {
 		return
 	}
 	files, _ := filepath.Glob(a.path(c, "*"))
-	temp, _ := filepath.Glob(filepath.Join(filepath.Dir(a.linkPath(c)), ".tmp-*"))
-	for _, f := range append(files, temp...) {
-		if f == a.path(c, current) || f == a.path(c, keep) {
-			continue
-		}
+	files = slices.DeleteFunc(files, func(f string) bool { return f == a.path(c, current) || f == a.path(c, keep) })
+	removeAll(ctx, append(files, tempFiles(filepath.Dir(a.linkPath(c)))...))
+}
+
+// tempFiles are what interrupted calls of replace left in a directory.
+func tempFiles(dir string) []string {
+	files, _ := filepath.Glob(filepath.Join(dir, tempPrefix+"*"))
+	return files
+}
+
+func removeAll(ctx context.Context, files []string) {
+	for _, f := range files {
 		if err := os.RemoveAll(f); err != nil {
-			log.FromContext(ctx).Info("old version left", "file", f, "err", err)
+			log.FromContext(ctx).Info("old file left", "file", f, "err", err)
 		}
 	}
 }

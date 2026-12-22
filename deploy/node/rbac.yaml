@@ -1,5 +1,6 @@
-# The node agent reads the kubelets' config as its node; the node authorizer allows a node only
-# the ConfigMaps of its pods. Its own Node it reads and patches by the node authorizer.
+# The node agent reads the kubelets' config and the sums of the builds' binaries as its node; the
+# node authorizer allows a node only the ConfigMaps of its pods. Its own Node it reads and patches
+# by the node authorizer.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -10,6 +11,10 @@ rules:
     resources: [configmaps]
     resourceNames: [kubelet-config]
     verbs: [get, list, watch]
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [edge-artifacts]
+    verbs: [get]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

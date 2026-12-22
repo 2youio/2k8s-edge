@@ -11,6 +11,7 @@ import (
 	"io"
 	"maps"
 	"os"
+	"path/filepath"
 	"regexp"
 	"time"
 
@@ -50,25 +51,11 @@ type Artifact struct {
 	Version   string
 }
 
-// Fetcher reads the build's artefacts through the tunnel.
+// Fetcher finds the build's artefacts.
 type Fetcher interface {
-	// Digest returns the SHA-256 the build gives for the artifact, in hex.
+	// Digest returns the SHA-256 the build gives for the artifact, in lower-case hex.
 	Digest(ctx context.Context, build string, a Artifact) (string, error)
-	Fetch(ctx context.Context, build string, a Artifact) (io.ReadCloser, error)
-}
-
-// NoStore is the Fetcher when no artefact store is configured: versions that are there
-// already still install.
-type NoStore struct{}
-
-var errNoStore = errors.New("no artefact store is configured to fetch it from")
-
-// Digest implements Fetcher.
-func (NoStore) Digest(context.Context, string, Artifact) (string, error) { return "", errNoStore }
-
-// Fetch implements Fetcher.
-func (NoStore) Fetch(context.Context, string, Artifact) (io.ReadCloser, error) {
-	return nil, errNoStore
+	Fetch(ctx context.Context, a Artifact) (io.ReadCloser, error)
 }
 
 // Systemd is what the agent needs of systemd.
@@ -106,6 +93,8 @@ type Agent struct {
 	Clock   clock.Clock
 	// HealthTimeout is how long a new binary or config may take to be healthy.
 	HealthTimeout, HealthPoll time.Duration
+	// FetchTimeout is how long the downloads of one pass may take; nothing else happens meanwhile.
+	FetchTimeout time.Duration
 	// Interval is how often Run looks again without a wake-up.
 	Interval time.Duration
 
@@ -113,15 +102,18 @@ type Agent struct {
 	restarting bool
 }
 
-// Defaults of the Agent's times. Interval plus a restart stays within 5 minutes.
+// Defaults of the Agent's times. Interval plus a restart stays within 5 minutes, and
+// FetchTimeout within the time an EdgeNodeUpgrade gives a node.
 const (
 	DefaultHealthTimeout = 5 * time.Minute
 	DefaultHealthPoll    = 2 * time.Second
+	DefaultFetchTimeout  = 15 * time.Minute
 	DefaultInterval      = 2 * time.Minute
 )
 
 // Run reconciles at the start, on each wake-up and every Interval, until ctx ends.
 func (a *Agent) Run(ctx context.Context, wake <-chan struct{}) error {
+	removeAll(ctx, tempFiles(filepath.Dir(a.linkPath(Kubelet)))) // of a process killed in a download
 	for {
 		if err := a.Reconcile(ctx); err != nil && ctx.Err() == nil {
 			log.FromContext(ctx).Error(err, "node agent")
@@ -188,7 +180,10 @@ func (a *Agent) reportError(ctx context.Context, err error) error {
 	return errors.Join(err, a.setCondition(ctx, &n, corev1.ConditionFalse, edgev1.ReasonInstallFailed, err.Error()))
 }
 
-var versionRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]*$`)
+// versionPattern is what versions, and the files named after them, are made of.
+const versionPattern = `[A-Za-z0-9][A-Za-z0-9._+-]*`
+
+var versionRE = regexp.MustCompile(`^` + versionPattern + `$`)
 
 // applyVersions installs the Node's target, kubelet first, then the agent itself. It
 // returns a verdict for a problem that the next pass retries; a target that failed for
@@ -241,14 +236,24 @@ func (a *Agent) applyVersions(ctx context.Context, n *corev1.Node, st *state) (*
 	if target.KubeAPI != running.KubeAPI {
 		artifacts = append(artifacts, Artifact{KubeAPI, target.KubeAPI})
 	}
+	fetchCtx, cancel := context.WithTimeoutCause(ctx, a.FetchTimeout, fmt.Errorf("not downloaded within %s", a.FetchTimeout))
+	defer cancel()
 	for _, art := range artifacts {
-		err := a.fetch(ctx, target.Build, art)
+		err := a.fetch(fetchCtx, target.Build, art)
 		if bad, ok := errors.AsType[digestError](err); ok {
 			return nil, a.fail(ctx, st, edgev1.ReasonDigestMismatch, bad.Error())
 		}
 		if err != nil {
 			return &verdict{edgev1.ReasonFetchFailed, fmt.Sprintf("%s %s: %v", art.Component, art.Version, err)}, ctx.Err()
 		}
+	}
+	// The downloads took time: 2k8s-hub may have given up on this target.
+	var now corev1.Node
+	if err := a.Client.Get(ctx, client.ObjectKeyFromObject(n), &now); err != nil {
+		return &verdict{edgev1.ReasonInstalling, fmt.Sprintf("downloaded; the target is to be read again: %v", err)}, ctx.Err()
+	}
+	if now.Annotations[edgev1.AnnotationTargetVersion] != raw {
+		return &verdict{edgev1.ReasonInstalling, "the target changed during the download"}, nil
 	}
 	for _, art := range artifacts {
 		failed := ""

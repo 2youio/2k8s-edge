@@ -40,12 +40,14 @@ type agentConfig struct {
 	transport http.RoundTripper // to the apiserver, as the node
 	cert      certLoader        // the kubelet's
 	health    agent.Health
+	releases  *url.URL
 }
 
 // newAgent returns an Agent without what only a running one needs.
 func newAgent(dir string) *agent.Agent {
-	return &agent.Agent{Version: version, Dir: dir, Fetcher: agent.NoStore{}, Systemd: agent.Systemctl{}, Clock: clock.RealClock{},
-		HealthTimeout: agent.DefaultHealthTimeout, HealthPoll: agent.DefaultHealthPoll, Interval: agent.DefaultInterval}
+	return &agent.Agent{Version: version, Dir: dir, Systemd: agent.Systemctl{}, Clock: clock.RealClock{},
+		HealthTimeout: agent.DefaultHealthTimeout, HealthPoll: agent.DefaultHealthPoll,
+		FetchTimeout: agent.DefaultFetchTimeout, Interval: agent.DefaultInterval}
 }
 
 // rollback puts the previous 2k8s-kube-api back if the new one is still not healthy.
@@ -77,6 +79,7 @@ func runAgent(ctx context.Context, cfg agentConfig) {
 		slog.Error("node agent not started", "err", err)
 		return
 	}
+	a.Fetcher = agent.NewReleases(a.Client, cfg.releases)
 	wake := make(chan struct{}, 1)
 	var wg sync.WaitGroup
 	wg.Go(func() { agent.Watch(ctx, watcher, node, wake) })
