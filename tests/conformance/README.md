@@ -20,8 +20,8 @@ go run ./tests/conformance run -context test -confirm-test-cluster test \
 - `-target` is `2k8s-edge`, `kubeedge` or `core`. `-nodes` and `-site` narrow it.
   The nodes must be in one site: the tests expect every pod to reach every other.
 - `-core-reaches-pods` says whether core nodes can open connections to pod
-  addresses on the nodes: `no` for nodes behind NAT. Webhooks and the apiserver's
-  proxy need it, and with `no` their tests may fail.
+  addresses on the nodes: `yes` with `--pod-ranges` of `2k8s-hub`, `no` without it for
+  nodes behind NAT. Webhooks and the apiserver's proxy need it, and with `no` their tests may fail.
 - `-pause namespace/name` scales a Deployment to zero for the run. Use it for a
   controller that puts the taint of edge nodes back; the run stops if one does.
 - `-site-local on|off` switches site-local endpoints for the run, see below.
@@ -31,7 +31,7 @@ tell its namespaces from the run's.
 
 | Profile | Tests | Nodes, at least | At a time | Time limit |
 |---|---|---|---|---|
-| `quick` | 25, one or two for each thing an edge node does | 1 | 4 | 20 min |
+| `quick` | 27, one or two for each thing an edge node does | 1 | 4 | 20 min |
 | `conformance` | 395, all but serial | 2 | 8 | 3 h |
 | `serial` | 29, evicts pods and fills nodes: needs `-allow-disruptive` | 2 | 1 | 3 h |
 

@@ -1,7 +1,7 @@
 # Tests on a real cluster
 
 `run.sh` makes a cluster in Docker, installs this checkout, joins an edge
-node, and checks a pod, a Service, `exec`, `logs -f`, `port-forward`, a client in a pod with in-cluster config, that a restart of the kubelet leaves
+node, and checks a pod, a Service, `exec`, `logs -f`, `port-forward`, a client in a pod with in-cluster config, a webhook and an aggregated API in a pod on the edge, that a restart of the kubelet leaves
 the containers alone, an outage, the reconnect and the removal. During the outage reads, in-cluster config, DNS and the
 Service must work, also after the end of a container, a restart of the node's services and one of its host.
 
@@ -13,7 +13,7 @@ tests/cluster/run.sh --with upgrade kind 1.37
 tests/cluster/run.sh --with kubeedge kind 1.32
 ```
 
-It needs Linux or a Linux VM with Docker, Go, `kubectl`, and [kind](https://kind.sigs.k8s.io) for `kind`;
+It needs Linux or a Linux VM with Docker, Go, `kubectl`, `openssl`, and [kind](https://kind.sigs.k8s.io) for `kind`;
 about 6 GB of memory. The versions it knows are in the script. `--keep` leaves the working cluster, without
 the test of the removal, and its kubeconfig in `dist/kubeconfig`; `run.sh clean` removes it.
 
@@ -34,7 +34,7 @@ paused, so packets vanish as on a broken link.
 | `upgrade` | an `EdgeNodeUpgrade` to a new `2k8s-kube-api`, and one to a version that does not start, which must roll back; no container may change. Then host steps: one alone, the same again, one that fails, and Jobs that `2k8s-hub` may not make |
 | `kubeedge` | the edge node joins KubeEdge with `keadm`, with the cgroup driver `cgroupfs` and a podCIDR of kube-controller-manager's, which its site's range does not have; one conversion fails on a wrong checksum, one succeeds, then a revert and another conversion. No pod may stay `Terminating`, and the policies for the hub's Jobs may not refuse those of others |
 
-Both get their binaries from a container that serves them as a release would, and need `openssl`; `kubeedge` also
+Both get their binaries from a container that serves them as a release would; `kubeedge` also
 needs `curl`, and runs `keadm` on this host too.
 
 When something fails, the logs of the hub, the control plane and the edge's host are in

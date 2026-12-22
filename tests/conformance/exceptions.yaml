@@ -14,9 +14,9 @@
     - '[sig-network] EndpointSlice should support a Service with multiple ports specified in multiple EndpointSlices [Conformance]'
 
 - when: core-cannot-reach-pods
-  decision: D2, D4
+  decision: D17
   reason: >-
-    The apiserver opens a connection to the pod's address, for a webhook or an aggregated API. Behind NAT nothing routes there: the tunnel carries only the kubelet's streams.
+    The apiserver opens a connection to the pod's address, for a webhook or an aggregated API. Behind NAT nothing routes there while --pod-ranges of 2k8s-hub is not set.
   tests:
     - '[sig-api-machinery] AdmissionWebhook [Privileged:ClusterAdmin] listing mutating webhooks should work [Conformance]'
     - '[sig-api-machinery] AdmissionWebhook [Privileged:ClusterAdmin] listing validating webhooks should work [Conformance]'
@@ -40,9 +40,9 @@
     - '[sig-api-machinery] CustomResourceConversionWebhook [Privileged:ClusterAdmin] should be able to convert from CR v1 to CR v2 [Conformance]'
 
 - when: core-cannot-reach-pods
-  decision: D2, D4
+  decision: D17
   reason: >-
-    The test reads its result from the pod or Service through the apiserver's proxy, which opens a connection to the pod's address. Behind NAT nothing routes there.
+    The test reads its result from the pod or Service through the apiserver's proxy, which opens a connection to the pod's address. Behind NAT nothing routes there while --pod-ranges of 2k8s-hub is not set.
   tests:
     - '[sig-apps] ReplicaSet should serve a basic image on each replica with a public image [Conformance]'
     - '[sig-apps] ReplicationController should serve a basic image on each replica with a public image [Conformance]'

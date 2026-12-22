@@ -61,6 +61,7 @@ func anyOf(names []string) string {
 
 // quickTests cover each thing an edge node does for a pod once. Many of them KubeEdge skips.
 var quickTests = []string{
+	`[sig-api-machinery] AdmissionWebhook [Privileged:ClusterAdmin] should be able to deny pod and configmap creation [Conformance]`,
 	`[sig-apps] Deployment RollingUpdateDeployment should delete old pods and create new ones [Conformance]`,
 	`[sig-apps] Job should run a job to completion when tasks sometimes fail and are locally restarted [Conformance]`,
 	`[sig-apps] StatefulSet Basic StatefulSet functionality [StatefulSetBasic] should perform rolling updates and roll backs of template modifications [Conformance]`,
@@ -69,6 +70,7 @@ var quickTests = []string{
 	`[sig-network] DNS should support configurable pod DNS nameservers [Conformance]`,
 	`[sig-network] Networking Granular Checks: Pods should function for intra-pod communication: http [NodeConformance] [Conformance]`,
 	`[sig-network] Networking Granular Checks: Pods should function for node-pod communication: http [LinuxOnly] [NodeConformance] [Conformance]`,
+	`[sig-network] Proxy version v1 should proxy through a service and a pod [Conformance]`,
 	`[sig-network] Services should be able to create a functioning NodePort service [Conformance]`,
 	`[sig-network] Services should have session affinity work for service with type clusterIP [LinuxOnly] [Conformance]`,
 	`[sig-network] Services should serve a basic endpoint from pods [Conformance]`,

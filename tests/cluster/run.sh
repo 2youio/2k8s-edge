@@ -266,7 +266,13 @@ if [ "$distribution" = microk8s ]; then # its kube-controller-manager gives no p
     kubectl -n 2k8s-edge patch daemonset 2k8s-hub --type=json \
         -p '[{"op": "add", "path": "/spec/template/spec/containers/0/args/-", "value": "--default-pod-cidr=10.200.0.0/16"}]'
 fi
-kubectl -n 2k8s-edge create configmap 2k8s-hub-settings --from-literal=tunnel-names="$gateway"
+# The podCIDRs of all nodes; on MicroK8s those that the hub gives.
+case $distribution in
+kind) pod_ranges=10.244.0.0/16 ;;
+k3s) pod_ranges=10.42.0.0/16 ;;
+*) pod_ranges=10.200.0.0/16 ;;
+esac
+kubectl -n 2k8s-edge create configmap 2k8s-hub-settings --from-literal=tunnel-names="$gateway" --from-literal=pod-ranges=$pod_ranges
 # Runner disks are full and have swap; the edge's host is a container.
 {
     cat deploy/node/kubelet-config.yaml
@@ -434,6 +440,72 @@ docker run --rm --network "$edge_net" --cap-add NET_ADMIN --user 0 --entrypoint 
     curl -sk -m 5 -o /dev/null https://169.254.20.11:10550/
     case \$? in 35 | 56) ;; *) exit 1 ;; esac" || fail "the edge's network reaches the pods' API address"
 
+step "the core calls a pod on the edge"
+openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=from-core -addext subjectAltName=DNS:from-core.default.svc \
+    -keyout "$work/tls.key" -out "$work/tls.crt" 2>"$work/openssl" || fail "openssl: $(cat "$work/openssl")"
+kubectl create secret tls from-core --cert="$work/tls.crt" --key="$work/tls.key"
+kubectl apply -f $here/from-core.yaml
+kubectl wait --for=condition=Ready pod/from-core --timeout=180s
+ca_bundle=$(base64 <"$work/tls.crt" | tr -d '\n')
+kubectl apply -f - <<END
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingWebhookConfiguration
+metadata:
+  name: from-core
+webhooks:
+  - name: from-core.test.2you.io
+    clientConfig: {service: {namespace: default, name: from-core, path: /review}, caBundle: $ca_bundle}
+    rules: [{apiGroups: [""], apiVersions: [v1], resources: [configmaps], operations: [CREATE]}]
+    objectSelector: {matchLabels: {test: from-core}}
+    failurePolicy: Fail
+    sideEffects: None
+    admissionReviewVersions: [v1]
+---
+apiVersion: apiregistration.k8s.io/v1
+kind: APIService
+metadata:
+  name: v1alpha1.test.2you.io
+spec:
+  group: test.2you.io
+  version: v1alpha1
+  service: {namespace: default, name: from-core}
+  caBundle: $ca_bundle
+  groupPriorityMinimum: 100
+  versionPriority: 100
+END
+# raw <path> <text>: the apiserver's answer has the text.
+raw() { kubectl get --raw "$1" | grep -q "$2"; }
+pod_proxy=/api/v1/namespaces/default/pods/from-core:80/proxy/
+wait_for 60 raw $pod_proxy 'hello from the edge'
+wait_for 60 raw /api/v1/namespaces/default/services/from-core:80/proxy/ 'hello from the edge'
+wait_for 60 raw /api/v1/namespaces/default/pods/https:from-core:443/proxy/ 'hello from the edge'
+wait_for 60 raw /apis/test.2you.io/v1alpha1/hello 'an API on the edge'
+kubectl wait --for=condition=Available apiservice/v1alpha1.test.2you.io --timeout=60s
+labelled() { # one that the webhook looks at
+    printf 'apiVersion: v1\nkind: ConfigMap\nmetadata: {name: %s, namespace: default, labels: {test: from-core}}\n' "$1" | kubectl create -f -
+}
+says_no() {
+    if labelled refused 2>"$work/refused"; then # the apiserver does not know the webhook yet
+        kubectl delete configmap refused
+        return 1
+    fi
+    cat "$work/refused"
+    grep -q 'a webhook on the edge says no' "$work/refused"
+}
+wait_for 60 says_no
+labelled let-in
+# The edge's host has an address in the podCIDR too: that is no pod.
+host_ip=$(kubectl get pod from-core -o 'jsonpath={.status.podIP}' | sed 's/[0-9]*$/1/')
+core_dials() { docker run --rm --network "$core_host" "$curl_image" -s -m 5 -o /dev/null "http://$1/"; }
+core_host=container:$core
+[ "$distribution" != microk8s ] || core_host=host
+core_dials "$(kubectl get pod from-core -o 'jsonpath={.status.podIP}')" || fail "the core's host does not reach the pod"
+if core_dials "$host_ip:10250" || core_dials "$host_ip:10450" || core_dials "$host_ip:22"; then
+    fail "the core's host reaches the edge's host by $host_ip"
+fi
+# Offline an API that nobody answers for would hold up others' discovery.
+kubectl delete apiservice/v1alpha1.test.2you.io validatingwebhookconfiguration/from-core configmap/let-in
+
 step "logs -f"
 kubectl logs -f --tail=1 ticker >"$work/ticker" &
 five_ticks() { [ "$(grep -c '^tick' "$work/ticker")" -ge 5 ]; }
@@ -450,7 +522,7 @@ kill "$forward"
 forward=
 
 step "what 2k8s-hub says of the cluster"
-for check in KubeletAccess NodeCertificates PodCertificates Authorization; do
+for check in KubeletAccess PodAccess NodeCertificates PodCertificates Authorization; do
     wait_for 180 kubectl -n 2k8s-edge wait --for="condition=edge.2you.io/$check" pod -l app.kubernetes.io/name=2k8s-hub --timeout=5s
 done
 
@@ -514,6 +586,13 @@ wait_for 180 read_config
 wait_for 60 read_node
 wait_for 60 offline_web
 wait_for 60 in_cluster
+# The core's calls to a pod there fail at once, and the hub says of which node.
+fails_at_once() {
+    began=$(date +%s)
+    ! kubectl get --raw $pod_proxy --request-timeout=20s && [ $(($(date +%s) - began)) -le 3 ]
+}
+wait_for 60 fails_at_once
+kubectl -n 2k8s-edge logs ds/2k8s-hub -c 2k8s-hub --tail=200 | grep -q 'edge-1 has no tunnel' || fail "the hub does not name the node"
 keeps_containers 2k8s-kube-api.service kubelet.service # which now start from the disk
 wait_for 120 read_config
 wait_for 60 read_node
@@ -537,7 +616,7 @@ step "the edge's host restarts during the outage"
 containers >"$work/before"
 docker restart "$edge" >/dev/null
 sleep 10 # for cgroup.service
-wait_for 300 started_again web client ticker in-cluster
+wait_for 300 started_again web client ticker in-cluster from-core
 wait_for 120 read_config
 wait_for 60 read_node
 wait_for 120 offline_web
@@ -552,6 +631,7 @@ wait_for 120 kubectl wait --for=condition=Ready pod -l app=test --timeout=5s
 kubectl exec web -- true
 wait_for 60 in_cluster_user
 wait_for 60 in_cluster
+wait_for 120 raw $pod_proxy 'hello from the edge' # at the address that it has since
 kubectl logs --tail=1 ticker | grep -q '^tick' || fail "no logs after the outage"
 [ "$(pod_uids)" = "$uids" ] || fail "the outage replaced pods: $uids became $(pod_uids)"
 
@@ -625,15 +705,15 @@ if [ -n "$sites" ]; then
     kubectl delete node edge-3
     docker rm -fv "$edge-2" "$edge-3" >/dev/null
 fi
-kubectl delete -f $here/workload.yaml --wait=false
+kubectl delete -f $here/workload.yaml -f $here/from-core.yaml --wait=false
 on_edge sh /root/join/join.sh reset
 kubectl delete node edge-1
 kubectl delete --ignore-not-found -f dist/2k8s-edge-daemonsets.yaml --wait=false
 kubectl delete --ignore-not-found -f dist/2k8s-edge.yaml --timeout=180s
 netns=container:$core
 [ "$distribution" != microk8s ] || netns=host
-tables=$(docker run --rm --network "$netns" --cap-add NET_ADMIN --entrypoint nft "$node_image" list tables)
-case $tables in *edge-hub*) fail "the redirect stays on the host" ;; esac
+tables=$(docker run --rm --network "$netns" --cap-add NET_ADMIN --entrypoint sh "$node_image" -c 'nft list tables; ip rule')
+case $tables in *edge-hub* | *edge-pods* | *10447*) fail "the ways to the edge stay on the host: $tables" ;; esac
 if on_edge ip link show type dummy | grep -E 'dummy-edge-(dns|api)'; then
     fail "addresses stay on the edge's host"
 fi

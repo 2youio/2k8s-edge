@@ -302,7 +302,7 @@ func TestRunOnEdgeNodes(t *testing.T) {
 		t.Errorf("pods %v, elsewhere %v", r.PodsByNode, r.Elsewhere)
 	}
 	text, ok := report(r, nil)
-	if !ok || !strings.Contains(text, "nodes: edge1, edge2, site a") || !strings.Contains(text, "25 passed, 0 failed") {
+	if !ok || !strings.Contains(text, "nodes: edge1, edge2, site a") || !strings.Contains(text, "27 passed, 0 failed") {
 		t.Errorf("report %t:\n%s", ok, text)
 	}
 	if data, _ := os.ReadFile(filepath.Join(dir, logFile)); string(data) != "the log" {
