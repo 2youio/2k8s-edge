@@ -1,0 +1,48 @@
+# API Priority and Fairness for the edge DaemonSets (2k8s-kube-api-cache, S4):
+# their ServiceAccounts list all Services and EndpointSlices, so a reconnect
+# storm of edges queues on this level and never starves core controllers.
+# Edge kubelets stay in system:nodes' default flow. Applied by the core install.
+apiVersion: flowcontrol.apiserver.k8s.io/v1
+kind: PriorityLevelConfiguration
+metadata:
+  name: 2k8s-edge
+spec:
+  type: Limited
+  limited:
+    nominalConcurrencyShares: 20
+    lendablePercent: 0
+    limitResponse:
+      type: Queue
+      queuing:
+        queues: 64
+        handSize: 6
+        queueLengthLimit: 50
+---
+apiVersion: flowcontrol.apiserver.k8s.io/v1
+kind: FlowSchema
+metadata:
+  name: 2k8s-edge-daemonsets
+spec:
+  priorityLevelConfiguration:
+    name: 2k8s-edge
+  # Below the built-in system-nodes (500), above service-accounts (9000).
+  matchingPrecedence: 1000
+  distinguisherMethod:
+    type: ByUser
+  rules:
+    - subjects:
+        - kind: ServiceAccount
+          serviceAccount: {namespace: kube-system, name: kube-proxy-edge}
+        - kind: ServiceAccount
+          serviceAccount: {namespace: kube-system, name: coredns-edge}
+        - kind: ServiceAccount
+          serviceAccount: {namespace: kube-system, name: calico-node-edge}
+      resourceRules:
+        - verbs: ["*"]
+          apiGroups: ["*"]
+          resources: ["*"]
+          clusterScope: true
+          namespaces: ["*"]
+      nonResourceRules:
+        - verbs: ["*"]
+          nonResourceURLs: ["*"]

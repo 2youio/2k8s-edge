@@ -1,0 +1,472 @@
+package cache
+
+import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"math/big"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/fields"
+	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/watch"
+)
+
+func TestParseRequest(t *testing.T) {
+	cases := []struct {
+		url                      string
+		ok                       bool
+		verb, res, ns, name, sub string
+		group                    string
+	}{
+		{url: "/api/v1/pods", ok: true, verb: verbList, res: "pods"},
+		{url: "/api/v1/namespaces/a/pods?watch=1&resourceVersion=5", ok: true, verb: verbWatch, res: "pods", ns: "a"},
+		{url: "/api/v1/namespaces/a/pods/p", ok: true, verb: verbGet, res: "pods", ns: "a", name: "p"},
+		{url: "/api/v1/namespaces/a/pods/p/status", ok: true, verb: verbGet, res: "pods", ns: "a", name: "p", sub: "status"},
+		{url: "/api/v1/namespaces/a", ok: true, verb: verbGet, res: "namespaces", name: "a"},
+		{url: "/api/v1/namespaces/a/status", ok: true, verb: verbGet, res: "namespaces", name: "a", sub: "status"},
+		{url: "/api/v1/namespaces", ok: true, verb: verbList, res: "namespaces"},
+		{url: "/apis/discovery.k8s.io/v1/endpointslices?labelSelector=a%3Db&limit=500", ok: true, verb: verbList, res: "endpointslices", group: "discovery.k8s.io"},
+		{url: "/api/v1/pods?fieldSelector=spec.nodeName%3Dn", ok: true, verb: verbList, res: "pods"},
+		{url: "/api/v1/pods?fieldSelector=status.phase%3DRunning"},
+		{url: "/api/v1/pods?continue=abc"},
+		{url: "/api/v1/pods?resourceVersionMatch=Exact&resourceVersion=5"},
+		{url: "/api/v1/namespaces/a/pods/p/log"},
+		{url: "/api/v1/namespaces/a/pods/p/exec"},
+		{url: "/api/v1/namespaces/a/pods/p?watch=1"},
+		{url: "/api/v1/namespaces/a/pods/p?labelSelector=a"},
+		{url: "/api/v1/watch/pods"},
+		{url: "/api/v1/namespaces/a/services/s/proxy/x"},
+		{url: "/api/v1/pods?sendInitialEvents=true"},
+		{url: "/api/v1/pods?watch=1&timeoutSeconds=x"},
+		{url: "/api/v1/pods?labelSelector=%3D%3D%3D"},
+		{url: "/api"},
+		{url: "/apis/apps/v1"},
+		{url: "/version"},
+	}
+	for _, c := range cases {
+		req, ok := parseRequest(httptest.NewRequest("GET", c.url, nil))
+		if ok != c.ok {
+			t.Errorf("%s: ok %v", c.url, ok)
+			continue
+		}
+		if !ok {
+			continue
+		}
+		if req.verb != c.verb || req.gvr.Resource != c.res || req.namespace != c.ns || req.name != c.name || req.subresource != c.sub || req.gvr.Group != c.group {
+			t.Errorf("%s: %+v", c.url, req)
+		}
+	}
+	if _, ok := parseRequest(httptest.NewRequest("POST", "/api/v1/pods", nil)); ok {
+		t.Error("POST is cacheable")
+	}
+	req, _ := parseRequest(httptest.NewRequest("GET", "/api/v1/pods?watch=true&allowWatchBookmarks=true&timeoutSeconds=7&labelSelector=b%3D1,a%3D2", nil))
+	if !req.bookmarks || req.timeout != 7*time.Second || req.labels.String() != "a=2,b=1" {
+		t.Errorf("params: %+v", req)
+	}
+}
+
+func TestSelectorKeyAndPath(t *testing.T) {
+	a := selector{Version: "v1", Resource: "pods", Labels: "a=1"}
+	b := selector{Version: "v1", Resource: "pods", Fields: "a=1"}
+	g := selector{Get: true, Group: "apps", Version: "v1", Resource: "deployments", Namespace: "n", Name: "d"}
+	if a.key() == b.key() || a.key() == g.key() {
+		t.Fatal("keys collide")
+	}
+	if p := g.path(); p != "/apis/apps/v1/namespaces/n/deployments/d" {
+		t.Fatal(p)
+	}
+	if p := (selector{Get: true, Version: "v1", Resource: "nodes", Name: "x", Subresource: "status"}).path(); p != "/api/v1/nodes/x/status" {
+		t.Fatal(p)
+	}
+	if q := a.query().Encode(); q != "labelSelector=a%3D1" {
+		t.Fatal(q)
+	}
+}
+
+func TestNegotiate(t *testing.T) {
+	meta1 := &schema.GroupVersion{Group: "meta.k8s.io", Version: "v1"}
+	cases := []struct {
+		accept, verb string
+		builtin, ok  bool
+		media        string
+		meta         *schema.GroupVersion
+	}{
+		{"", verbList, true, true, mediaJSON, nil},
+		{"*/*", verbGet, false, true, mediaJSON, nil},
+		{acceptClientGo, verbList, true, true, mediaProto, nil},
+		{acceptClientGo, verbList, false, true, mediaJSON, nil},
+		{mediaProto, verbList, false, false, "", nil},
+		{"application/yaml", verbGet, true, false, "", nil},
+		{"application/json;as=Table;v=v1;g=meta.k8s.io", verbList, true, false, "", nil},
+		{"application/json;as=Table;v=v1;g=meta.k8s.io, application/json", verbList, true, true, mediaJSON, nil},
+		{acceptMetaList, verbList, false, true, mediaJSON, meta1},
+		{acceptMetaList, verbGet, true, false, "", nil},
+		{"application/vnd.kubernetes.protobuf;as=PartialObjectMetadata;g=meta.k8s.io;v=v1", verbWatch, false, true, mediaProto, meta1},
+		{"application/json;as=PartialObjectMetadata;g=meta.k8s.io;v=v1beta1", verbGet, true, true, mediaJSON, &schema.GroupVersion{Group: "meta.k8s.io", Version: "v1beta1"}},
+		{"application/json;as=PartialObjectMetadata;g=other;v=v1", verbGet, true, false, "", nil},
+		{"application/json;q=0, application/vnd.kubernetes.protobuf", verbGet, true, true, mediaProto, nil},
+		{"garbage;;", verbGet, true, false, "", nil},
+	}
+	for _, c := range cases {
+		tg, ok := negotiate(c.accept, c.verb, c.builtin)
+		if ok != c.ok || tg.mediaType != c.media || (tg.metaGV == nil) != (c.meta == nil) || (c.meta != nil && *tg.metaGV != *c.meta) {
+			t.Errorf("%q %s builtin=%v: %+v %v", c.accept, c.verb, c.builtin, tg, ok)
+		}
+	}
+	tg := target{mediaType: mediaProto, metaGV: meta1}
+	if ct := tg.contentType(verbWatch); ct != mediaProto+";as=PartialObjectMetadata;g=meta.k8s.io;v=v1;stream=watch" {
+		t.Error(ct)
+	}
+	if ct := tg.contentType(verbList); ct != mediaProto+";as=PartialObjectMetadataList;g=meta.k8s.io;v=v1" {
+		t.Error(ct)
+	}
+}
+
+func TestCodecRoundTrips(t *testing.T) {
+	p := pod("ns", "p", "n1", map[string]string{"a": "b"})
+	p.ResourceVersion = "7"
+	data, err := encodeStored(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if data[0] != protoMagic[0] {
+		t.Fatal("built-in not stored as protobuf")
+	}
+	obj, err := decode(data, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := obj.(*corev1.Pod); got.Spec.NodeName != "n1" || got.Kind != "Pod" || got.APIVersion != "v1" {
+		t.Fatalf("protobuf round trip: %+v", got)
+	}
+	js, err := encode(p, mediaJSON)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if obj, err = decode(js, mediaJSON); err != nil || obj.(*corev1.Pod).Labels["a"] != "b" {
+		t.Fatalf("JSON round trip: %v", err)
+	}
+	cr := unstructuredObj("crd.projectcalico.org/v1", "IPPool", "", "pool")
+	cr.Object["spec"] = map[string]any{"cidr": "10.0.0.0/8"}
+	data, err = encodeStored(cr)
+	if err != nil || data[0] != '{' {
+		t.Fatalf("custom resource not stored as JSON: %v", err)
+	}
+	if obj, err = decode(data, ""); err != nil || obj.GetObjectKind().GroupVersionKind().Kind != "IPPool" {
+		t.Fatalf("custom resource round trip: %v", err)
+	}
+	if _, err := encode(cr, mediaProto); err == nil {
+		t.Fatal("custom resource encoded as protobuf")
+	}
+	if _, err := decode([]byte(`{"metadata":{}}`), mediaJSON); err == nil {
+		t.Fatal("object without kind decoded")
+	}
+	if _, err := decode([]byte(`nope`), mediaJSON); err == nil {
+		t.Fatal("garbage decoded")
+	}
+	if _, err := encode(p, "application/yaml-ish"); err == nil {
+		t.Fatal("unknown media type encoded")
+	}
+}
+
+func TestListsAndPartial(t *testing.T) {
+	items := []runtime.Object{pod("a", "p1", "n", nil), pod("a", "p2", "n", nil)}
+	list, err := newList(schema.GroupVersionKind{Version: "v1", Kind: "PodList"}, items, "9")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, rv, err := listItems(list)
+	if err != nil || rv != "9" || len(got) != 2 {
+		t.Fatalf("typed list: %v %s %d", err, rv, len(got))
+	}
+	cr := unstructuredObj("x.io/v1", "Thing", "a", "t")
+	ul, err := newList(schema.GroupVersionKind{Group: "x.io", Version: "v1", Kind: "ThingList"}, []runtime.Object{cr}, "3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, rv, err = listItems(ul); err != nil || rv != "3" || got[0].GetObjectKind().GroupVersionKind().Kind != "Thing" {
+		t.Fatalf("unstructured list: %v", err)
+	}
+	gv := schema.GroupVersion{Group: "meta.k8s.io", Version: "v1"}
+	pl, err := partialList(append(items, cr), "9", gv)
+	if err != nil || len(pl.Items) != 3 || pl.Items[2].Name != "t" || pl.Kind != "PartialObjectMetadataList" {
+		t.Fatalf("partial list: %v %+v", err, pl)
+	}
+	if _, err := partial(&metav1.Status{}, gv); err == nil {
+		t.Fatal("partial of an object without metadata")
+	}
+	if b := newObject(schema.GroupVersionKind{Version: "v1", Kind: "ConfigMap"}); b.(*corev1.ConfigMap).Kind != "ConfigMap" {
+		t.Fatal("typed bookmark object")
+	}
+	if fs := fieldSet(pod("a", "p", "node-1", nil)); fs["spec.nodeName"] != "node-1" || fs["metadata.namespace"] != "a" {
+		t.Fatalf("field set %v", fs)
+	}
+	if fs := fieldSet(cr); fs["spec.nodeName"] != "" || fs["metadata.name"] != "t" {
+		t.Fatalf("field set %v", fs)
+	}
+}
+
+func stored(t *testing.T, name, rv string) storedObject {
+	p := pod("a", name, "n", nil)
+	p.ResourceVersion = rv
+	o, err := toStored(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return o
+}
+
+func TestStoreReplaceApplyAndReopen(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "c.db")
+	s, err := OpenStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := selMeta{Selector: selector{Version: "v1", Resource: "pods"}, RV: 10, APIVersion: "v1", Kind: "PodList"}
+	key := m.Selector.key()
+	ch, err := s.replace("id", key, m, []storedObject{stored(t, "a", "1"), stored(t, "b", "2")})
+	if err != nil || len(ch) != 2 {
+		t.Fatalf("first replace: %v %v", err, ch)
+	}
+	m.RV = 20
+	ch, err = s.replace("id", key, m, []storedObject{stored(t, "b", "3"), stored(t, "c", "4")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	types := map[string]watch.EventType{}
+	for _, c := range ch {
+		types[c.Obj.Key] = c.Type
+	}
+	if types["a/a"] != watch.Deleted || types["a/b"] != watch.Modified || types["a/c"] != watch.Added || len(types) != 3 {
+		t.Fatalf("diff %v", types)
+	}
+	m.RV = 21
+	if err := s.apply("id", key, m, watch.Deleted, stored(t, "c", "21")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.setMeta("id", key, selMeta{Selector: m.Selector, RV: 25, APIVersion: "v1", Kind: "PodList"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.putToken("h", tokenRecord{Identity: "x", Expiry: time.Now().Add(time.Hour)}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.putToken("old", tokenRecord{Identity: "y", Expiry: time.Now().Add(-time.Hour)}, time.Now().Add(-2*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.putToken("new", tokenRecord{Identity: "z"}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+
+	if s, err = OpenStore(path); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	got, found, err := s.meta("id", key)
+	if err != nil || !found || got.RV != 25 || got.gvk().Kind != "PodList" {
+		t.Fatalf("meta after reopen: %v %v %+v", err, found, got)
+	}
+	objs, err := s.objects("id", key)
+	if err != nil || len(objs) != 1 || objs[0].Key != "a/b" || objs[0].RV != "3" {
+		t.Fatalf("objects after reopen: %v %+v", err, objs)
+	}
+	if _, found, _ := s.object("id", key, "a/c"); found {
+		t.Fatal("deleted object found")
+	}
+	if o, found, _ := s.object("id", key, "a/b"); !found || o.RV != "3" {
+		t.Fatal("object a/b")
+	}
+	if rec, found, _ := s.token("h"); !found || rec.Identity != "x" {
+		t.Fatal("token lost")
+	}
+	if _, found, _ := s.token("old"); found {
+		t.Fatal("expired token kept")
+	}
+	if objs, _ := s.objects("other", key); len(objs) != 0 {
+		t.Fatal("identities share objects")
+	}
+	if ms, _ := s.metas("id"); len(ms) != 1 {
+		t.Fatalf("metas %v", ms)
+	}
+	if err := s.drop("id", key); err != nil {
+		t.Fatal(err)
+	}
+	if _, found, _ := s.meta("id", key); found {
+		t.Fatal("dropped selection found")
+	}
+	if err := s.drop("nobody", key); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.setMeta("nobody", key, m); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTokenIdentity(t *testing.T) {
+	exp := time.Now().Add(time.Hour).Unix()
+	id, e := tokenIdentity(jwt(map[string]any{"sub": "system:serviceaccount:a:b", "exp": exp}), "h")
+	if id != "system:serviceaccount:a:b" || e.Unix() != exp {
+		t.Fatal(id, e)
+	}
+	if id, _ := tokenIdentity(jwt(map[string]any{"iss": "oidc", "sub": "joe"}), "h"); id != "jwt:oidc#joe" {
+		t.Fatal(id)
+	}
+	if id, e := tokenIdentity("abcdef.0123456789abcdef", "h"); id != "token:h" || !e.IsZero() {
+		t.Fatal(id)
+	}
+	if id, _ := tokenIdentity("a.!!.c", "h"); id != "token:h" {
+		t.Fatal(id)
+	}
+}
+
+func writeCert(t *testing.T, path, cn string, mod time.Time) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: cn},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour)}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kder, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	data = append(data, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: kder})...)
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, mod, mod); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCertFileReloadsOnRotation(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "kubelet-client-current.pem")
+	f := NewCertFile(path)
+	if _, err := f.Certificate(); err == nil {
+		t.Fatal("missing file read")
+	}
+	writeCert(t, path, "system:node:a", time.Now().Add(-time.Minute))
+	if cn, err := f.CommonName(); err != nil || cn != "system:node:a" {
+		t.Fatal(cn, err)
+	}
+	c1, _ := f.GetClientCertificate(nil)
+	if c2, _ := f.Certificate(); c1 != c2 {
+		t.Fatal("unchanged file read again")
+	}
+	writeCert(t, path, "system:node:b", time.Now())
+	if cn, err := f.CommonName(); err != nil || cn != "system:node:b" {
+		t.Fatal(cn, err)
+	}
+	if err := os.WriteFile(path, []byte("junk"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.CommonName(); err == nil {
+		t.Fatal("junk certificate accepted")
+	}
+}
+
+func TestCoversAndMatches(t *testing.T) {
+	everything := func(gvr schema.GroupVersionResource, ns string, f string) *request {
+		fs, _ := fields.ParseSelector(f)
+		return &request{gvr: gvr, namespace: ns, labels: labels.Everything(), fields: fs}
+	}
+	pods := schema.GroupVersionResource{Version: "v1", Resource: "pods"}
+	node := selMeta{Selector: selector{Version: "v1", Resource: "pods", Fields: "spec.nodeName=n1"}}
+	all := selMeta{Selector: selector{Version: "v1", Resource: "pods"}}
+	nsA := selMeta{Selector: selector{Version: "v1", Resource: "pods", Namespace: "a"}}
+	labelled := selMeta{Selector: selector{Version: "v1", Resource: "pods", Labels: "x=y"}}
+	if !covers(node, everything(pods, "", "spec.nodeName=n1,metadata.name=p")) || covers(node, everything(pods, "", "")) {
+		t.Fatal("node selection")
+	}
+	if !covers(all, everything(pods, "a", "")) || !covers(nsA, everything(pods, "a", "")) || covers(nsA, everything(pods, "b", "")) {
+		t.Fatal("namespace coverage")
+	}
+	if covers(labelled, everything(pods, "", "")) || covers(all, everything(schema.GroupVersionResource{Version: "v1", Resource: "services"}, "", "")) {
+		t.Fatal("labelled or other resource")
+	}
+	ls, _ := labels.Parse("app=x")
+	fs, _ := fields.ParseSelector("spec.nodeName=n1")
+	req := &request{gvr: pods, namespace: "a", labels: ls, fields: fs}
+	if !matches(pod("a", "p", "n1", map[string]string{"app": "x"}), req) ||
+		matches(pod("b", "p", "n1", map[string]string{"app": "x"}), req) ||
+		matches(pod("a", "p", "n2", map[string]string{"app": "x"}), req) ||
+		matches(pod("a", "p", "n1", nil), req) {
+		t.Fatal("matches")
+	}
+}
+
+func TestSelectionHistoryAndSlowWatchers(t *testing.T) {
+	e := newEnv(t, func(c *Config) { c.History = 3; c.WatcherBuffer = 1 })
+	s, err := e.cache.selection("id", selector{Version: "v1", Resource: "configmaps"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cm := func(name, rv string) runtime.Object {
+		c := configMap("a", name, nil)
+		c.ResourceVersion = rv
+		return c
+	}
+	if err := s.replace(metav1.TypeMeta{APIVersion: "v1", Kind: "ConfigMapList"}, []runtime.Object{cm("x", "5")}, 10); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.replace(metav1.TypeMeta{APIVersion: "v1", Kind: "ConfigMapList"}, nil, 9); err != nil {
+		t.Fatal(err)
+	}
+	if objs, _ := e.store.objects("id", s.key); len(objs) != 1 {
+		t.Fatal("older list replaced a newer set")
+	}
+	for i, rv := range []string{"11", "12", "13", "14"} {
+		if err := s.apply(watch.Modified, cm("x", rv)); err != nil {
+			t.Fatal(i, err)
+		}
+	}
+	if err := s.apply(watch.Modified, cm("x", "12")); err != nil {
+		t.Fatal(err)
+	}
+	if m, _ := s.snapshot(); m.RV != 14 {
+		t.Fatalf("stale event applied: %d", m.RV)
+	}
+	if _, _, err := s.subscribe("10", false, false); err == nil {
+		t.Fatal("resumed from before the history")
+	}
+	if _, _, err := s.subscribe("15", false, false); err == nil {
+		t.Fatal("resumed from the future")
+	}
+	if _, _, err := s.subscribe("x", false, false); err == nil {
+		t.Fatal("bad resourceVersion accepted")
+	}
+	w, first, err := s.subscribe("12", true, false)
+	if err != nil || len(first) != 2 {
+		t.Fatalf("resume: %v %d", err, len(first))
+	}
+	// A watcher that does not read is dropped rather than blocking others.
+	_ = s.bookmark(20)
+	_ = s.apply(watch.Modified, cm("x", "21"))
+	if _, ok := <-w.ch; !ok {
+		t.Fatal("first event lost")
+	}
+	if _, ok := <-w.ch; ok {
+		t.Fatal("slow watcher kept")
+	}
+	if err := s.bookmark(19); err != nil {
+		t.Fatal(err)
+	}
+	s.unsubscribe(w)
+}

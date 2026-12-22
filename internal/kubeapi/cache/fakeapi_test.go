@@ -1,0 +1,544 @@
+package cache
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/fields"
+	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/watch"
+)
+
+// fakeResource is a resource the fake apiserver serves.
+type fakeResource struct {
+	gvk        schema.GroupVersionKind
+	namespaced bool
+}
+
+var fakeResources = map[string]fakeResource{
+	"/v1/pods":                           {schema.GroupVersionKind{Version: "v1", Kind: "Pod"}, true},
+	"/v1/configmaps":                     {schema.GroupVersionKind{Version: "v1", Kind: "ConfigMap"}, true},
+	"/v1/secrets":                        {schema.GroupVersionKind{Version: "v1", Kind: "Secret"}, true},
+	"/v1/services":                       {schema.GroupVersionKind{Version: "v1", Kind: "Service"}, true},
+	"/v1/nodes":                          {schema.GroupVersionKind{Version: "v1", Kind: "Node"}, false},
+	"discovery.k8s.io/v1/endpointslices": {schema.GroupVersionKind{Group: "discovery.k8s.io", Version: "v1", Kind: "EndpointSlice"}, true},
+	"crd.projectcalico.org/v1/ippools":   {schema.GroupVersionKind{Group: "crd.projectcalico.org", Version: "v1", Kind: "IPPool"}, false},
+}
+
+type fakeEvent struct {
+	res string
+	typ watch.EventType
+	obj runtime.Object
+	rv  uint64
+}
+
+type fakeReq struct {
+	user, method, path, query, accept, contentType string
+	body                                           []byte
+}
+
+// fakeAPI is an in-memory apiserver: tokens, deny rules, list, get, watch with
+// a compactable event log, and recorded writes.
+type fakeAPI struct {
+	mu        sync.Mutex
+	rv        uint64
+	objs      map[string]map[string]runtime.Object
+	log       []fakeEvent
+	compacted uint64
+	// goneAsEvent answers an expired watch with an ERROR event, else HTTP 410.
+	goneAsEvent bool
+	users       map[string]string
+	deny        map[string]bool // user|verb|resource
+	writeStatus int
+	reqs        []fakeReq
+	changed     chan struct{}
+	activeWatch map[string]int // user|path|query → open watches
+	watchTotal  atomic.Int64
+}
+
+func newFakeAPI() *fakeAPI {
+	return &fakeAPI{
+		objs: map[string]map[string]runtime.Object{}, users: map[string]string{},
+		deny: map[string]bool{}, changed: make(chan struct{}), activeWatch: map[string]int{},
+		rv: 100,
+	}
+}
+
+func (f *fakeAPI) notify() {
+	close(f.changed)
+	f.changed = make(chan struct{})
+}
+
+func resKey(obj runtime.Object) string {
+	gvk := obj.GetObjectKind().GroupVersionKind()
+	for k, r := range fakeResources {
+		if r.gvk == gvk {
+			return k
+		}
+	}
+	panic("unknown kind " + gvk.String())
+}
+
+// put creates or updates obj, which must carry its kind.
+func (f *fakeAPI) put(obj runtime.Object) runtime.Object {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	obj = obj.DeepCopyObject()
+	res := resKey(obj)
+	acc, _ := meta.Accessor(obj)
+	f.rv++
+	acc.SetResourceVersion(strconv.FormatUint(f.rv, 10))
+	if acc.GetUID() == "" {
+		acc.SetUID(types.UID("uid-" + acc.GetName()))
+	}
+	key := acc.GetNamespace() + "/" + acc.GetName()
+	if f.objs[res] == nil {
+		f.objs[res] = map[string]runtime.Object{}
+	}
+	typ := watch.Added
+	if _, ok := f.objs[res][key]; ok {
+		typ = watch.Modified
+	}
+	f.objs[res][key] = obj
+	f.log = append(f.log, fakeEvent{res: res, typ: typ, obj: obj.DeepCopyObject(), rv: f.rv})
+	f.notify()
+	return obj.DeepCopyObject()
+}
+
+func (f *fakeAPI) remove(obj runtime.Object) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	res := resKey(obj)
+	acc, _ := meta.Accessor(obj)
+	key := acc.GetNamespace() + "/" + acc.GetName()
+	old, ok := f.objs[res][key]
+	if !ok {
+		return
+	}
+	delete(f.objs[res], key)
+	f.rv++
+	old = old.DeepCopyObject()
+	oacc, _ := meta.Accessor(old)
+	oacc.SetResourceVersion(strconv.FormatUint(f.rv, 10))
+	f.log = append(f.log, fakeEvent{res: res, typ: watch.Deleted, obj: old, rv: f.rv})
+	f.notify()
+}
+
+// compact makes every watch from before the current resourceVersion get 410.
+func (f *fakeAPI) compact() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.compacted = f.rv
+}
+
+// bookmark sends a bookmark at the current resourceVersion to watches that allow them.
+func (f *fakeAPI) bookmark() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.rv++
+	f.log = append(f.log, fakeEvent{typ: watch.Bookmark, rv: f.rv})
+	f.notify()
+}
+
+func (f *fakeAPI) requests(method, pathPrefix string) []fakeReq {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []fakeReq
+	for _, r := range f.reqs {
+		if r.method == method && strings.HasPrefix(r.path, pathPrefix) {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func (f *fakeAPI) lists(path string) int {
+	n := 0
+	for _, r := range f.requests(http.MethodGet, path) {
+		if r.path == path && !strings.Contains(r.query, "watch=") {
+			n++
+		}
+	}
+	return n
+}
+
+func (f *fakeAPI) openWatches() map[string]int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := map[string]int{}
+	for k, v := range f.activeWatch {
+		if v > 0 {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+type fakePath struct {
+	res, namespace, name, sub string
+}
+
+func parseFakePath(p string) (fakePath, bool) {
+	parts := strings.Split(strings.Trim(p, "/"), "/")
+	var fp fakePath
+	var gv string
+	switch {
+	case len(parts) >= 3 && parts[0] == "api":
+		gv, parts = "/"+parts[1], parts[2:]
+	case len(parts) >= 4 && parts[0] == "apis":
+		gv, parts = parts[1]+"/"+parts[2], parts[3:]
+	default:
+		return fp, false
+	}
+	if len(parts) >= 3 && parts[0] == "namespaces" {
+		fp.namespace, parts = parts[1], parts[2:]
+	}
+	fp.res = gv + "/" + parts[0]
+	if len(parts) > 1 {
+		fp.name = parts[1]
+	}
+	if len(parts) > 2 {
+		fp.sub = parts[2]
+	}
+	_, ok := fakeResources[fp.res]
+	return fp, ok
+}
+
+func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	user := f.users[strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")]
+	if c := r.Header.Get("X-Fake-Cert"); c != "" {
+		user = c
+	}
+	body, _ := io.ReadAll(r.Body)
+	f.mu.Lock()
+	f.reqs = append(f.reqs, fakeReq{user: user, method: r.Method, path: r.URL.Path, query: r.URL.RawQuery,
+		accept: r.Header.Get("Accept"), contentType: r.Header.Get("Content-Type"), body: body})
+	f.mu.Unlock()
+	if user == "" {
+		f.status(w, r, apierrors.NewUnauthorized("Unauthorized"))
+		return
+	}
+	fp, ok := parseFakePath(r.URL.Path)
+	if !ok {
+		f.status(w, r, apierrors.NewNotFound(schema.GroupResource{}, r.URL.Path))
+		return
+	}
+	q := r.URL.Query()
+	verb := map[string]string{http.MethodPost: "create", http.MethodPut: "update", http.MethodPatch: "patch", http.MethodDelete: "delete"}[r.Method]
+	switch {
+	case verb != "":
+	case fp.name != "":
+		verb = "get"
+	case q.Get("watch") == "true" || q.Get("watch") == "1":
+		verb = "watch"
+	default:
+		verb = "list"
+	}
+	if f.deny[user+"|"+verb+"|"+fp.res] {
+		gr := schema.GroupResource{Resource: fp.res}
+		f.status(w, r, apierrors.NewForbidden(gr, fp.name, errors.New("denied")))
+		return
+	}
+	if strings.Contains(r.Header.Get("Accept"), "as=Table") {
+		w.Header().Set("Content-Type", mediaJSON)
+		_, _ = w.Write([]byte(`{"kind":"Table","apiVersion":"meta.k8s.io/v1","rows":[]}`))
+		return
+	}
+	switch verb {
+	case "get":
+		f.serveGet(w, r, fp)
+	case "list":
+		f.serveList(w, r, fp)
+	case "watch":
+		f.serveWatch(w, r, fp, user)
+	default:
+		f.serveWrite(w, r, fp)
+	}
+}
+
+func (f *fakeAPI) encoding(r *http.Request, gvk schema.GroupVersionKind) string {
+	if strings.Contains(r.Header.Get("Accept"), mediaProto) && builtin(gvk) {
+		return mediaProto
+	}
+	return mediaJSON
+}
+
+func (f *fakeAPI) write(w http.ResponseWriter, r *http.Request, code int, obj runtime.Object) {
+	mt := f.encoding(r, obj.GetObjectKind().GroupVersionKind())
+	data, err := encode(obj, mt)
+	if err != nil {
+		panic(err)
+	}
+	w.Header().Set("Content-Type", mt)
+	w.WriteHeader(code)
+	_, _ = w.Write(data)
+}
+
+func (f *fakeAPI) status(w http.ResponseWriter, r *http.Request, err error) {
+	st := err.(apierrors.APIStatus).Status()
+	st.APIVersion, st.Kind = "v1", "Status"
+	f.write(w, r, int(st.Code), &st)
+}
+
+func (f *fakeAPI) serveGet(w http.ResponseWriter, r *http.Request, fp fakePath) {
+	f.mu.Lock()
+	obj, ok := f.objs[fp.res][fp.namespace+"/"+fp.name]
+	if ok {
+		obj = obj.DeepCopyObject()
+	}
+	f.mu.Unlock()
+	if !ok {
+		f.status(w, r, apierrors.NewNotFound(schema.GroupResource{Resource: fp.res}, fp.name))
+		return
+	}
+	f.write(w, r, http.StatusOK, obj)
+}
+
+func selects(obj runtime.Object, fp fakePath, ls labels.Selector, fs fields.Selector) bool {
+	acc, _ := meta.Accessor(obj)
+	if fp.namespace != "" && acc.GetNamespace() != fp.namespace {
+		return false
+	}
+	return ls.Matches(labels.Set(acc.GetLabels())) && fs.Matches(fields.Set(fieldSet(obj)))
+}
+
+func (f *fakeAPI) serveList(w http.ResponseWriter, r *http.Request, fp fakePath) {
+	ls, _ := labels.Parse(r.URL.Query().Get("labelSelector"))
+	fs, _ := fields.ParseSelector(r.URL.Query().Get("fieldSelector"))
+	f.mu.Lock()
+	var items []runtime.Object
+	keys := make([]string, 0, len(f.objs[fp.res]))
+	for k := range f.objs[fp.res] {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	for _, k := range keys {
+		if obj := f.objs[fp.res][k]; selects(obj, fp, ls, fs) {
+			items = append(items, obj.DeepCopyObject())
+		}
+	}
+	rv := strconv.FormatUint(f.rv, 10)
+	f.mu.Unlock()
+	gvk := fakeResources[fp.res].gvk
+	gvk.Kind += "List"
+	list, err := newList(gvk, items, rv)
+	if err != nil {
+		panic(err)
+	}
+	f.write(w, r, http.StatusOK, list)
+}
+
+func (f *fakeAPI) serveWrite(w http.ResponseWriter, r *http.Request, fp fakePath) {
+	f.mu.Lock()
+	code := f.writeStatus
+	obj, ok := f.objs[fp.res][fp.namespace+"/"+fp.name]
+	f.mu.Unlock()
+	if code != 0 {
+		f.status(w, r, &apierrors.StatusError{ErrStatus: metav1.Status{Status: metav1.StatusFailure, Code: int32(code), Reason: metav1.StatusReasonInvalid, Message: "write refused"}})
+		return
+	}
+	if !ok {
+		f.status(w, r, apierrors.NewNotFound(schema.GroupResource{Resource: fp.res}, fp.name))
+		return
+	}
+	f.write(w, r, http.StatusOK, obj.DeepCopyObject())
+}
+
+func (f *fakeAPI) serveWatch(w http.ResponseWriter, r *http.Request, fp fakePath, user string) {
+	q := r.URL.Query()
+	from, err := strconv.ParseUint(q.Get("resourceVersion"), 10, 64)
+	if err != nil {
+		f.status(w, r, apierrors.NewBadRequest("fake watches need a resourceVersion"))
+		return
+	}
+	ls, _ := labels.Parse(q.Get("labelSelector"))
+	fs, _ := fields.ParseSelector(q.Get("fieldSelector"))
+	bookmarks := q.Get("allowWatchBookmarks") == "true"
+	f.mu.Lock()
+	expired := from < f.compacted
+	f.mu.Unlock()
+	gone := apierrors.NewResourceExpired(fmt.Sprintf("too old resource version: %d", from))
+	if expired && !f.goneAsEvent {
+		f.status(w, r, gone)
+		return
+	}
+	key := user + "|" + r.URL.Path + "|" + ls.String() + "|" + fs.String()
+	f.mu.Lock()
+	f.activeWatch[key]++
+	f.mu.Unlock()
+	f.watchTotal.Add(1)
+	defer func() {
+		f.mu.Lock()
+		f.activeWatch[key]--
+		f.mu.Unlock()
+	}()
+	gvk := fakeResources[fp.res].gvk
+	mt := f.encoding(r, gvk)
+	info, _ := serializerFor(mt)
+	ct := mt
+	if mt == mediaProto {
+		ct += ";stream=watch"
+	}
+	w.Header().Set("Content-Type", ct)
+	w.WriteHeader(http.StatusOK)
+	fw := info.StreamSerializer.Framer.NewFrameWriter(w)
+	send := func(typ watch.EventType, obj runtime.Object) bool {
+		raw, err := encode(obj, mt)
+		if err != nil {
+			panic(err)
+		}
+		err = info.StreamSerializer.Serializer.Encode(&metav1.WatchEvent{Type: string(typ), Object: runtime.RawExtension{Raw: raw}}, fw)
+		w.(http.Flusher).Flush()
+		return err == nil
+	}
+	if expired {
+		st := gone.Status()
+		st.APIVersion, st.Kind = "v1", "Status"
+		send(watch.Error, &st)
+		return
+	}
+	ctx := r.Context()
+	if s := q.Get("timeoutSeconds"); s != "" {
+		n, _ := strconv.Atoi(s)
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, time.Duration(n)*time.Second)
+		defer cancel()
+	}
+	pos := from
+	for {
+		f.mu.Lock()
+		var pending []fakeEvent
+		for _, ev := range f.log {
+			if ev.rv > pos {
+				pending = append(pending, ev)
+			}
+		}
+		changed := f.changed
+		f.mu.Unlock()
+		for _, ev := range pending {
+			pos = ev.rv
+			switch {
+			case ev.typ == watch.Bookmark && bookmarks:
+				obj := newObject(gvk)
+				acc, _ := meta.Accessor(obj)
+				acc.SetResourceVersion(strconv.FormatUint(ev.rv, 10))
+				if !send(watch.Bookmark, obj) {
+					return
+				}
+			case ev.typ != watch.Bookmark && ev.res == fp.res && selects(ev.obj, fp, ls, fs):
+				if !send(ev.typ, ev.obj) {
+					return
+				}
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-changed:
+		}
+	}
+}
+
+// tunnel is the upstream RoundTripper with a switch to cut it, which also
+// breaks every response in flight.
+type tunnel struct {
+	base   http.RoundTripper
+	header http.Header
+	down   atomic.Bool
+	mu     sync.Mutex
+	open   map[*context.CancelFunc]struct{}
+}
+
+func newTunnel(base http.RoundTripper, header http.Header) *tunnel {
+	return &tunnel{base: base, header: header, open: map[*context.CancelFunc]struct{}{}}
+}
+
+func (t *tunnel) RoundTrip(r *http.Request) (*http.Response, error) {
+	if t.down.Load() {
+		return nil, errors.New("tunnel down")
+	}
+	ctx, cancel := context.WithCancel(r.Context())
+	r = r.Clone(ctx)
+	for k, v := range t.header {
+		r.Header[k] = v
+	}
+	t.mu.Lock()
+	t.open[&cancel] = struct{}{}
+	t.mu.Unlock()
+	resp, err := t.base.RoundTrip(r)
+	if err != nil {
+		t.forget(&cancel)
+		return nil, err
+	}
+	resp.Body = &tunnelBody{ReadCloser: resp.Body, done: func() { t.forget(&cancel) }}
+	return resp, nil
+}
+
+func (t *tunnel) forget(cancel *context.CancelFunc) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if _, ok := t.open[cancel]; ok {
+		delete(t.open, cancel)
+		(*cancel)()
+	}
+}
+
+// set cuts (true) or restores the tunnel.
+func (t *tunnel) set(down bool) {
+	t.down.Store(down)
+	if !down {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for c := range t.open {
+		(*c)()
+		delete(t.open, c)
+	}
+}
+
+// with returns a tunnel sharing t's switch but adding header.
+func (t *tunnel) with(header http.Header) http.RoundTripper {
+	return roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+		r = r.Clone(r.Context())
+		for k, v := range header {
+			r.Header[k] = v
+		}
+		return t.RoundTrip(r)
+	})
+}
+
+type tunnelBody struct {
+	io.ReadCloser
+	done func()
+}
+
+func (b *tunnelBody) Close() error {
+	b.done()
+	return b.ReadCloser.Close()
+}
+
+func unstructuredObj(apiVersion, kind, ns, name string) *unstructured.Unstructured {
+	u := &unstructured.Unstructured{}
+	u.SetAPIVersion(apiVersion)
+	u.SetKind(kind)
+	u.SetNamespace(ns)
+	u.SetName(name)
+	return u
+}
