@@ -115,19 +115,16 @@ func (x *run) clear(ctx context.Context, n *corev1.Node, rec nodeRecord) (bool, 
 		}
 		return false, "maintenance: waits for the node to be Ready"
 	}
-	if x.renewing != "" { // the next pass is soon
-		return false, ""
-	}
 	pods, err := x.podsOn(ctx, n.Name)
 	if err != nil {
-		return x.tryAgain(err)
+		return x.tryAgain(n, err)
 	}
 	left := x.taint.leaving(pods)
 	switch {
 	case !tainted:
-		x.takeOff(n, rec, left)
+		return false, x.takeOff(n, rec, left)
 	case len(left) == 0 && x.settingsErr == nil:
-		return x.workOrRenew(ctx, n, rec)
+		return x.workOrRenew(ctx, n, rec, late)
 	case late && len(left) == 0:
 		return true, "maintenance: " + truncate(x.settingsErr.Error())
 	case late:
@@ -138,8 +135,8 @@ func (x *run) clear(ctx context.Context, n *corev1.Node, rec nodeRecord) (bool, 
 	return false, ""
 }
 
-// takeOff puts the taint on, and notes which DaemonSets leave.
-func (x *run) takeOff(n *corev1.Node, rec nodeRecord, left []*corev1.Pod) {
+// takeOff puts the taint on, and notes which DaemonSets leave, or returns what it waits for.
+func (x *run) takeOff(n *corev1.Node, rec nodeRecord, left []*corev1.Pod) string {
 	before := x.taint.listed(n) // by a killed upgrade: they were Ready then
 	var list, broken []string
 	for name, ready := range daemonSets(left) {
@@ -151,7 +148,8 @@ func (x *run) takeOff(n *corev1.Node, rec nodeRecord, left []*corev1.Pod) {
 	}
 	if len(broken) > 0 {
 		if x.now.Sub(rec.Since.Time) < readyGrace {
-			return
+			slices.Sort(broken)
+			return fmt.Sprintf("maintenance: gives DaemonSets %s to be Ready: %s", readyGrace, strings.Join(broken, ", "))
 		}
 		x.warnDaemonSets(n, "DaemonSetsNotReady", "not Ready now, so not waited for later", broken)
 	}
@@ -160,6 +158,7 @@ func (x *run) takeOff(n *corev1.Node, rec nodeRecord, left []*corev1.Pod) {
 	nodes.AddTaint(m, x.taint.taint())
 	m.Annotations[x.taint.annotation()] = strings.Join(list, ",")
 	x.setPhase(m, rec, phaseClearing)
+	return ""
 }
 
 func (x *run) warnDaemonSets(n *corev1.Node, reason, what string, names []string) {
@@ -190,7 +189,7 @@ func (x *run) bringBack(ctx context.Context, n *corev1.Node, rec nodeRecord) (bo
 	}
 	pods, err := x.podsOn(ctx, n.Name)
 	if err != nil {
-		return x.tryAgain(err)
+		return x.tryAgain(n, err)
 	}
 	there := daemonSets(pods)
 	var missing, gone, broken []string

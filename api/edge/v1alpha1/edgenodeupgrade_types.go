@@ -188,6 +188,18 @@ type NodeFailure struct {
 	Reason string `json:"reason"`
 }
 
+// BlockedNode is a node that 2k8s-hub cannot go on with.
+type BlockedNode struct {
+	// +kubebuilder:validation:MaxLength=253
+	Node string `json:"node"`
+	// +kubebuilder:validation:MaxLength=1024
+	Reason string      `json:"reason"`
+	Since  metav1.Time `json:"since"`
+	// TimedOut is true once a try after nodeTimeout has failed too: the node fails.
+	// +optional
+	TimedOut bool `json:"timedOut,omitempty"`
+}
+
 // GroupStatus counts the nodes of one group. The last group of unselected nodes has an empty selector.
 type GroupStatus struct {
 	Selector string `json:"selector"`
@@ -229,6 +241,11 @@ type EdgeNodeUpgradeStatus struct {
 	Failed []NodeFailure `json:"failed,omitempty"`
 	// +optional
 	Groups []GroupStatus `json:"groups,omitempty"`
+	// Blocked lists the nodes that 2k8s-hub cannot go on with, as the cluster refuses it something. It
+	// tries again until nodeTimeout has passed since then; then the node fails.
+	// +listType=atomic
+	// +optional
+	Blocked []BlockedNode `json:"blocked,omitempty"`
 	// Renewing is, as JSON, the Node that takes the place of one with another podCIDR, until it is
 	// there: 2k8s-hub makes it from here if it was stopped after it had deleted the old one.
 	// +optional

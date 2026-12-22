@@ -472,6 +472,9 @@ func (s *Server) answer(r *http.Request, res resource, req Request) (any, error)
 	if s.objs[res.GroupVersionResource][req.Namespace+"/"+u.GetName()] != nil {
 		return nil, apierrors.NewAlreadyExists(res.GroupResource(), u.GetName())
 	}
+	if r.URL.Query().Has("dryRun") {
+		return u, nil
+	}
 	if res.Group == edgev1.GroupName {
 		delete(u.Object, "status")
 	}

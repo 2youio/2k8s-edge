@@ -13,7 +13,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/utils/ptr"
-	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
@@ -741,18 +740,18 @@ func TestTransientListErrorDoesNotFailTheNode(t *testing.T) {
 			}
 			return c.List(ctx, l, o...)
 		}})
-	reconcile := func() error {
-		_, err := e.r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKey{Name: "u"}})
-		return err
+	blocked := func() bool {
+		e.reconcile("u")
+		return strings.Contains(e.complete("u").Message, "n1: ") && len(e.upgrade("u").Status.Blocked) == 1
 	}
-	if reconcile() == nil || len(failures(e.upgrade("u"))) != 0 || e.complete("u").Status == metav1.ConditionTrue {
-		t.Fatal("start: want an error and no failed node")
+	if !blocked() || len(failures(e.upgrade("u"))) != 0 || e.complete("u").Status == metav1.ConditionTrue {
+		t.Fatal("start: want it said and no failed node")
 	}
 	down = false
 	e.reconcile("u")
 	down = true
-	if reconcile() == nil || len(failures(e.upgrade("u"))) != 0 || e.phase("n1") != phaseDraining {
-		t.Fatal("drain: want an error and no failed node")
+	if !blocked() || len(failures(e.upgrade("u"))) != 0 || e.phase("n1") != phaseDraining {
+		t.Fatal("drain: want it said and no failed node")
 	}
 }
 
@@ -775,8 +774,8 @@ func TestPendingKeptWhenItsStartErrors(t *testing.T) {
 		List: func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error {
 			return errors.New("apiserver down")
 		}})
-	if _, err := e.r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKey{Name: "u"}}); err == nil {
-		t.Fatal("no error")
+	if e.reconcile("u"); len(e.upgrade("u").Status.Blocked) != 1 {
+		t.Fatal("not said")
 	}
 	if got := e.upgrade("u").Status.Pending; strings.Join(got, ",") != "n1" {
 		t.Fatalf("pending %v", got)
@@ -822,8 +821,8 @@ func TestPendingKeptWhenItsNodeWriteFails(t *testing.T) {
 		Patch: func(context.Context, client.WithWatch, client.Object, client.Patch, ...client.PatchOption) error {
 			return errors.New("conflict")
 		}})
-	if _, err := e.r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKey{Name: "u"}}); err == nil {
-		t.Fatal("no error")
+	if e.reconcile("u"); len(e.upgrade("u").Status.Blocked) != 1 {
+		t.Fatal("not said")
 	}
 	e.r.Client = e.c
 	e.reconcile("u")
@@ -888,8 +887,8 @@ func TestLabelOfACurrentNodeIsTriedAgain(t *testing.T) {
 			Patch: func(context.Context, client.WithWatch, client.Object, client.Patch, ...client.PatchOption) error {
 				return errors.New("conflict")
 			}})
-		if _, err := e.r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKey{Name: "u"}}); err == nil {
-			t.Fatal("no error")
+		if e.reconcile("u"); len(e.upgrade("u").Status.Blocked) != 1 {
+			t.Fatal("not said")
 		}
 		e.r.Client = e.c
 		e.steps("u", 2)

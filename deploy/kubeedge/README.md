@@ -81,6 +81,14 @@ A selector had better not name a label that a switch changes, such as `capabilit
 The message of the condition `Complete` says what each node in progress waits for, such as pods that do not leave, or a
 Job whose pod the node has not started. `status.failed` has the reason of each node that failed.
 
+| What a node waits for | Until it fails | It is then |
+|---|---|---|
+| its pods, and those of DaemonSets, to leave | `drainTimeout` for each | as before |
+| something that the cluster refuses `2k8s-hub`: `status.blocked` says what, and since when | `nodeTimeout` since then, but not while its host switches | as before, or switched if only the end could not be noted, once `2k8s-hub` may write the Node |
+| its new Node | `nodeTimeout` | as before, or without a Node until `cloudcore` lets `2k8s-hub` make it: `2k8s-hub` goes on |
+| its switch | `nodeTimeout` | what its host runs: the old one, unless the host could not go back |
+| the DaemonSets to be Ready again | `nodeTimeout` | switched, uncordoned |
+
 A node that is not Ready, or whose zone is not yet that of its site, is in `status.pending` until it is.
 
 `mode: Revert`, without `build` and `versions`, goes back, while `cloudcore` is there. It starts `edgecore` with the
@@ -113,7 +121,9 @@ the last 10 minutes nobody counts. From a count of 0 on, `2k8s-hub` leaves the `
 - If 2k8s-edge's own DaemonSets run on KubeEdge's nodes too, but did not yet when a node was converted, delete their
   pods on that node after a revert.
 - Do not delete an `EdgeNodeUpgrade` at work; set `spec.stop`. While a Node is made anew, only `status.renewing`
-  of the `EdgeNodeUpgrade` has it, and that waits while `cloudcore` does not run. A node that it has left cordoned or tainted, and that
+  of the `EdgeNodeUpgrade` has it, and that waits while `cloudcore` does not run, also after the node has failed: `Complete` stays `False`, and other
+  `EdgeNodeUpgrade`s for its nodes are refused, until the Node is there. If
+  `cloudcore` runs and its `ClusterObjectSync` `<node>.<UID of the old Node>` stays, delete that. A node that it has left cordoned or tainted, and that
   may still count for KubeEdge, is put right by the next one that covers it.
 - A Node that is deleted and joins again after its conversion is an ordinary 2k8s-edge node: it has no revert.
 - The image comes from a registry without credentials, or from those of the ServiceAccount `2k8s-edge-convert`.

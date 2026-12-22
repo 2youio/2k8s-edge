@@ -224,11 +224,19 @@ completes again Succeeded
 is_converted
 
 # Each begins as soon as the hub says that the one before has ended, whatever the host still does.
+# In the second round the hub is killed while the host switches, once the other kubelet has started: before
+# that a hub that is away has the host stay as it is.
+kill_hub() { # <the service that starts>
+    wait_for 300 on_edge systemctl is-active "$1.service"
+    kubectl -n 2k8s-edge delete pod -l app.kubernetes.io/name=2k8s-hub --grace-period=0 --force
+}
 step "back and forth without a pause"
 for i in 1 2 3; do
     revert "back-$i"
+    if [ "$i" = 2 ]; then kill_hub edgecore; fi
     completes "back-$i" Succeeded
     convert "there-$i" test
+    if [ "$i" = 2 ]; then kill_hub kubelet; fi
     completes "there-$i" Succeeded
 done
 is_converted

@@ -1,6 +1,7 @@
 package convert
 
 import (
+	"context"
 	"os"
 	"regexp"
 	"slices"
@@ -10,10 +11,12 @@ import (
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	edgev1 "github.com/2youio/2k8s-edge/api/edge/v1alpha1"
 	"github.com/2youio/2k8s-edge/internal/controller/nodes"
@@ -154,12 +157,12 @@ func TestResult(t *testing.T) {
 		done  bool
 		want  Result
 	}{
-		{corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ErrImagePull"}}, false, Result{Active: true, Detail: "ErrImagePull"}},
-		{corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}, false, Result{Active: true}},
-		{corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ErrImagePull", Message: "no such image"}}, false, Result{Active: true, Detail: "ErrImagePull: no such image"}},
-		{ended("failed: no route\n"), true, Result{Failure: "no route", Detail: "backoff"}},
-		{ended(""), true, Result{Detail: "backoff"}},
-		{ended("1\n2\n3\nconvert: no result\n"), true, Result{Detail: "2; 3; convert: no result"}},
+		{corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ErrImagePull"}}, false, Result{Found: true, Active: true, Detail: "ErrImagePull"}},
+		{corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}, false, Result{Found: true, Active: true}},
+		{corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ErrImagePull", Message: "no such image"}}, false, Result{Found: true, Active: true, Detail: "ErrImagePull: no such image"}},
+		{ended("failed: no route\n"), true, Result{Found: true, Failure: "no route", Detail: "backoff"}},
+		{ended(""), true, Result{Found: true, Detail: "backoff"}},
+		{ended("1\n2\n3\nconvert: no result\n"), true, Result{Found: true, Detail: "2; 3; convert: no result"}},
 	} {
 		j := job.DeepCopy()
 		if c.done {
@@ -179,7 +182,7 @@ func TestResult(t *testing.T) {
 		"the node has not started the pod " + untouched.Name + " of its Job": {job, untouched},
 	} {
 		cl := fake.NewClientBuilder().WithObjects(objs...).Build()
-		if got, err := (&Jobs{Client: cl, Reader: cl}).Result(t.Context(), u, n); err != nil || got != (Result{Active: true, Detail: want}) {
+		if got, err := (&Jobs{Client: cl, Reader: cl}).Result(t.Context(), u, n); err != nil || got != (Result{Found: true, Active: true, Detail: want}) {
 			t.Errorf("%+v, %v, want %q", got, err, want)
 		}
 	}
@@ -271,5 +274,33 @@ func TestNodeFollowsItsKubelet(t *testing.T) {
 	if nodes.Encode(got.Labels) != nodes.Encode(before.Labels) || nodes.Encode(got.Annotations) != nodes.Encode(before.Annotations) ||
 		!slices.Equal(got.Spec.Taints, before.Spec.Taints) || len(got.Status.Conditions) != 1 {
 		t.Errorf("reverted: %v\n%v\n%v\n%v", got.Labels, got.Annotations, got.Spec.Taints, got.Status.Conditions)
+	}
+}
+
+// TestStartAgain: a try whose end 2k8s-hub could not note makes no other token.
+func TestStartAgain(t *testing.T) {
+	tokens := 0
+	c := interceptor.NewClient(fake.NewClientBuilder().Build(), interceptor.Funcs{
+		Create: func(ctx context.Context, c client.WithWatch, o client.Object, opts ...client.CreateOption) error {
+			var how client.CreateOptions
+			how.ApplyOptions(opts)
+			if err := c.Get(ctx, client.ObjectKeyFromObject(o), o.DeepCopyObject().(client.Object)); len(how.DryRun) > 0 && err == nil {
+				return apierrors.NewAlreadyExists(corev1.Resource("secrets"), o.GetName()) // as the apiserver does
+			}
+			if o.GetNamespace() == metav1.NamespaceSystem && len(how.DryRun) == 0 {
+				tokens++
+			}
+			return c.Create(ctx, o, opts...)
+		}})
+	u := &edgev1.EdgeNodeUpgrade{ObjectMeta: metav1.ObjectMeta{Name: "u", UID: "u"}, Spec: edgev1.EdgeNodeUpgradeSpec{Mode: edgev1.ModeConvert}}
+	n := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "a", UID: "n"}}
+	now := time.Now()
+	for range 3 {
+		if err := (&Jobs{Client: c, Reader: c}).Start(t.Context(), &Settings{image: "x"}, u, n, now, now.Add(time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if tokens != 1 {
+		t.Errorf("%d tokens", tokens)
 	}
 }

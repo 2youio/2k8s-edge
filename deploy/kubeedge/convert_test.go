@@ -210,6 +210,9 @@ func (h *host) path(name string) string { return filepath.Join(h.root, name) }
 func (h *host) write(name, content string) {
 	h.t.Helper()
 	p := filepath.Join(h.base, name)
+	// A process that another test forks meanwhile has the file open until its exec: "text file busy".
+	syscall.ForkLock.RLock()
+	defer syscall.ForkLock.RUnlock()
 	if err := errors.Join(os.MkdirAll(filepath.Dir(p), 0o755), os.WriteFile(p, []byte(content), 0o755)); err != nil {
 		h.t.Fatal(err)
 	}
@@ -647,6 +650,9 @@ func atEachCommand(t *testing.T, systemctl string, test func(t *testing.T, h *ho
 				h.crashes = true
 				h.run(mode)
 				h.crashes = false
+				if h.exists("crash") { // it would stop what comes next
+					t.Fatalf("the switch ended before its command %d:\n%s\n%s", n, h.out, h.read(work+"/log"))
+				}
 				test(t, h, mode)
 			})
 		}

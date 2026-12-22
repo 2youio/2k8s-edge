@@ -3,7 +3,6 @@ package upgrade
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -17,8 +16,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
-	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	edgev1 "github.com/2youio/2k8s-edge/api/edge/v1alpha1"
 	"github.com/2youio/2k8s-edge/internal/controller/nodes"
@@ -44,17 +43,33 @@ func (x *run) needsRenewal(ctx context.Context, n *corev1.Node) (bool, string, e
 	return true, "", nil
 }
 
-// workOrRenew starts the work on a node without pods, with a new Node if it needs one.
-func (x *run) workOrRenew(ctx context.Context, n *corev1.Node, rec nodeRecord) (bool, string) {
+// workOrRenew starts the work on a node without pods, with a new Node if it needs one. late is true
+// when what it has to wait for must have come.
+func (x *run) workOrRenew(ctx context.Context, n *corev1.Node, rec nodeRecord, late bool) (bool, string) {
 	renew, reason, err := x.needsRenewal(ctx, n)
-	if renew { // refused here, not when the old Node is gone
+	wait := ""
+	switch {
+	case !renew:
+	case x.renewing != "": // which has its own limit
+		wait = "maintenance: waits for the new Node of another node"
+		if stuck := x.renewed != nil && x.failed[x.renewed.Name] != ""; !stuck {
+			late = false
+			if x.now.Sub(rec.Since.Time) > x.u.Spec.DrainTimeoutOrDefault()/2 { // the wait for its turn does not count
+				x.setPhase(x.change(n), rec, phaseClearing)
+			}
+		}
+	case !nodes.IsReady(n): // cloudcore may be away, which must take part
+		wait = "maintenance: the node is not Ready"
+	default: // refused here, not when the old Node is gone
 		_, reason, err = x.r.PodCIDRs.Renew(ctx, n)
 	}
 	switch {
 	case err != nil:
-		return x.tryAgain(err)
+		return x.tryAgain(n, err)
 	case reason != "":
 		return true, reason
+	case wait != "":
+		return late, wait
 	case !renew:
 		x.work(x.change(n), rec)
 	default:
@@ -78,25 +93,46 @@ const (
 // <node>.<UID of the object>. The node's own Node is one of them.
 var SyncKind = schema.GroupVersionKind{Group: "reliablesyncs.kubeedge.io", Version: "v1alpha1", Kind: "ClusterObjectSync"}
 
-// renew puts the Node of status.renewing in the place of the old one. This is done before the
-// switch, while KubeEdge still runs the node: a certificate older than a deletion is refused.
-func (x *run) renew(ctx context.Context) (ctrl.Result, error) {
+// renew does the next step of putting the Node of status.renewing in the place of the old one, and
+// returns false once there is nothing left to do. This is done before the switch, while KubeEdge
+// still runs the node: a certificate older than a deletion is refused.
+func (x *run) renew(ctx context.Context) (bool, error) {
 	var to corev1.Node
 	if err := json.Unmarshal([]byte(x.u.Status.Renewing), &to); err != nil {
-		return ctrl.Result{RequeueAfter: renewPoll}, errors.Join(err, x.renewed(ctx, &to))
+		log.FromContext(ctx).Error(err, "status.renewing")
+		return false, x.endRenewal(ctx, &to)
 	}
+	x.renewed, x.renewing = &to, x.u.Status.Renewing
 	forgotten, err := x.replace(ctx, &to)
 	switch {
+	case x.u.Status.Renewing == "":
+		return false, err
 	case err != nil:
-		x.waitsFor(to.Name, err.Error())
+		x.stuck = true
+		x.block(&to, err)
 	case !forgotten:
+		x.stuck = true
 		x.waitsFor(to.Name, "its old Node is deleted; the new one is made when KubeEdge's cloudcore has removed the ClusterObjectSync of the old one")
-	default:
-		return ctrl.Result{RequeueAfter: renewPoll}, nil
 	}
-	st := *x.u.Status.DeepCopy()
-	meta.SetStatusCondition(&st.Conditions, completeCondition(x.u, &st, isTrue(x.u, edgev1.UpgradeComplete), x.waits))
-	return ctrl.Result{RequeueAfter: x.r.Poll}, errors.Join(err, x.writeStatus(ctx, st))
+	return true, nil
+}
+
+// renewalOverdue returns why a node fails whose renewal has taken all the time of its switch, or "".
+// The renewal goes on: without its Node, a node would be lost.
+func (x *run) renewalOverdue() string {
+	if ends, ok := switchEnds(x.renewed); ok && !x.now.After(ends) {
+		return ""
+	}
+	reason := "it has no new Node within " + x.u.Spec.NodeTimeoutOrDefault().String()
+	if b, ok := x.blocked[x.renewed.Name]; ok {
+		return reason + ": " + b.Reason
+	}
+	for _, w := range x.waits {
+		if why, ok := strings.CutPrefix(w, x.renewed.Name+": "); ok {
+			reason += ": " + why
+		}
+	}
+	return reason
 }
 
 // replace does the next step of a renewal, or returns false while KubeEdge knows the old Node.
@@ -109,8 +145,21 @@ func (x *run) replace(ctx context.Context, to *corev1.Node) (bool, error) {
 		return x.create(ctx, to, &to.Status, to.UID)
 	case err != nil:
 		return true, err
-	case same && live.ResourceVersion != to.ResourceVersion: // changed meanwhile: from the start
-		return true, x.renewed(ctx, to)
+	case same && (x.failed[to.Name] != "" || !x.holds(&live)): // it stays
+		return true, x.endRenewal(ctx, to)
+	case same && live.ResourceVersion != to.ResourceVersion: // changed meanwhile; the deadline stays
+		next := changeable(&live)
+		for _, k := range []string{edgev1.LabelSwitch, edgev1.LabelConversion} {
+			nodes.SetLabel(next, k, to.Labels[k])
+		}
+		for _, k := range []string{edgev1.AnnotationUpgrade, edgev1.AnnotationConversion} {
+			nodes.SetAnnotation(next, k, to.Annotations[k])
+		}
+		*to = *next
+		st := x.u.Status
+		st.Renewing = nodes.Encode(to)
+		x.renewing = st.Renewing
+		return true, x.writeStatus(ctx, st)
 	case !same && (live.Labels[edgev1.LabelSwitch] == to.Labels[edgev1.LabelSwitch] || !nodes.IsKubeEdge(&live)):
 		// Made, and not by edgecore in between: done when the cache has it.
 		var seen corev1.Node
@@ -120,7 +169,7 @@ func (x *run) replace(ctx context.Context, to *corev1.Node) (bool, error) {
 		if seen.UID != live.UID {
 			return true, nil
 		}
-		return true, x.renewed(ctx, to)
+		return true, x.endRenewal(ctx, to)
 	}
 	err = x.r.Client.Delete(ctx, &live, client.Preconditions{UID: ptr.To(live.UID), ResourceVersion: ptr.To(live.ResourceVersion)})
 	if client.IgnoreNotFound(err) != nil {
@@ -188,8 +237,8 @@ func (x *run) create(ctx context.Context, to *corev1.Node, status *corev1.NodeSt
 	return true, nil
 }
 
-// renewed ends a renewal: the next pass goes on with the node as it is.
-func (x *run) renewed(ctx context.Context, to *corev1.Node) error {
+// endRenewal ends a renewal: the next pass goes on with the node as it is.
+func (x *run) endRenewal(ctx context.Context, to *corev1.Node) error {
 	x.r.PodCIDRs.Release(to)
 	st := x.u.Status
 	st.Renewing = ""

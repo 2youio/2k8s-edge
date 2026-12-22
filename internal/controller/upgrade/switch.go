@@ -87,6 +87,11 @@ func (x *run) reached(n *corev1.Node) bool {
 	return x.runsTarget(n) && !x.needsStep(n)
 }
 
+// arrived reports whether a node is Ready with what the work on it was to bring.
+func (x *run) arrived(n *corev1.Node) bool {
+	return nodes.IsReady(n) && (!x.switches() || x.reached(n)) && (x.u.Spec.Mode == edgev1.ModeRevert || x.runsTarget(n))
+}
+
 // available reports whether work on a node can start; until then it is pending. A switch needs
 // a node that can run its Job, and a conversion one whose site and zone are settled: its pods
 // find the endpoints of their site by them. A host step needs its PodTemplate, and a node that is Ready
@@ -159,7 +164,7 @@ func (x *run) staysEdge(n *corev1.Node, rec nodeRecord, failure string) bool {
 		return true
 	case phaseSwitching:
 		return x.u.Spec.Mode == edgev1.ModeRevert && nodes.IsEdge(n) && !nodes.IsKubeEdge(n) && !strings.HasPrefix(failure, convert.HostSwitched) &&
-			(nodes.IsReady(n) || !strings.HasPrefix(failure, notReadyAs))
+			(nodes.IsReady(n) || !strings.HasPrefix(failure, notReadyAs) && !strings.HasPrefix(failure, notPossible))
 	}
 	return false
 }
@@ -173,34 +178,38 @@ func (x *run) awaitSwitch(ctx context.Context, n *corev1.Node, rec nodeRecord) (
 		return true, "the record of its switch is not 2k8s-hub's"
 	}
 	late := x.now.After(deadline)
-	if !rec.Job {
-		switch {
-		case late:
-			return true, "its Job could not be made within " + timeout.String()
-		case x.settingsErr != nil:
+	if !rec.Job && !late {
+		if x.settingsErr != nil {
 			return false, ""
 		}
 		if err := x.r.Convert.Start(ctx, x.settings, x.u, n, x.now, deadline); err != nil {
-			return x.tryAgain(fmt.Errorf("node %s: %w", n.Name, err))
+			return x.tryAgain(n, fmt.Errorf("its Job: %w", err))
 		}
 		rec.Job = true
 		x.change(n).Annotations[edgev1.AnnotationUpgrade] = nodes.Encode(rec)
 		return false, ""
 	}
-	res := convert.Result{Active: true}
-	if x.r.Convert != nil {
-		var err error
-		if res, err = x.r.Convert.Result(ctx, x.u, n); err != nil {
-			return x.tryAgain(fmt.Errorf("node %s: %w", n.Name, err))
+	res, known := convert.Result{Active: true}, x.r.Convert != nil
+	if known {
+		got, err := x.r.Convert.Result(ctx, x.u, n)
+		switch {
+		case err == nil:
+			res = got
+		case !late:
+			return x.tryAgain(n, fmt.Errorf("its Job: %w", err))
+		default:
+			known, res.Detail = false, err.Error()
 		}
 	}
 	if res.Detail != "" && !nodes.IsReady(n) {
 		res.Detail += "; the node is not Ready"
 	}
-	switched := x.reached(n) && nodes.IsReady(n) && (x.u.Spec.Mode == edgev1.ModeRevert || x.runsTarget(n))
+	switched := x.arrived(n)
 	switch {
 	case switched && (!res.Active || late):
 		return true, ""
+	case !rec.Job && known && !res.Found: // else a pass before made it, and could not note that
+		return true, "its Job could not be made within " + timeout.String() + x.because(n)
 	case res.Failure != "":
 		return true, truncate(res.Failure)
 	case late:

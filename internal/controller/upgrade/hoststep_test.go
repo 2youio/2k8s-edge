@@ -316,3 +316,32 @@ func TestHostStepUnderMaintenance(t *testing.T) {
 		t.Errorf("%+v", e.complete("u"))
 	}
 }
+
+// TestStepThatCouldNotBeNoted: the Job ran, but the Node could not be written until the end.
+func TestStepThatCouldNotBeNoted(t *testing.T) {
+	e := newHubEnv(t, newStep("u", nil), stepTemplate("r1"), edgeNode("a"))
+	pass := func(limit time.Duration, done func() bool) {
+		t.Helper()
+		if !e.until("u", 30*time.Second, limit, done) {
+			t.Fatalf("phase %q, %+v", e.phase("a"), e.upgrade("u").Status)
+		}
+	}
+	pass(5*time.Minute, func() bool { return e.phase("a") == phaseStepping })
+	e.before = refuses("patch Node")
+	pass(5*time.Minute, func() bool { return len(e.jobs()) == 1 })
+	e.jobEnds("a", "")
+	e.until("u", 30*time.Second, 18*time.Minute, func() bool { return false })
+	if f := failures(e.upgrade("u")); len(f) > 0 {
+		t.Fatal(f)
+	}
+	e.before = nil
+	pass(10*time.Minute, func() bool {
+		if e.phase("a") == phaseUpgrading {
+			e.agent("a")
+		}
+		return e.complete("u").Status == metav1.ConditionTrue
+	})
+	if e.stepped("a") != "r1" || len(failures(e.upgrade("u"))) > 0 || len(e.jobs()) != 1 {
+		t.Errorf("label %q, %+v", e.stepped("a"), e.upgrade("u").Status)
+	}
+}

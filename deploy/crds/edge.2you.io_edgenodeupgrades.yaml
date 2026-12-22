@@ -249,6 +249,33 @@ spec:
             description: EdgeNodeUpgradeStatus holds counts and failures, not a row
               per node.
             properties:
+              blocked:
+                description: |-
+                  Blocked lists the nodes that 2k8s-hub cannot go on with, as the cluster refuses it something. It
+                  tries again until nodeTimeout has passed since then; then the node fails.
+                items:
+                  description: BlockedNode is a node that 2k8s-hub cannot go on with.
+                  properties:
+                    node:
+                      maxLength: 253
+                      type: string
+                    reason:
+                      maxLength: 1024
+                      type: string
+                    since:
+                      format: date-time
+                      type: string
+                    timedOut:
+                      description: 'TimedOut is true once a try after nodeTimeout
+                        has failed too: the node fails.'
+                      type: boolean
+                  required:
+                  - node
+                  - reason
+                  - since
+                  type: object
+                type: array
+                x-kubernetes-list-type: atomic
               conditions:
                 items:
                   description: Condition contains details for one aspect of the current

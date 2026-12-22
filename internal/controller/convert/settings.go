@@ -74,6 +74,9 @@ func ReadSettings(ctx context.Context, c client.Reader, mode edgev1.UpgradeMode)
 	if apierrors.IsNotFound(err) {
 		return nil, invalid{fmt.Errorf("%s does not exist", where)}
 	}
+	if apierrors.IsForbidden(err) {
+		return nil, invalid{fmt.Errorf("%s: 2k8s-hub needs the rights of deploy/kubeedge: %w", where, err)}
+	}
 	if err != nil {
 		return nil, err
 	}

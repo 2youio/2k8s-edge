@@ -39,21 +39,22 @@ func (x *run) awaitStep(ctx context.Context, n *corev1.Node, rec nodeRecord) (bo
 	deadline := rec.Since.Add(timeout)
 	// The pod is deleted at the deadline, and with it why it did not run: so one look before.
 	late := x.now.Add(x.r.Poll).After(deadline)
-	if !rec.Job {
+	if !rec.Job && x.u.Spec.Stop {
+		res, err := x.r.HostStep.Result(ctx, x.u, n) // a pass before may have made it, and could not note that
 		switch {
-		case x.u.Spec.Stop:
+		case err != nil:
+			return x.tryAgain(n, fmt.Errorf("host step: %w", err))
+		case !res.Found:
 			return true, "not upgraded: the upgrade was stopped before the host step"
-		case late:
-			reason := "host step: its Job could not be made within " + timeout.String()
-			if x.stepErr != nil {
-				return true, reason + ": " + x.stepErr.Error()
-			}
-			return true, reason + ", see the log of 2k8s-hub"
-		case x.stepErr != nil:
+		}
+		rec.Job = true
+	}
+	if !rec.Job && !late {
+		if x.stepErr != nil {
 			return false, "" // Complete says why
 		}
 		if err := x.r.HostStep.Start(ctx, x.step, x.u, n, x.now, deadline); err != nil {
-			return x.tryAgain(fmt.Errorf("node %s: host step: %w", n.Name, err))
+			return x.tryAgain(n, fmt.Errorf("host step: %w", err))
 		}
 		rec.Job = true
 		x.change(n).Annotations[edgev1.AnnotationUpgrade] = nodes.Encode(rec)
@@ -61,11 +62,17 @@ func (x *run) awaitStep(ctx context.Context, n *corev1.Node, rec nodeRecord) (bo
 	}
 	res, err := x.r.HostStep.Result(ctx, x.u, n)
 	if err != nil && !late {
-		return x.tryAgain(fmt.Errorf("node %s: host step: %w", n.Name, err))
+		return x.tryAgain(n, fmt.Errorf("host step: %w", err))
 	}
 	switch {
 	case err != nil:
 		res.Detail = err.Error()
+	case !res.Found && !rec.Job: // else a pass before made it, and could not note that
+		reason := "host step: its Job could not be made within " + timeout.String()
+		if x.stepErr != nil {
+			return true, reason + ": " + x.stepErr.Error()
+		}
+		return true, reason + x.because(n)
 	case !res.Found:
 		res.Detail = "its Job is gone"
 	case res.Active && !nodes.IsReady(n):

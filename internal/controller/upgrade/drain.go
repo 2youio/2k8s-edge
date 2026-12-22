@@ -1,6 +1,7 @@
 package upgrade
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -12,7 +13,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/log"
 )
 
 // podNodeField is the Pod field selector for the pods of a node.
@@ -31,8 +31,9 @@ func (x *run) podsOn(ctx context.Context, node string) ([]*corev1.Pod, error) {
 }
 
 // evict asks once for each pod to leave. A refusal, such as a PodDisruptionBudget's, is
-// tried again on the next pass until the drain timeout.
-func (x *run) evict(ctx context.Context, pods []*corev1.Pod) {
+// tried again on the next pass until the drain timeout. It returns an error of another kind.
+func (x *run) evict(ctx context.Context, pods []*corev1.Pod) error {
+	var failed error
 	for _, p := range pods {
 		if p.DeletionTimestamp != nil {
 			continue
@@ -40,9 +41,10 @@ func (x *run) evict(ctx context.Context, pods []*corev1.Pod) {
 		err := x.r.Client.SubResource("eviction").Create(ctx, p, &policyv1.Eviction{
 			ObjectMeta: metav1.ObjectMeta{Name: p.Name, Namespace: p.Namespace}})
 		if err != nil && !apierrors.IsNotFound(err) && !apierrors.IsTooManyRequests(err) {
-			log.FromContext(ctx).Info("eviction failed", "pod", client.ObjectKeyFromObject(p), "err", err)
+			failed = cmp.Or(failed, fmt.Errorf("eviction of pod %s/%s: %w", p.Namespace, p.Name, err))
 		}
 	}
+	return failed
 }
 
 // unowned returns the reason a drain must not start: a pod that no controller owns would

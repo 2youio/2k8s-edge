@@ -6,14 +6,15 @@ package upgrade
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -105,9 +106,6 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if isTrue(&u, edgev1.UpgradeInvalid) {
 		return ctrl.Result{}, (&run{r: r, u: &u}).observe(ctx)
 	}
-	if u.Status.Renewing != "" { // before any look at the nodes: one may be missing
-		return (&run{r: r, u: &u}).renew(ctx)
-	}
 	// Both lists are only read: nodes are copied before a change, see change.
 	var all edgev1.EdgeNodeUpgradeList
 	if err := r.Client.List(ctx, &all, client.UnsafeDisableDeepCopy); err != nil {
@@ -118,9 +116,17 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, err
 	}
 	x := &run{r: r, u: &u, now: r.Clock.Now(), taint: maintenance(cmp.Or(r.MaintenanceTaint, edgev1.TaintMaintenance)), complete: isTrue(&u, edgev1.UpgradeComplete),
-		pending: sets.New[string](), wasPending: sets.New(u.Status.Pending...), failed: map[string]string{}}
+		pending: sets.New[string](), wasPending: sets.New(u.Status.Pending...), failed: map[string]string{}, blocked: map[string]edgev1.BlockedNode{}}
 	for _, f := range u.Status.Failed {
 		x.failed[f.Node] = f.Reason
+	}
+	if u.Status.Renewing != "" {
+		if going, err := x.renew(ctx); !going || err != nil {
+			return ctrl.Result{RequeueAfter: renewPoll}, err
+		}
+		// Its Node may be missing, or be another than the cache shows.
+		list.Items = slices.DeleteFunc(slices.Clone(list.Items), func(n corev1.Node) bool { return n.Name == x.renewed.Name })
+		list.Items = append(list.Items, *x.renewed)
 	}
 	return x.do(ctx, list.Items, all.Items)
 }
@@ -158,9 +164,13 @@ type run struct {
 	// waiting is true when a node is left to start.
 	waiting bool
 	changes []change
-	errs    []error
-	// renewing is status.renewing: one node at a time.
+	// blocked are the nodes that an error keeps from going on, in this pass.
+	blocked map[string]edgev1.BlockedNode
+	// renewing is status.renewing: one node at a time. renewed is that node, if a pass before began.
 	renewing string
+	renewed  *corev1.Node
+	// stuck is true if the renewal has to wait, conflicted if a Node had changed before it was written.
+	stuck, conflicted bool
 	// rangeErr is why the range of a podCIDR is not known; it is the same for other nodes.
 	rangeErr error
 }
@@ -181,7 +191,7 @@ func (x *run) do(ctx context.Context, list []corev1.Node, all []edgev1.EdgeNodeU
 		}
 	}
 	x.compareWith(all, list)
-	if x.complete && x.retry.Len() == 0 && !slices.ContainsFunc(list, func(n corev1.Node) bool { return x.holds(&n) }) {
+	if x.complete && x.renewed == nil && x.retry.Len() == 0 && !slices.ContainsFunc(list, func(n corev1.Node) bool { return x.holds(&n) }) {
 		return ctrl.Result{}, x.observe(ctx)
 	}
 	if u.Spec.ModeOrDefault() != edgev1.ModeUpgrade {
@@ -234,31 +244,95 @@ func (x *run) do(ctx context.Context, list []corev1.Node, all []edgev1.EdgeNodeU
 		st.Failed = append(st.Failed, edgev1.NodeFailure{Node: n, Reason: reason})
 	}
 	slices.SortFunc(st.Failed, func(a, b edgev1.NodeFailure) int { return strings.Compare(a.Node, b.Node) })
-	// Complete stays True while pending nodes are retried: waiters have already read it.
-	complete := x.complete || (st.InProgress == 0 && !x.waiting)
-	meta.SetStatusCondition(&st.Conditions, completeCondition(u, &st, complete, x.waits))
+	// Complete stays True while pending nodes are retried: waiters have already read it. It becomes so
+	// only when the Nodes are written, and while one is made anew this object must not be deleted.
+	idle := st.InProgress == 0 && !x.waiting && x.renewing == ""
+	complete := x.complete || idle && len(x.changes) == 0
+	setComplete := func() {
+		st.Blocked = slices.SortedFunc(maps.Values(x.blocked), func(a, b edgev1.BlockedNode) int { return strings.Compare(a.Node, b.Node) })
+		waits := slices.Clone(x.waits)
+		for _, b := range st.Blocked {
+			waits = append(waits, truncate(b.Node+": "+b.Reason))
+		}
+		st.Conditions = slices.Clone(st.Conditions)
+		meta.SetStatusCondition(&st.Conditions, completeCondition(u, &st, complete, waits))
+	}
 
 	// The status goes first: a failure must not be lost once the node no longer shows it.
 	st.Renewing = x.renewing
+	for _, c := range x.changes { // what could not be written before may fail again
+		if b, ok := x.blockedBefore(c.from); ok {
+			x.blocked[b.Node] = b
+		}
+	}
+	setComplete()
 	if err := x.writeStatus(ctx, st); err != nil {
 		return ctrl.Result{}, err
 	}
 	x.writeNodes(ctx)
-	if err := errors.Join(x.errs...); err != nil {
+	complete = x.complete || idle && !slices.ContainsFunc(st.Blocked, func(b edgev1.BlockedNode) bool { return x.failed[b.Node] == "" })
+	setComplete()
+	if err := x.writeStatus(ctx, st); err != nil {
 		return ctrl.Result{}, err
 	}
-	if x.renewing != "" {
-		return x.renew(ctx)
+	for _, b := range st.Blocked {
+		log.FromContext(ctx).Info("cannot go on with a node", "node", b.Node, "reason", b.Reason, "since", b.Since)
 	}
 	switch {
-	case (!complete || st.InProgress > 0) && len(x.changes) > 0:
+	case x.renewing != "" && x.renewed == nil:
+		return ctrl.Result{RequeueAfter: renewPoll}, nil
+	case x.stuck && st.InProgress == 0 && !x.waiting: // its node has failed
+		return ctrl.Result{RequeueAfter: x.r.PendingPoll}, nil
+	case x.conflicted, x.renewed != nil && !x.stuck:
+		return ctrl.Result{RequeueAfter: min(soon, x.r.Poll)}, nil
+	case (!complete || st.InProgress > 0) && len(x.changes) > 0 && len(st.Blocked) == 0:
 		return ctrl.Result{RequeueAfter: min(soon, x.r.Poll)}, nil
 	case !complete || st.InProgress > 0:
 		return ctrl.Result{RequeueAfter: x.r.Poll}, nil
-	case len(st.Pending) > 0 && !u.Spec.Stop:
+	case len(st.Blocked) > 0, len(st.Pending) > 0 && !u.Spec.Stop:
 		return ctrl.Result{RequeueAfter: x.r.PendingPoll}, nil
 	}
 	return ctrl.Result{}, nil
+}
+
+// blockedBefore returns what has kept a node from going on until this pass, since its phase began.
+func (x *run) blockedBefore(n *corev1.Node) (edgev1.BlockedNode, bool) {
+	i := slices.IndexFunc(x.u.Status.Blocked, func(b edgev1.BlockedNode) bool { return b.Node == n.Name })
+	if i < 0 {
+		return edgev1.BlockedNode{}, false
+	}
+	b, rec := x.u.Status.Blocked[i], readRecord(n)
+	return b, rec.UID != x.u.UID || !b.Since.Before(&rec.Since)
+}
+
+// block notes an error that keeps a node from going on, and says nothing about the node itself.
+func (x *run) block(n *corev1.Node, err error) {
+	b := edgev1.BlockedNode{Node: n.Name, Reason: truncate(err.Error()), Since: metav1.NewTime(x.now.Truncate(time.Second))}
+	if before, ok := x.blockedBefore(n); ok {
+		b.Since = before.Since
+	}
+	// While its host may change sides, a node does not fail.
+	b.TimedOut = x.now.Sub(b.Since.Time) > x.u.Spec.NodeTimeoutOrDefault() && !undecided(n, x.now)
+	x.blocked[n.Name] = b
+}
+
+// notPossible starts the failure of a node that was blocked for too long.
+const notPossible = "not possible for "
+
+// overdue returns why a node that has been blocked for too long fails, or "".
+func (x *run) overdue(n *corev1.Node) string {
+	if b, ok := x.blockedBefore(n); ok && b.TimedOut {
+		return notPossible + x.u.Spec.NodeTimeoutOrDefault().String() + ": " + b.Reason
+	}
+	return ""
+}
+
+// because adds the last error about a node to a reason.
+func (x *run) because(n *corev1.Node) string {
+	if b, ok := x.blockedBefore(n); ok {
+		return ": " + b.Reason
+	}
+	return ""
 }
 
 // waitsFor notes what a node in progress waits for, for the message of Complete.
@@ -298,7 +372,7 @@ func completeCondition(u *edgev1.EdgeNodeUpgrade, st *edgev1.EdgeNodeUpgradeStat
 // concurrency. It returns the group's status and how many nodes are in progress.
 func (x *run) walkGroup(ctx context.Context, g *group, stoppedBy string) (edgev1.GroupStatus, int32) {
 	gs := edgev1.GroupStatus{Selector: g.selector, Nodes: int32(len(g.nodes)), StoppedBy: stoppedBy}
-	var inProgress int32
+	var inProgress, blocked int32 // blocked could not be started
 	fail := func(n *corev1.Node, reason string) {
 		reason = truncate(reason)
 		x.failed[n.Name] = reason
@@ -312,10 +386,24 @@ func (x *run) walkGroup(ctx context.Context, g *group, stoppedBy string) (edgev1
 		rec := readRecord(n)
 		ours, held := x.holds(n), x.others.Has(rec.UID)
 		switch failure, failed := x.failed[n.Name]; {
+		case x.renewed != nil && n.Name == x.renewed.Name:
+			switch reason := x.renewalOverdue(); {
+			case failed: // the renewal goes on nevertheless
+			case reason != "":
+				fail(n, reason)
+			default:
+				inProgress++
+			}
 		case ours && failed: // the failure was recorded, but not yet the node's end
 			x.finish(n, rec, failure)
 		case ours:
-			switch done, reason := x.advance(ctx, n, rec); {
+			done, reason := true, x.overdue(n)
+			if reason != "" {
+				x.finish(n, rec, reason)
+			} else {
+				done, reason = x.advance(ctx, n, rec)
+			}
+			switch {
 			case !done:
 				inProgress++
 				x.waitsFor(n.Name, reason)
@@ -331,6 +419,8 @@ func (x *run) walkGroup(ctx context.Context, g *group, stoppedBy string) (edgev1
 			if x.complete {
 				x.pending.Insert(n.Name)
 			}
+		case x.reached(n) && !held && !x.complete && x.overdue(n) != "":
+			fail(n, x.overdue(n))
 		case x.reached(n) && (!held || x.switches()):
 			// Not mayStart: a newer upgrade may have labelled it.
 			if !held && x.mayStart(n) && x.adopt(n) { // look again: the write may fail
@@ -363,13 +453,25 @@ func (x *run) walkGroup(ctx context.Context, g *group, stoppedBy string) (edgev1
 			x.pending.Insert(n.Name)
 		case x.u.Spec.Stop:
 			x.failed[n.Name] = fmt.Sprintf("not %s: the upgrade was stopped", wordsOf(x.u).past)
-		case int(inProgress) >= g.concurrency, x.others.Has(readRecord(n).UID), x.settingsErr != nil, x.rangeErr != nil,
-			x.stepErr != nil && x.needsStep(n):
+		case int(inProgress+blocked) >= g.concurrency:
 			x.waiting = true
+		case x.others.Has(readRecord(n).UID): // it has its own limits
+			x.waitsFor(n.Name, fmt.Sprintf("the EdgeNodeUpgrade %s is still at work on it", readRecord(n).Upgrade))
+			x.waiting = true
+		case x.overdue(n) != "":
+			fail(n, x.overdue(n))
 		default:
-			switch reason, err := x.start(ctx, g, n); {
+			reason, err := "", cmp.Or(x.settingsErr, x.rangeErr)
+			if err == nil && x.needsStep(n) {
+				err = x.stepErr
+			}
+			if err == nil {
+				reason, err = x.start(ctx, g, n)
+			}
+			switch {
 			case err != nil:
-				x.errs = append(x.errs, err)
+				x.block(n, err)
+				blocked++
 				x.waiting = true
 			case reason != "":
 				fail(n, reason)
@@ -522,7 +624,7 @@ func (x *run) drain(ctx context.Context, n *corev1.Node, rec nodeRecord) (bool, 
 	}
 	pods, err := x.podsOn(ctx, n.Name)
 	if err != nil {
-		return x.tryAgain(err)
+		return x.tryAgain(n, err)
 	}
 	if reason := x.undrainable(pods); reason != "" {
 		return true, reason
@@ -536,17 +638,20 @@ func (x *run) drain(ctx context.Context, n *corev1.Node, rec nodeRecord) (bool, 
 		}
 		return false, ""
 	}
-	if timeout := x.u.Spec.DrainTimeoutOrDefault(); x.now.Sub(rec.Since.Time) > timeout {
-		return true, podsLeft("drain", left, timeout)
+	refused := ""
+	if err := x.evict(ctx, left); err != nil { // the drain timeout is the limit for it too
+		refused = ": " + err.Error()
 	}
-	x.evict(ctx, left)
-	return false, "drain: waits for " + podNames(left)
+	if timeout := x.u.Spec.DrainTimeoutOrDefault(); x.now.Sub(rec.Since.Time) > timeout {
+		return true, podsLeft("drain", left, timeout) + refused
+	}
+	return false, "drain: waits for " + podNames(left) + refused
 }
 
-// tryAgain keeps a node in progress after an error that says nothing about the node.
-func (x *run) tryAgain(err error) (bool, string) {
-	x.errs = append(x.errs, err)
-	return false, err.Error()
+// tryAgain keeps a node in progress after an error that says nothing about the node, until it is overdue.
+func (x *run) tryAgain(n *corev1.Node, err error) (bool, string) {
+	x.block(n, err)
+	return false, ""
 }
 
 func (x *run) awaitTarget(n *corev1.Node, rec nodeRecord) (bool, string) {
@@ -571,13 +676,17 @@ func (x *run) awaitTarget(n *corev1.Node, rec nodeRecord) (bool, string) {
 // the upgrade's cordon unless someone else changed it, and drops the upgrade's record.
 func (x *run) finish(n *corev1.Node, rec nodeRecord, failure string) {
 	m := x.change(n)
-	if failure == "" || x.staysEdge(n, rec, failure) {
+	// If only 2k8s-hub was kept from saying so.
+	arrived := strings.HasPrefix(failure, notPossible) && (rec.Phase == phaseUpgrading || rec.Phase == phaseSwitching) && x.arrived(n)
+	if failure == "" || arrived || x.staysEdge(n, rec, failure) {
 		convert.Settle(m)
 	}
-	if failure == "" {
+	if failure == "" || arrived && !x.needsStep(n) {
 		x.labelBuild(m)
+	}
+	if failure == "" {
 		x.event(n, corev1.EventTypeNormal, wordsOf(x.u).event, n.Name)
-	} else if rec.Phase == phaseUpgrading {
+	} else if rec.Phase == phaseUpgrading && !arrived {
 		delete(m.Annotations, edgev1.AnnotationTargetVersion)
 		if v := rec.Previous; v != nil { // not what it reports now: that may be half of the target
 			m.Annotations[edgev1.AnnotationTargetVersion] = nodes.Encode(edgev1.Target{Build: n.Labels[edgev1.LabelBuild], Versions: *v})
@@ -774,10 +883,21 @@ func changeable(n *corev1.Node) *corev1.Node {
 	return m
 }
 
+// notWritten starts the reason of a node whose Node could not be written.
+const notWritten = "its Node cannot be changed"
+
 func (x *run) writeNodes(ctx context.Context) {
 	for _, c := range x.changes {
-		if err := nodes.Patch(ctx, x.r.Client, c.to, c.from); err != nil {
-			x.errs = append(x.errs, fmt.Errorf("node %s: %w", c.from.Name, err))
+		name := c.from.Name
+		switch err := nodes.Patch(ctx, x.r.Client, c.to, c.from); {
+		case err == nil || apierrors.IsNotFound(err):
+			delete(x.blocked, name)
+		case apierrors.IsConflict(err): // the next pass has the Node as it is now
+			_, before := x.blockedBefore(c.from)
+			x.conflicted = x.conflicted || !before
+			fallthrough
+		default:
+			x.block(c.from, fmt.Errorf(notWritten+": %w", err))
 		}
 	}
 }
@@ -796,7 +916,7 @@ func (x *run) writeStatus(ctx context.Context, st edgev1.EdgeNodeUpgradeStatus) 
 // that it holds for the current generation.
 func (x *run) observe(ctx context.Context) error {
 	st := *x.u.Status.DeepCopy()
-	st.ObservedGeneration = x.u.Generation
+	st.ObservedGeneration, st.Blocked = x.u.Generation, nil
 	for i := range st.Conditions {
 		st.Conditions[i].ObservedGeneration = x.u.Generation
 	}
@@ -815,6 +935,11 @@ func (x *run) refuse(ctx context.Context, reason, msg string) error {
 // event records an event about the upgrade. One about a node must have it as related: the
 // recorder merges events that differ only in their note.
 func (x *run) event(related runtime.Object, eventType, reason, note string) {
+	if n, ok := related.(*corev1.Node); ok && eventType == corev1.EventTypeNormal {
+		if b, ok := x.blockedBefore(n); ok && strings.HasPrefix(b.Reason, notWritten) { // said at the first try
+			return
+		}
+	}
 	x.r.Recorder.Eventf(x.u, related, eventType, reason, eventAction, "%s", truncate(note))
 }
 

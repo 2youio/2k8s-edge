@@ -60,16 +60,19 @@ func (j *Jobs) Start(ctx context.Context, s *Settings, u *edgev1.EdgeNodeUpgrade
 		return nil
 	}
 	token, secret := bootstrapToken(n.Name, deadline)
-	if err := j.Client.Create(ctx, secret); err != nil {
-		return fmt.Errorf("bootstrap token: %w", err)
-	}
-	// The pod waits for this one. A try before may have made it, with a token as good as this.
-	err := j.Client.Create(ctx, &corev1.Secret{
+	// The pod waits for this one. 2k8s-hub may not read it, but learns so whether a try before has made it.
+	own := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{Name: job.Name, Namespace: job.Namespace, Labels: job.Labels,
 			OwnerReferences: []metav1.OwnerReference{{APIVersion: batchv1.SchemeGroupVersion.String(), Kind: "Job", Name: job.Name, UID: job.UID}}},
 		StringData: map[string]string{"token": token},
-	})
-	return client.IgnoreAlreadyExists(err)
+	}
+	if err := j.Client.Create(ctx, own.DeepCopy(), client.DryRunAll); err != nil {
+		return client.IgnoreAlreadyExists(err)
+	}
+	if err := j.Client.Create(ctx, secret); err != nil {
+		return fmt.Errorf("bootstrap token: %w", err)
+	}
+	return client.IgnoreAlreadyExists(j.Client.Create(ctx, own))
 }
 
 // bootstrapToken makes a token for one node to join with; kube-controller-manager deletes it
@@ -170,6 +173,8 @@ func envVars(env map[string]string) []corev1.EnvVar {
 
 // Result is how far a Job is.
 type Result struct {
+	// Found is false if there is no such Job, or none any more.
+	Found bool
 	// Active is true while the Job may still do something.
 	Active bool
 	// Failure is why the script gave up, or what does not run on a node that it has switched.
@@ -184,7 +189,7 @@ func (j *Jobs) Result(ctx context.Context, u *edgev1.EdgeNodeUpgrade, n *corev1.
 	if err != nil {
 		return Result{}, err
 	}
-	r := Result{Active: got.Active, Detail: got.Detail}
+	r := Result{Found: got.Found, Active: got.Active, Detail: got.Detail}
 	if why, ok := strings.CutPrefix(got.Message, failedPrefix); ok {
 		r.Failure = strings.TrimSpace(why)
 	} else if got.Message != "" {
