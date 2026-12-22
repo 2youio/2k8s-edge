@@ -1,5 +1,5 @@
 # kube-proxy of the edge nodes. One version serves the clusters of its own minor version and the
-# three after it.
+# three after it: it may be older than the apiserver, but not newer.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -74,7 +74,7 @@ spec:
       serviceAccountName: kube-proxy-edge
       containers:
         - name: kube-proxy
-          image: registry.k8s.io/kube-proxy:v1.35.8
+          image: registry.k8s.io/kube-proxy:v1.34.13
           command: [kube-proxy, --config=/config/config.yaml, --hostname-override=$(NODE_NAME)]
           env:
             - name: NODE_NAME

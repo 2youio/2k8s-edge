@@ -25,6 +25,7 @@
 - [x] 5.1 Unit tests for each scenario that needs no cluster
 - [x] 5.2 CI on kind and k3s, three Kubernetes versions, an edge behind NAT; logs kept on failure
 - [x] 5.3 The `quick` profile of S13 on the kind cluster
+- [ ] 5.4 Kubernetes 1.34 too, on kind, k3s and MicroK8s: written, not run yet
 
 ## Verified on real clusters
 

@@ -91,7 +91,7 @@ kubectl apply -f 2k8s-edge-daemonsets.yaml
 
 They are simple on purpose: pods of one node reach each other, the outside, and Services whose pods
 are on the same node. For sites of several nodes use a CNI that connects their pods, and leave out
-`edge/cni.yaml`. The kube-proxy in it, 1.35, serves clusters up to 1.38.
+`edge/cni.yaml`. The kube-proxy in it, 1.34, serves clusters of 1.34 to 1.37.
 
 Look at what the hub found: see [requirements.md](requirements.md#control-plane).
 

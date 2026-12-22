@@ -8,7 +8,7 @@ Service must work, also after the end of a container, a restart of the node's se
 ```sh
 tests/cluster/run.sh kind 1.37
 tests/cluster/run.sh --sites kind 1.37 # and two more edge nodes, one in another site, one in none
-tests/cluster/run.sh k3s 1.35
+tests/cluster/run.sh k3s 1.34
 tests/cluster/run.sh --with upgrade kind 1.37
 tests/cluster/run.sh --with kubeedge kind 1.32
 ```

@@ -465,8 +465,9 @@ runs the control plane:
 - Calico, and anything else that 2k8s brings, is optional: a cluster with another CNI works, with the
   CNI's own way to give edge pods addresses offline.
 - 2k8s-edge installs without 2k8s, from the manifests of a release.
-- Three Kubernetes minor versions are supported and tested: the newest that client-go and the images of
-  kind and k3s allow. Now these are 1.35 to 1.37; 1.38 is out and follows.
+- The Kubernetes minor versions supported and tested are 1.34 to 1.37: the three newest that client-go
+  and the images of kind and k3s allow (1.38 is out and follows), and 1.34. A cluster with KubeEdge nodes,
+  whose kubelet is 1.31, cannot go past 1.34 before they are converted.
 
 ### D17 — The core reaches edge pods for the apiserver only, and edge pods reach the API locally
 
