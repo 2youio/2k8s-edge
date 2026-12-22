@@ -281,7 +281,7 @@ func TestExpiredTokenNotServedOffline(t *testing.T) {
 	e.expect(http.StatusOK, tok, "/api/v1/namespaces/kube-system/configmaps")
 	e.tun.set(true)
 	now = now.Add(2 * time.Hour)
-	e.expect(http.StatusServiceUnavailable, tok, "/api/v1/namespaces/kube-system/configmaps")
+	e.expect(http.StatusUnauthorized, tok, "/api/v1/namespaces/kube-system/configmaps")
 }
 
 func TestUnauthenticated(t *testing.T) {
@@ -884,8 +884,8 @@ func TestRefusedTokenIsForgotten(t *testing.T) {
 				t.Fatalf("want 401 ERROR, got %s %s", ev.Type, ev.Object.Raw)
 			}
 			e.tun.set(true)
-			e.expect(http.StatusServiceUnavailable, dead, configMaps)
-			e.expect(http.StatusServiceUnavailable, live, configMaps)
+			e.expect(http.StatusUnauthorized, dead, configMaps)
+			e.expect(http.StatusUnauthorized, live, configMaps)
 		})
 	}
 }

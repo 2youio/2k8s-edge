@@ -196,7 +196,7 @@ func (c *Cache) serveFiltered(w http.ResponseWriter, r *http.Request, cl *client
 	consistent := (initial || !watches(r, opts)) && present.consistent(q)
 	resp, err := c.sendRead(ctx, cl, r, q)
 	if err != nil {
-		c.passthroughFailed(w, r, err)
+		c.passthroughFailed(w, r, cl, err)
 		return
 	}
 	defer resp.Body.Close()
@@ -221,7 +221,7 @@ func (c *Cache) serveFiltered(w http.ResponseWriter, r *http.Request, cl *client
 	case isStatus(err):
 		writeStatus(w, r, err)
 	case err != nil:
-		c.passthroughFailed(w, r, err)
+		c.passthroughFailed(w, r, cl, err)
 	}
 }
 

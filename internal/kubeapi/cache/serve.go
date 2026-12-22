@@ -49,13 +49,10 @@ func (c *Cache) serveRead(w http.ResponseWriter, r *http.Request, cl *client, re
 			present.listed(answer)
 		}
 		answer, err = c.answer(req, answer)
-	case !isOffline(err):
-	case !cl.known:
-		err = c.unavailable()
-	case sel.Get:
-		answer, err = c.storedGet(cl.id, req)
-	default:
-		answer, err = c.storedList(cl, req)
+	case isOffline(err):
+		if err = c.vouch(cl); err == nil {
+			answer, err = c.storedAnswer(cl, req)
+		}
 	}
 	if err == nil {
 		c.touch(cl.id, sel)
@@ -64,6 +61,14 @@ func (c *Cache) serveRead(w http.ResponseWriter, r *http.Request, cl *client, re
 	if err != nil {
 		writeStatus(w, r, err)
 	}
+}
+
+// storedAnswer answers a read from the store.
+func (c *Cache) storedAnswer(cl *client, req *request) (runtime.Object, error) {
+	if req.verb == verbGet {
+		return c.storedGet(cl.id, req)
+	}
+	return c.storedList(cl, req)
 }
 
 // touch keeps sel from being pruned.
@@ -270,17 +275,22 @@ func writeEncoded(w http.ResponseWriter, t target, verb string, code int, obj ru
 	return nil
 }
 
-// writeStatus answers err as a Status in the client's encoding.
-func writeStatus(w http.ResponseWriter, r *http.Request, err error) {
+// answerTarget is the client's encoding for an object made here, JSON if it has none for it.
+func answerTarget(r *http.Request) target {
 	t, ok := negotiate(r.Header.Get("Accept"), verbGet, true)
 	if !ok || t.metaGV != nil {
-		t = target{mediaType: mediaJSON}
+		return target{mediaType: mediaJSON}
 	}
+	return t
+}
+
+// writeStatus answers err as a Status in the client's encoding.
+func writeStatus(w http.ResponseWriter, r *http.Request, err error) {
 	if secs, ok := apierrors.SuggestsClientDelay(err); ok {
 		w.Header().Set("Retry-After", strconv.Itoa(secs))
 	}
 	st := statusObject(err)
-	_ = writeEncoded(w, t, verbGet, cmp.Or(int(st.Code), http.StatusInternalServerError), st)
+	_ = writeEncoded(w, answerTarget(r), verbGet, cmp.Or(int(st.Code), http.StatusInternalServerError), st)
 }
 
 // unavailable is the 503 for an unreachable apiserver and no cached answer.
@@ -398,10 +408,15 @@ func (c *Cache) openWatch(r *http.Request, cl *client, req *request) (*selection
 			}
 			err = c.storeRead(cl.id, sel, list, m.RV)
 		}
-	} else if !cl.known || !live {
+	} else if cl.standing != accepted || !live {
 		err = c.authorize(r.Context(), cl, sel, false)
 	}
-	if err != nil && !(isOffline(err) && cl.known && m.stored()) {
+	if isOffline(err) {
+		if verr := c.vouch(cl); verr != nil || m.stored() {
+			err = verr
+		}
+	}
+	if err != nil {
 		return nil, nil, nil, err
 	}
 	s, err := c.selection(cl.id, sel)

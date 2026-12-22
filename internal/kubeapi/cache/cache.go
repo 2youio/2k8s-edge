@@ -61,6 +61,8 @@ type Config struct {
 	WatchTimeout time.Duration
 	// Retention is how long a get, list or watch nobody repeats stays stored.
 	Retention time.Duration
+	// KeyRefresh is how often the keys of ServiceAccount tokens are read again.
+	KeyRefresh time.Duration
 	// RetryAfter is the Retry-After of 503 answers.
 	RetryAfter time.Duration
 	Logf       func(format string, args ...any)
@@ -81,6 +83,8 @@ type Cache struct {
 	// slowUntil is until when (Unix ns) reads are answered as offline without
 	// trying, after one timed out. Upstream watches still try.
 	slowUntil atomic.Int64
+
+	keys keyring
 
 	mu    sync.Mutex
 	creds map[Identity][]*client // accepted, last used first
@@ -105,6 +109,7 @@ func New(cfg Config) (*Cache, error) {
 	cfg.UpstreamTimeout = cmp.Or(cfg.UpstreamTimeout, 10*time.Second)
 	cfg.WatchTimeout = cmp.Or(cfg.WatchTimeout, 5*time.Minute)
 	cfg.Retention = cmp.Or(cfg.Retention, 30*24*time.Hour)
+	cfg.KeyRefresh = max(cmp.Or(cfg.KeyRefresh, time.Hour), keyRetryMin)
 	cfg.RetryAfter = cmp.Or(cfg.RetryAfter, 5*time.Second)
 	if cfg.Logf == nil {
 		cfg.Logf = log.Printf
@@ -116,10 +121,16 @@ func New(cfg Config) (*Cache, error) {
 		cfg:   cfg,
 		creds: map[Identity][]*client{}, sels: map[selKey]*selection{},
 	}
+	if err := c.loadKeys(); err != nil {
+		return nil, err
+	}
 	c.ctx, c.stop = context.WithCancel(context.Background())
 	c.viewed.Store(newViewed(cfg.View))
 	c.proxy, c.upgrade = c.newProxy(), http1Only(cfg.Transport)
 	c.wg.Go(func() { wait.UntilWithContext(c.ctx, c.prune, time.Hour) })
+	if cfg.KubeletTransport != nil {
+		c.wg.Go(func() { c.keepKeys(c.ctx) })
+	}
 	return c, nil
 }
 
@@ -204,7 +215,7 @@ func (c *Cache) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	req, ok := parseRequest(r)
 	switch {
 	case impersonating(r.Header) || cl.expired(c.now()):
-		// Expired by this clock: the apiserver's decides.
+		// Expired by this clock: the apiserver's decides, if it can be reached.
 		c.passthrough(w, r, cl)
 	case !isResource && c.cfg.NonResource != nil:
 		c.cfg.NonResource(w, r, caller{c, cl})
@@ -268,21 +279,23 @@ func (c *Cache) newProxy() *httputil.ReverseProxy {
 			return c.send(r.Context().Value(clientKey{}).(*client), r)
 		}),
 		FlushInterval: -1,
-		ErrorHandler:  c.passthroughFailed,
+		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			c.passthroughFailed(w, r, r.Context().Value(clientKey{}).(*client), err)
+		},
 	}
 }
 
-func (c *Cache) passthroughFailed(w http.ResponseWriter, r *http.Request, err error) {
+func (c *Cache) passthroughFailed(w http.ResponseWriter, r *http.Request, cl *client, err error) {
 	if r.Context().Err() == nil {
 		c.cfg.Logf("cache: pass-through %s %s: %v", r.Method, r.URL.Path, err)
-		writeStatus(w, r, c.unavailable())
+		writeStatus(w, r, c.refusal(cl))
 	}
 }
 
-// passthrough sends r upstream unchanged; offline it gets 503.
+// passthrough sends r upstream unchanged; offline it gets 503, or 401 if its token has expired.
 func (c *Cache) passthrough(w http.ResponseWriter, r *http.Request, cl *client) {
 	if c.offline() {
-		writeStatus(w, r, c.unavailable())
+		writeStatus(w, r, c.refusal(cl))
 		return
 	}
 	if gvr, v, ok := c.filters(r); ok {

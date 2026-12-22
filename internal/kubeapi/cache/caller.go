@@ -43,12 +43,7 @@ func (a caller) Send(r *http.Request, background bool) (*http.Response, error) {
 
 func (a caller) Refused() { a.c.refused(a.cl) }
 
-func (a caller) Vouch() error {
-	if !a.cl.known {
-		return a.c.unavailable()
-	}
-	return nil
-}
+func (a caller) Vouch() error { return a.c.vouch(a.cl) }
 
 func (a caller) Passthrough(w http.ResponseWriter, r *http.Request) { a.c.passthrough(w, r, a.cl) }
 

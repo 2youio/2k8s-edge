@@ -20,12 +20,20 @@ import (
 // (system:serviceaccount:<ns>:<name>), a node, or an opaque token's hash.
 type Identity string
 
+// standing is what is known of a client's credentials.
+type standing int
+
+const (
+	unjudged standing = iota
+	vouched           // found good here, offline
+	accepted          // by the apiserver, so the cache may answer them
+	refused           // by the apiserver
+)
+
 // client is an authenticated local client.
 type client struct {
-	id Identity
-	// known is set when the apiserver has accepted these credentials, so the
-	// cache may answer them.
-	known bool
+	id       Identity
+	standing standing
 	// token is the bearer token; empty for the kubelet's certificate.
 	token     string
 	tokenHash string
@@ -44,7 +52,7 @@ func (c *Cache) authenticate(r *http.Request) (*client, error) {
 	if r.TLS != nil && len(r.TLS.VerifiedChains) > 0 && c.cfg.KubeletName != nil {
 		cn := r.TLS.PeerCertificates[0].Subject.CommonName
 		if name, err := c.cfg.KubeletName(); err == nil && cn == name {
-			cl := &client{id: Identity(cn), known: true}
+			cl := &client{id: Identity(cn), standing: accepted}
 			c.remember(cl)
 			return cl, nil
 		}
@@ -60,14 +68,22 @@ func (c *Cache) authenticate(r *http.Request) (*client, error) {
 	if cl.expired(c.now()) {
 		return cl, nil
 	}
-	if cl.known = c.remembered(cl); !cl.known {
-		rec, found, err := c.cfg.Store.token(cl.tokenHash)
+	if last := c.remembered(cl); last != nil {
+		cl.standing = last.standing
+	}
+	if cl.standing != accepted {
+		rec, err := c.cfg.Store.token(cl.tokenHash)
 		if err != nil {
 			c.cfg.Logf("cache: reading token of %s: %v", cl.id, err)
 		}
-		cl.known = found && rec.Identity == string(cl.id)
+		switch {
+		case rec.Refused:
+			cl.standing = refused
+		case rec.Identity == string(cl.id):
+			cl.standing = accepted
+		}
 	}
-	if cl.known {
+	if cl.standing == accepted || cl.standing == vouched {
 		c.remember(cl)
 	}
 	return cl, nil
@@ -75,66 +91,83 @@ func (c *Cache) authenticate(r *http.Request) (*client, error) {
 
 // accepted records that the apiserver accepted cl's token.
 func (c *Cache) accepted(cl *client) {
-	if cl.known || cl.expired(c.now()) {
+	if cl.standing == accepted || cl.expired(c.now()) {
 		return
 	}
-	cl.known = true
-	if err := c.cfg.Store.putToken(cl.tokenHash, tokenRecord{Identity: string(cl.id), Expiry: cl.expiry}); err != nil {
-		c.cfg.Logf("cache: recording token of %s: %v", cl.id, err)
-	}
+	cl.standing = accepted
+	c.record(cl)
 	c.remember(cl)
+	c.noteKey(cl.id, cl.token)
 }
 
-// refused forgets credentials the apiserver no longer accepts, as a deleted
-// pod's token.
+// refused forgets credentials the apiserver no longer accepts, as a deleted pod's token, and
+// notes those that would be found good offline. One of a key not known here is not among them.
 func (c *Cache) refused(cl *client) {
-	if !cl.known {
+	if c.vouch(cl) != nil {
 		return
 	}
 	c.mu.Lock()
 	c.creds[cl.id] = slices.DeleteFunc(c.creds[cl.id], cl.same)
 	c.mu.Unlock()
-	if !cl.kubelet() {
-		if err := c.cfg.Store.dropToken(cl.tokenHash); err != nil {
-			c.cfg.Logf("cache: forgetting token of %s: %v", cl.id, err)
-		}
+	if cl.kubelet() {
+		return
+	}
+	cl.standing = refused
+	c.record(cl)
+}
+
+// record stores whether the apiserver has accepted or refused cl's token.
+func (c *Cache) record(cl *client) {
+	rec := tokenRecord{Identity: string(cl.id), Expiry: cl.expiry, Refused: cl.standing == refused}
+	if err := c.cfg.Store.putToken(cl.tokenHash, rec); err != nil {
+		c.cfg.Logf("cache: recording token of %s: %v", cl.id, err)
 	}
 }
 
 func (c *client) same(o *client) bool { return c.tokenHash == o.tokenHash }
 
-// maxCredentials bounds the accepted credentials kept per identity.
+// maxCredentials bounds the credentials kept per identity.
 const maxCredentials = 16
 
 // remember makes cl its identity's first choice for upstream watches: the
 // credential used last is the likeliest to be a live pod's.
 func (c *Cache) remember(cl *client) {
+	own := *cl // requests change theirs
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	creds := slices.Insert(slices.DeleteFunc(c.creds[cl.id], cl.same), 0, cl)
+	creds := slices.Insert(slices.DeleteFunc(c.creds[cl.id], cl.same), 0, &own)
 	c.creds[cl.id] = creds[:min(len(creds), maxCredentials)]
 }
 
-func (c *Cache) remembered(cl *client) bool {
+// remembered returns what is remembered of cl's credentials, nil if nothing is.
+func (c *Cache) remembered(cl *client) *client {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return slices.ContainsFunc(c.creds[cl.id], cl.same)
+	if i := slices.IndexFunc(c.creds[cl.id], cl.same); i >= 0 {
+		return c.creds[cl.id][i]
+	}
+	return nil
 }
 
-// credential returns the accepted credential of id used last, nil if none is left.
+// credential returns the credential of id used last, nil if none is left.
 func (c *Cache) credential(id Identity) *client {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for _, cl := range c.creds[id] {
 		if !cl.expired(c.now()) {
-			return cl
+			own := *cl
+			return &own
 		}
 	}
 	return nil
 }
 
-// opaquePrefix starts the identities that are a single token.
-const opaquePrefix = "token:"
+const (
+	// opaquePrefix starts the identities that are a single token.
+	opaquePrefix         = "token:"
+	serviceAccountPrefix = "system:serviceaccount:"
+	nodePrefix           = "system:node:"
+)
 
 // pruneCredentials forgets expired tokens, and what is kept for the identities
 // gone with them.
@@ -155,7 +188,7 @@ func (c *Cache) pruneCredentials(now time.Time, gone []Identity) {
 }
 
 // tokenIdentity reads a ServiceAccount JWT's claims unverified; they are trusted
-// only once the apiserver has accepted the token. Other tokens are their hash:
+// only once the apiserver or vouch has accepted the token. Other tokens are their hash:
 // what they may read can depend on more than their subject.
 func tokenIdentity(token, hash string) (Identity, time.Time) {
 	opaque := Identity(opaquePrefix + hash)
@@ -178,8 +211,8 @@ func tokenIdentity(token, hash string) (Identity, time.Time) {
 	if claims.Exp > 0 {
 		exp = time.Unix(claims.Exp, 0)
 	}
-	if strings.HasPrefix(claims.Sub, "system:serviceaccount:") {
-		return Identity(claims.Sub), exp
+	if id := Identity(claims.Sub); id.serviceAccount() {
+		return id, exp
 	}
 	return opaque, exp
 }

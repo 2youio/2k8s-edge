@@ -25,6 +25,9 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/watch"
+
+	"github.com/2youio/2k8s-edge/internal/kubeapi/satoken"
+	"github.com/2youio/2k8s-edge/internal/kubeapi/satoken/satokentest"
 )
 
 // fakeResource is a resource the fake apiserver serves.
@@ -94,13 +97,14 @@ type fakeAPI struct {
 	changed     chan struct{}
 	activeWatch map[string]int // user|path|query → open watches
 	watchTotal  atomic.Int64
+	issuer      *satokentest.Issuer
 }
 
-func newFakeAPI(testing.TB) *fakeAPI {
+func newFakeAPI(t testing.TB) *fakeAPI {
 	return &fakeAPI{
 		objs: map[string]map[string]runtime.Object{}, users: map[string]string{},
 		deny: map[string]bool{}, changed: make(chan struct{}), activeWatch: map[string]int{},
-		rv: 100,
+		rv: 100, issuer: satokentest.New(t),
 	}
 }
 
@@ -277,6 +281,11 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Unlock()
 	if user == "" {
 		f.status(w, r, apierrors.NewUnauthorized("Unauthorized"))
+		return
+	}
+	switch r.URL.Path {
+	case satoken.ConfigPath, satoken.KeysPath:
+		f.issuer.ServeHTTP(w, r)
 		return
 	}
 	fp, ok := parseFakePath(r.URL.Path)

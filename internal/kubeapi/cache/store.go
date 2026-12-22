@@ -25,6 +25,7 @@ var (
 	bucketTokens  = []byte("tokens")
 	bucketIDs     = []byte("ids")
 	bucketOpen    = []byte("open") // there while the file is in use
+	bucketState   = []byte("state")
 	bucketObjects = []byte("o")
 	keyMeta       = []byte("meta")
 	keyUsed       = []byte("used")
@@ -71,10 +72,12 @@ func (s *Store) run(tx func(func(*bolt.Tx) error) error, fn func(*bolt.Tx) error
 	return tx(fn)
 }
 
-// tokenRecord is a bearer token the apiserver has accepted, by its hash.
+// tokenRecord is a bearer token the apiserver has accepted or refused, by its hash.
 type tokenRecord struct {
 	Identity string    `json:"identity"`
 	Expiry   time.Time `json:"expiry,omitzero"`
+	// Refused is of a token the apiserver has refused since: offline its signature is not enough.
+	Refused bool `json:"refused,omitempty"`
 }
 
 // selMeta describes a stored selection.
@@ -133,7 +136,7 @@ func openSound(path string) (db *bolt.DB, err error) {
 	}
 	if err = db.View(func(tx *bolt.Tx) error { return check(tx, path) }); err == nil {
 		err = db.Update(func(tx *bolt.Tx) error {
-			for _, b := range [][]byte{bucketTokens, bucketIDs, bucketOpen} {
+			for _, b := range [][]byte{bucketTokens, bucketIDs, bucketOpen, bucketState} {
 				if _, err := tx.CreateBucketIfNotExists(b); err != nil {
 					return err
 				}
@@ -213,35 +216,14 @@ func (s *Store) Close() error {
 	return errors.Join(err, s.db.Close())
 }
 
-func (s *Store) token(hash string) (tokenRecord, bool, error) {
-	var rec tokenRecord
-	var found bool
-	err := s.view(func(tx *bolt.Tx) error {
-		v := tx.Bucket(bucketTokens).Get([]byte(hash))
-		if v == nil {
-			return nil
-		}
-		found = true
-		mustDecode(v, &rec)
-		return nil
-	})
-	return rec, found, err
+// token returns the record of a token accepted or refused, a zero one if there is none.
+func (s *Store) token(hash string) (rec tokenRecord, err error) {
+	err = s.record(bucketTokens, hash, &rec)
+	return rec, err
 }
 
 func (s *Store) putToken(hash string, rec tokenRecord) error {
-	v, err := json.Marshal(rec)
-	if err != nil {
-		return err
-	}
-	return s.update(func(tx *bolt.Tx) error {
-		return tx.Bucket(bucketTokens).Put([]byte(hash), v)
-	})
-}
-
-func (s *Store) dropToken(hash string) error {
-	return s.update(func(tx *bolt.Tx) error {
-		return tx.Bucket(bucketTokens).Delete([]byte(hash))
-	})
+	return s.putRecord(bucketTokens, hash, rec)
 }
 
 // pruneTokens drops the records of tokens expired before now. It returns the
@@ -283,6 +265,24 @@ func (s *Store) pruneTokens(now time.Time) ([]Identity, error) {
 		}
 		return nil
 	})
+}
+
+// record reads the record under key into v, which stays as it is if there is none.
+func (s *Store) record(bucket []byte, key string, v any) error {
+	return s.view(func(tx *bolt.Tx) error {
+		if data := tx.Bucket(bucket).Get([]byte(key)); data != nil {
+			mustDecode(data, v)
+		}
+		return nil
+	})
+}
+
+func (s *Store) putRecord(bucket []byte, key string, v any) error {
+	data, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	return s.update(func(tx *bolt.Tx) error { return tx.Bucket(bucket).Put([]byte(key), data) })
 }
 
 // selBucket returns the selection's bucket, nil when it is not stored.

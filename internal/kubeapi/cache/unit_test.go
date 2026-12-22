@@ -304,10 +304,10 @@ func TestStoreReplaceApplyAndReopen(t *testing.T) {
 	if data, _ := s.object("id", key, "a/b"); !bytes.Equal(data, stored(t, "b", "3").Data) {
 		t.Fatal("object a/b")
 	}
-	if rec, found, _ := s.token("h"); !found || rec.Identity != "x" {
+	if rec, _ := s.token("h"); rec.Identity != "x" {
 		t.Fatal("token lost")
 	}
-	if _, found, _ := s.token("old"); found {
+	if rec, _ := s.token("old"); rec.Identity != "" {
 		t.Fatal("expired token kept")
 	}
 	if objs, _ := s.objects("other", key); len(objs) != 0 {
@@ -380,7 +380,7 @@ func TestOpenDamagedStore(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer s.Close()
-			if _, found, err := s.token("1"); found || err != nil {
+			if rec, err := s.token("1"); rec.Identity != "" || err != nil {
 				t.Fatalf("not started empty: %v", err)
 			}
 			if got, err := os.ReadFile(path + ".damaged"); err != nil || !bytes.Equal(got, data) {
@@ -407,7 +407,7 @@ func TestOpenAfterUncleanStop(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	if _, found, err := s.token("h"); !found || err != nil {
+	if rec, err := s.token("h"); rec.Identity == "" || err != nil {
 		t.Fatalf("sound file not kept: %v", err)
 	}
 }
@@ -535,7 +535,7 @@ func TestCredentialsLastUsedFirst(t *testing.T) {
 			t.Fatal(cl.tokenHash)
 		}
 		c.pruneCredentials(time.Now(), nil)
-		if len(c.creds["y"]) != 0 || c.remembered(&client{id: "x", tokenHash: "short"}) || c.credential("y") != nil {
+		if len(c.creds["y"]) != 0 || c.remembered(&client{id: "x", tokenHash: "short"}) != nil || c.credential("y") != nil {
 			t.Fatal("expired credential kept")
 		}
 	})
@@ -706,7 +706,7 @@ func TestExpiredTokenIsNotRecorded(t *testing.T) {
 	e := newEnv(t)
 	cl := &client{id: "x", token: "t", tokenHash: "h", expiry: time.Now().Add(-time.Minute)}
 	e.cache.accepted(cl)
-	if _, found, err := e.store.token("h"); found || err != nil || cl.known {
+	if rec, err := e.store.token("h"); rec.Identity != "" || err != nil || cl.standing == accepted {
 		t.Fatal("expired token recorded", err)
 	}
 }
@@ -734,7 +734,7 @@ func TestStoreCrashesOnDamageInUse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _ = s.token("h"); got == nil {
+	if _, _ = s.token("h"); got == nil {
 		t.Fatal("undecodable record passed over")
 	}
 }
@@ -792,7 +792,9 @@ func TestTimedBodyStopsAtTheEnd(t *testing.T) {
 func TestRefuseOnlyOwnWatch(t *testing.T) {
 	s := offlineSelection(newEnv(t))
 	next := false
+	s.mu.Lock() // the first prune is about
 	s.cancel = func() { next = true }
+	s.mu.Unlock()
 	old, cancel := context.WithCancel(context.Background())
 	cancel()
 	s.refuse(old, errHistoryReplaced)
