@@ -25,7 +25,7 @@ import (
 func noneReserved(context.Context) ([]netip.Prefix, error) { return nil, nil }
 
 func newClient(objs ...client.Object) client.Client {
-	return fake.NewClientBuilder().WithScheme(controllertest.Scheme()).WithObjects(objs...).WithStatusSubresource(&edgev1.Site{}).Build()
+	return fake.NewClientBuilder().WithScheme(nodes.Scheme()).WithObjects(objs...).WithStatusSubresource(&edgev1.Site{}).Build()
 }
 
 func node(name, site string, ready bool) *corev1.Node {

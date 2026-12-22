@@ -14,6 +14,7 @@ import (
 
 	edgev1 "github.com/2youio/2k8s-edge/api/edge/v1alpha1"
 	"github.com/2youio/2k8s-edge/internal/controller/controllertest"
+	"github.com/2youio/2k8s-edge/internal/controller/nodes"
 	"github.com/2youio/2k8s-edge/internal/controller/upgrade"
 )
 
@@ -26,7 +27,7 @@ func TestHubAndAgent(t *testing.T) {
 		n.Labels = map[string]string{edgev1.LabelEdgeAgent: edgev1.EdgeAgent2k8sEdge, edgev1.LabelBuild: "2026.12"}
 		u := &edgev1.EdgeNodeUpgrade{ObjectMeta: metav1.ObjectMeta{Name: "u", UID: "u"},
 			Spec: edgev1.EdgeNodeUpgradeSpec{Build: newTarget.Build, Versions: newVersions}}
-		h.c = fake.NewClientBuilder().WithScheme(controllertest.Scheme()).WithObjects(n, u).WithStatusSubresource(u).
+		h.c = fake.NewClientBuilder().WithScheme(nodes.Scheme()).WithObjects(n, u).WithStatusSubresource(u).
 			WithIndex(&corev1.Pod{}, "spec.nodeName", func(client.Object) []string { return nil }).Build()
 		h.bad[newVersions.KubeAPI] = !good
 		hub := &upgrade.Reconciler{Client: h.c, Pods: h.c, Clock: h.clk, Tunnels: controllertest.Down{},

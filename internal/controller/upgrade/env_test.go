@@ -50,7 +50,7 @@ func newEnv(t *testing.T, objs ...client.Object) *env {
 	t.Helper()
 	e := &env{t: t, clk: clocktesting.NewFakeClock(epoch), tun: controllertest.Down{},
 		rec: events.NewFakeRecorder(1000), blocked: map[string]bool{}}
-	e.c = fake.NewClientBuilder().WithScheme(controllertest.Scheme()).WithObjects(objs...).
+	e.c = fake.NewClientBuilder().WithScheme(nodes.Scheme()).WithObjects(objs...).
 		WithStatusSubresource(&edgev1.EdgeNodeUpgrade{}).
 		WithIndex(&corev1.Pod{}, podNodeField, func(o client.Object) []string { return []string{o.(*corev1.Pod).Spec.NodeName} }).
 		WithInterceptorFuncs(interceptor.Funcs{SubResourceCreate: e.evict}).Build()

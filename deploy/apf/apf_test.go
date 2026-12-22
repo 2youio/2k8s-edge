@@ -1,38 +1,17 @@
 package apf
 
 import (
-	"bufio"
-	"bytes"
-	"errors"
-	"io"
-	"os"
 	"testing"
 
 	flowcontrolv1 "k8s.io/api/flowcontrol/v1"
-	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
-	"k8s.io/client-go/kubernetes/scheme"
+
+	"github.com/2youio/2k8s-edge/internal/apitest"
 )
 
 func TestFlowSchemaManifest(t *testing.T) {
-	data, err := os.ReadFile("2k8s-edge-flowschema.yaml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	r := utilyaml.NewYAMLReader(bufio.NewReader(bytes.NewReader(data)))
 	var pl *flowcontrolv1.PriorityLevelConfiguration
 	var fs *flowcontrolv1.FlowSchema
-	for {
-		doc, err := r.Read()
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		obj, _, err := scheme.Codecs.UniversalDeserializer().Decode(doc, nil, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
+	for _, obj := range apitest.Decode(t, "2k8s-edge-flowschema.yaml") {
 		switch o := obj.(type) {
 		case *flowcontrolv1.PriorityLevelConfiguration:
 			pl = o

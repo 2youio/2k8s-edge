@@ -24,7 +24,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	edgev1 "github.com/2youio/2k8s-edge/api/edge/v1alpha1"
-	"github.com/2youio/2k8s-edge/internal/controller/controllertest"
+	"github.com/2youio/2k8s-edge/internal/controller/nodes"
 )
 
 var epoch = time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -95,7 +95,7 @@ func newEnv(t *testing.T, objs ...client.Object) *env {
 }
 
 func newEnvFuncs(t *testing.T, f interceptor.Funcs, objs ...client.Object) *env {
-	c := fake.NewClientBuilder().WithScheme(controllertest.Scheme()).WithObjects(objs...).WithInterceptorFuncs(f).Build()
+	c := fake.NewClientBuilder().WithScheme(nodes.Scheme()).WithObjects(objs...).WithInterceptorFuncs(f).Build()
 	rec := events.NewFakeRecorder(100)
 	none := func(context.Context) ([]netip.Prefix, error) { return nil, nil }
 	return &env{t: t, c: c, rec: rec, a: &Allocator{Client: c, Recorder: rec, DefaultRange: pfx("10.64.0.0/16"),
@@ -275,7 +275,7 @@ func pool(name, cidr string, disabled bool) *unstructured.Unstructured {
 }
 
 func TestCalicoPools(t *testing.T) {
-	s := controllertest.Scheme()
+	s := nodes.Scheme()
 	gv := schema.GroupVersion{Group: "crd.projectcalico.org", Version: "v1"}
 	s.AddKnownTypeWithName(gv.WithKind("IPPool"), &unstructured.Unstructured{})
 	s.AddKnownTypeWithName(gv.WithKind("IPPoolList"), &unstructured.UnstructuredList{})
