@@ -68,6 +68,10 @@ the control plane's hosts one nftables rule turns what the host dials at this po
 - Clients that dial kubelets from pods, such as metrics-server, do not get through. Run metrics-server with
   `hostNetwork: true` on a control plane node and `--kubelet-use-node-status-port`, or point it at `--kubelet-proxy-listen`.
   The second is better with many edge nodes: a hub that stops does not wait for its idle connections.
+- For `--kubelet-proxy-listen=:10448` with `--kubelet-proxy-user=metrics-server` on the hub, metrics-server needs
+  `HTTPS_PROXY=https://<hub>:10448`, where `<hub>` is one of the `tunnel-names`, `NO_PROXY` with the apiserver's address, `--kubelet-preferred-address-types=Hostname`, and in `--kubelet-client-certificate` and
+  `--kubelet-client-key` a certificate for that user, signed by the CA of client certificates. Kubelets see that user too: it needs the
+  ClusterRole `system:metrics-server`. `--kubelet-certificate-authority` must hold the CA in the ConfigMap `2k8s-hub-ca` and that of the kubelets.
 
 ### Two nodes with one address
 

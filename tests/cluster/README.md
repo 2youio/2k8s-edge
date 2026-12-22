@@ -9,12 +9,13 @@ Service must work, also after the end of a container, a restart of the node's se
 tests/cluster/run.sh kind 1.37
 tests/cluster/run.sh --sites kind 1.37 # and two more edge nodes, see below
 tests/cluster/run.sh k3s 1.34
+tests/cluster/run.sh --with hubs kind 1.37
 tests/cluster/run.sh --with upgrade kind 1.37
 tests/cluster/run.sh --with kubeedge kind 1.32
 ```
 
 It needs Linux or a Linux VM with Docker, Go, `kubectl`, `openssl`, `curl`, and [kind](https://kind.sigs.k8s.io) for `kind`;
-about 6 GB of memory. The versions it knows are in the script. `--keep` leaves the working cluster, without
+about 6 GB of memory, and more for `--with hubs`. The versions it knows are in the script. `--keep` leaves the working cluster, without
 the test of the removal, and its kubeconfig in `dist/kubeconfig`; `run.sh clean` removes it.
 
 | | |
@@ -35,10 +36,11 @@ have routes, which here stand for a CNI that connects them. At last two nodes ha
 
 | | |
 |---|---|
+| `hubs` | three control plane nodes, and an address that leads to each hub in turn. `exec` works from each apiserver, through a peer where the hub has no tunnel. Then the hub that leads the controllers is killed, then the one with the tunnel: the edge has another within 40 s, and an edge of another hub notices nothing. A rolling upgrade leaves no edge without a tunnel for more than 60 s. A control plane node goes down: a tunnel again within 2 minutes. `kubectl top` here goes through `--kubelet-proxy-listen` |
 | `upgrade` | an `EdgeNodeUpgrade` to a new `2k8s-kube-api`, and one to a version that does not start, which must roll back; no container may change. Then host steps: one alone, the same again, one that fails, and Jobs that `2k8s-hub` may not make |
 | `kubeedge` | the edge node joins KubeEdge with `keadm`, with the cgroup driver `cgroupfs` and a podCIDR of kube-controller-manager's, which its site's range does not have; one conversion fails on a wrong checksum, one succeeds, then a revert and another conversion. No pod may stay `Terminating`, and the policies for the hub's Jobs may not refuse those of others |
 
-Both get their binaries from a container that serves them as a release would; `kubeedge` also runs
+The last two get their binaries from a container that serves them as a release would; `kubeedge` also runs
 `keadm` on this host.
 
 When something fails, the logs of the hub, the control plane and the edge's host are in

@@ -7,7 +7,7 @@ cd "$(dirname "$0")/../.."
 here=tests/cluster
 
 usage() {
-    echo "usage: $here/run.sh [--keep] [--sites] [--with kubeedge|upgrade] kind|k3s|microk8s <Kubernetes minor version, such as 1.37>" >&2
+    echo "usage: $here/run.sh [--keep] [--sites] [--with hubs|kubeedge|upgrade] kind|k3s|microk8s <Kubernetes minor version, such as 1.37>" >&2
     echo "       $here/run.sh clean" >&2
     exit 2
 }
@@ -20,7 +20,7 @@ while :; do
     --keep) keep=yes ;;
     --sites) sites=yes ;; # two more edge nodes
     --with) # another test, in a file of its own
-        case ${2:-} in kubeedge | upgrade) with=$2 ;; *) usage ;; esac
+        case ${2:-} in hubs | kubeedge | upgrade) with=$2 ;; *) usage ;; esac
         shift
         ;;
     *) break ;;
@@ -74,6 +74,7 @@ case $2 in
 *) usage ;;
 esac
 [ "$with" != kubeedge ] || [ "$2" = 1.32 ] || usage
+[ "$with" != hubs ] || [ "$distribution" = kind ] || usage
 [ -z "$with" ] || [ -z "$sites" ] || usage
 # site_status <site> <number>: it has so many nodes, all with a tunnel.
 site_status() { [ "$(kubectl get site "$1" -o 'jsonpath={.status.nodes} {.status.connectedTunnels}')" = "$2 $2" ]; }
@@ -85,6 +86,8 @@ case $distribution in
 kind)
     core=$name-control-plane
     labels=$(site_labels site-1)
+    cores=$core # the control plane's nodes
+    [ "$with" != hubs ] || cores="$core ${core}2 ${core}3"
     core_net=kind # it makes this one itself
     ;;
 k3s)
@@ -155,8 +158,10 @@ collect() {
     save 2k8s-hub kubectl -n 2k8s-edge logs ds/2k8s-hub --all-containers --prefix --tail=-1
     save 2k8s-hub-previous kubectl -n 2k8s-edge logs ds/2k8s-hub --all-containers --prefix --previous
     if [ "$distribution" = kind ]; then
-        save control-plane docker exec "$core" sh -c 'tail -n +1 /var/log/pods/kube-system_kube-*/*/*.log /var/log/pods/2k8s-edge_*/*/*.log /var/log/pods/kubeedge_*/*/*.log'
-        save core-nft docker exec "$core" nft list ruleset
+        save control-plane docker exec "$core" sh -c 'tail -n +1 /var/log/pods/kube-system_kube-*/*/*.log /var/log/pods/kubeedge_*/*/*.log'
+        for host in $cores; do
+            save "$host-hub" docker exec "$host" sh -c 'tail -n +1 /var/log/pods/2k8s-edge_*/*/*.log; nft list ruleset'
+        done
     elif [ "$distribution" = microk8s ]; then
         save microk8s sudo journalctl --no-pager -u snap.microk8s.daemon-kubelite
         save core-pods sudo sh -c 'tail -n +1 /var/log/pods/2k8s-edge_*/*/*.log'
@@ -214,23 +219,26 @@ step "a $distribution cluster"
 clean
 [ "$distribution" = kind ] || docker network create "$core_net" >/dev/null
 if [ "$distribution" = kind ]; then
-    # Without kind's CNI, which stops when it cannot make a route to a node's InternalIP. The one
-    # core node gets the config that it would have written.
-    printf '%s\n' 'kind: Cluster' 'apiVersion: kind.x-k8s.io/v1alpha4' 'networking: {disableDefaultCNI: true}' |
-        kind create cluster --name "$name" --image "$node_image" --config -
+    # Without kind's CNI, which stops when it cannot make a route to a node's InternalIP. The core
+    # nodes get the config that it would have written.
+    {
+        printf '%s\n' 'kind: Cluster' 'apiVersion: kind.x-k8s.io/v1alpha4' 'networking: {disableDefaultCNI: true}' 'nodes:'
+        for _ in $cores; do echo '  - role: control-plane'; done
+    } | kind create cluster --name "$name" --image "$node_image" --config -
     kind load docker-image --name "$name" 2k8s-hub:test
-    cidr=
     has_cidr() {
-        cidr=$(kubectl get node "$core" -o 'jsonpath={.spec.podCIDR}')
+        cidr=$(pod_range "$host")
         [ -n "$cidr" ]
     }
-    wait_for 60 has_cidr
-    docker exec -i "$core" sh -c 'cat >/etc/cni/net.d/10-test.conflist' <<END
+    for host in $cores; do
+        wait_for 60 has_cidr
+        docker exec -i "$host" sh -c 'cat >/etc/cni/net.d/10-test.conflist' <<END
 {"cniVersion": "0.4.0", "name": "test", "plugins": [
   {"type": "ptp", "ipMasq": true, "ipam": {"type": "host-local", "ranges": [[{"subnet": "$cidr"}]], "routes": [{"dst": "0.0.0.0/0"}]}},
   {"type": "portmap", "capabilities": {"portMappings": true}}]}
 END
-    wait_for 180 kubectl wait --for=condition=Ready "node/$core" --timeout=5s
+    done
+    wait_for 180 kubectl wait --for=condition=Ready nodes --all --timeout=5s
 elif [ "$distribution" = microk8s ]; then
     core=$(ipam "$core_net" Gateway) # this host
     sudo snap install microk8s --classic --channel="$2/stable"
@@ -308,7 +316,11 @@ docker network create "$edge_net" >/dev/null
 {
     printf 'events {}\nstream {\n'
     for port in 10443 10000 10002; do # the hub's, and those of KubeEdge's cloudcore
-        echo "server { listen $port; proxy_pass $core:$port; }"
+        # In turn to each hub, and to the next where none answers, as a load balancer does.
+        echo "upstream core-$port {"
+        for host in ${cores:-$core}; do echo "server $host:$port;"; done
+        echo "}"
+        echo "server { listen $port; proxy_pass core-$port; proxy_connect_timeout 2s; }"
     done
     echo '}'
 } >"$work/nginx.conf"
@@ -535,6 +547,12 @@ step "what 2k8s-hub says of the cluster"
 for check in KubeletAccess PodAccess NodeCertificates PodCertificates Authorization; do
     wait_for 180 kubectl -n 2k8s-edge wait --for="condition=edge.2you.io/$check" pod -l app.kubernetes.io/name=2k8s-hub --timeout=5s
 done
+
+if [ "$with" = hubs ]; then
+    # shellcheck source=/dev/null
+    . "$here/hubs.sh"
+    exit
+fi
 
 step "kubectl top, with metrics-server on the network of the core's host"
 # shellcheck source=/dev/null
