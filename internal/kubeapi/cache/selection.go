@@ -475,6 +475,13 @@ func (s *selection) outdate() error {
 	return err
 }
 
+// end is forget for a set that nothing leads to any more.
+func (s *selection) end(err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.forget(err)
+}
+
 // forget ends what uses the set in memory, and it. s.mu is held.
 func (s *selection) forget(err error) {
 	s.stopUpstream()

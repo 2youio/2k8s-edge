@@ -172,6 +172,12 @@ const (
 // pruneCredentials forgets expired tokens, and what is kept for the identities
 // gone with them.
 func (c *Cache) pruneCredentials(now time.Time, gone []Identity) {
+	var ended []*selection
+	defer func() {
+		for _, s := range ended {
+			s.end(errSetGone)
+		}
+	}()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for id, creds := range c.creds {
@@ -180,8 +186,9 @@ func (c *Cache) pruneCredentials(now time.Time, gone []Identity) {
 			delete(c.creds, id)
 		}
 	}
-	for k := range c.sels {
+	for k, s := range c.sels {
 		if slices.Contains(gone, k.id) {
+			ended = append(ended, s)
 			delete(c.sels, k)
 		}
 	}

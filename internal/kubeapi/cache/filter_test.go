@@ -921,4 +921,44 @@ func TestObjectWithItems(t *testing.T) {
 	if !strings.Contains(string(body), "10.1.0.0/16") || !strings.Contains(string(body), `"IPPool"`) {
 		t.Fatalf("%s", body)
 	}
+	e.tun.set(true)
+	if off := e.expect(http.StatusOK, e.tok, "/apis/crd.projectcalico.org/v1/ippools/p"); string(off) != string(body) {
+		t.Fatalf("offline: %s", off)
+	}
+}
+
+// The filter is of the node, not of what the apiserver said about a token.
+func TestFilteredForATokenNeverSeen(t *testing.T) {
+	e := newSiteEnv(t, "a", knowsOffline)
+	e.api.put(epSlice("s", "a2", "b1"))
+	e.api.put(epObject("e", "a1", "b1"))
+	for _, p := range []string{slicesPath, endpointsPath} {
+		e.expect(http.StatusOK, e.tok, p)
+	}
+	e.waitKeys()
+	e.tun.set(true)
+	e.restart()
+	e.tok = e.api.issuer.Token(proxyUser, time.Now().Add(time.Hour))
+	c := e.client(mediaProto)
+	l, err := c.DiscoveryV1().EndpointSlices("").List(ctx(t), metav1.ListOptions{})
+	if err != nil || showSlices(l.Items) != "s[a2]" {
+		t.Fatalf("list: %v %v", l, err)
+	}
+	s, err := c.DiscoveryV1().EndpointSlices("apps").Get(ctx(t), "s", metav1.GetOptions{})
+	if err != nil || show(s) != "s[a2]" {
+		t.Fatalf("get: %v %v", s, err)
+	}
+	ep, err := c.CoreV1().Endpoints("apps").Get(ctx(t), "e", metav1.GetOptions{})
+	if err != nil || show(ep) != "e[a1]" {
+		t.Fatalf("endpoints: %v %v", ep, err)
+	}
+	w, err := c.DiscoveryV1().EndpointSlices("").Watch(ctx(t), metav1.ListOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Stop()
+	expectEvents(t, w, "ADDED s[a2]")
+	e.move("b")
+	expectEvents(t, w, "MODIFIED s[b1]")
+	e.expect(http.StatusServiceUnavailable, e.tok, slicesPath+"?resourceVersion=1&resourceVersionMatch=Exact")
 }

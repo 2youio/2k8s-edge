@@ -767,3 +767,45 @@ func TestOnlineTime(t *testing.T) {
 	passed(7 * time.Hour)
 	s.Close()
 }
+
+// What answers a list offline must be a set that the watch after it can go on from.
+func TestListFromWiderSetOffline(t *testing.T) {
+	const label = "/api/v1/namespaces/kube-system/configmaps?labelSelector=app%3Dx"
+	for _, listedBefore := range []bool{false, true} {
+		e := newEnv(t, knowsOffline)
+		tok := e.token("kube-system:a")
+		if listedBefore {
+			e.expect(http.StatusOK, tok, label)
+		}
+		cm := configMap("kube-system", "one", nil)
+		cm.Labels = map[string]string{"app": "x"}
+		e.api.put(cm)
+		e.api.put(configMap("kube-system", "two", nil))
+		e.expect(http.StatusOK, tok, configMaps)
+		e.tun.set(true)
+		for range 2 {
+			body := e.expect(http.StatusOK, tok, label)
+			if !bytes.Contains(body, []byte(`"one"`)) || bytes.Contains(body, []byte(`"two"`)) {
+				t.Fatalf("%s", body)
+			}
+			var l metav1.PartialObjectMetadataList
+			if err := json.Unmarshal(body, &l); err != nil {
+				t.Fatal(err)
+			}
+			w := e.watch(tok, label+"&watch=1&allowWatchBookmarks=true&resourceVersion="+l.ResourceVersion)
+			if w.resp.StatusCode != http.StatusOK {
+				t.Fatalf("listed before %v: watch from %s: %d", listedBefore, l.ResourceVersion, w.resp.StatusCode)
+			}
+			w.stop()
+			e.restart()
+		}
+		e.tun.set(false)
+		w := e.watch(tok, label+"&watch=1")
+		w.next()
+		cm.Name = "three"
+		e.api.put(cm)
+		if ev := w.next(); ev.Type != "ADDED" {
+			t.Fatalf("back online: %+v", ev)
+		}
+	}
+}

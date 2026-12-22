@@ -17,6 +17,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/runtime/serializer"
 	kjson "k8s.io/apimachinery/pkg/runtime/serializer/json"
+	"k8s.io/apimachinery/pkg/util/json"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 )
 
@@ -74,8 +75,7 @@ func decode(data []byte) (runtime.Object, error) {
 			return nil, errors.New("object has no kind")
 		}
 		if !builtin(*gvk) {
-			obj, _, err := unstructured.UnstructuredJSONScheme.Decode(data, nil, nil)
-			return obj, err
+			return decodeCustom(data)
 		}
 	}
 	obj, gvk, err := codecs.UniversalDeserializer().Decode(data, nil, nil)
@@ -84,6 +84,25 @@ func decode(data []byte) (runtime.Object, error) {
 	}
 	obj.GetObjectKind().SetGroupVersionKind(*gvk)
 	return obj, nil
+}
+
+// decodeCustom tells an object with items of its own from a list by its name.
+func decodeCustom(data []byte) (runtime.Object, error) {
+	obj, _, err := unstructured.UnstructuredJSONScheme.Decode(data, nil, nil)
+	if err == nil {
+		l, ok := obj.(*unstructured.UnstructuredList)
+		if !ok {
+			return obj, nil
+		}
+		if name, _, _ := unstructured.NestedString(l.Object, "metadata", "name"); name == "" {
+			return obj, nil
+		}
+	}
+	var u unstructured.Unstructured
+	if json.Unmarshal(data, &u.Object) == nil && u.GetName() != "" {
+		return &u, nil
+	}
+	return obj, err
 }
 
 // encodeStored encodes obj as the cache stores it: protobuf when built in, else JSON.

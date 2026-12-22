@@ -171,6 +171,12 @@ func (c *Cache) storedList(cl *client, req *request) (runtime.Object, error) {
 			items = append(items, obj)
 		}
 	}
+	if sel := req.selector(); sel.key() != m.Selector.key() {
+		// The client's watch goes on from here: without a set as new it would get 410 and list again.
+		if list, err := newList(m.gvk(), items, strconv.FormatUint(m.RV, 10)); err == nil {
+			_ = c.storeRead(cl.id, sel, list, 0)
+		}
+	}
 	return c.listAnswer(req, m.gvk(), items, strconv.FormatUint(m.RV, 10))
 }
 
