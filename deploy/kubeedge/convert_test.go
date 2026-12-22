@@ -66,6 +66,7 @@ start() {
 	fi
 }
 cmd=$1; shift
+case $* in *--wait*) echo "Failed to connect to bus: No such file or directory" >&2; exit 1 ;; esac # there is no D-Bus
 units=; for a in "$@"; do case $a in -*) ;; *) units="$units $a" ;; esac; done
 case $cmd in
 is-active) [ -e "$s/active-${units# }" ] ;;
@@ -74,6 +75,7 @@ enable) for u in $units; do : >$s/enabled-$u; done ;;
 disable) for u in $units; do rm -f "${s:?}/enabled-$u"; done ;;
 restart | start)
 	case $units in *2k8s-edge-convert.service)
+		[ ! -e $s/no-start ] || { echo "Unit is masked." >&2; exit 1; }
 		f=$R/run/systemd/system/2k8s-edge-convert.service
 		$(sed -n 's/^ExecStart=//p' $f); r=$?
 		SERVICE_RESULT=exit-code $(sed -n 's/^ExecStopPost=//p' $f)
@@ -296,6 +298,17 @@ func TestConvertAndRevert(t *testing.T) {
 	}
 	h.must("convert")
 	h.settled("2k8s-edge")
+}
+
+func TestSwitchDoesNotStart(t *testing.T) {
+	h := newHost(t)
+	h.write("root/state/no-start", "")
+	if msg := strings.TrimSpace(h.run("convert")); msg != "failed: the switch did not start: Unit is masked." {
+		t.Errorf("%q", msg)
+	}
+	if h.side() != "edgecore" || h.exists(work+"/files") {
+		t.Error("something is left")
+	}
 }
 
 func TestFailuresGoBack(t *testing.T) {

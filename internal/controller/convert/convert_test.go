@@ -157,7 +157,8 @@ func TestResult(t *testing.T) {
 		{corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ErrImagePull"}}, false, false, Result{Active: true}},
 		{corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ErrImagePull", Message: "no such image"}}, false, true, Result{Active: true, Detail: "ErrImagePull: no such image"}},
 		{ended("failed: no route\n"), true, false, Result{Failure: "no route", Detail: "backoff"}},
-		{ended("signal: killed"), true, false, Result{Detail: "backoff"}},
+		{ended(""), true, false, Result{Detail: "backoff"}},
+		{ended("1\n2\n3\nconvert: no result\n"), true, false, Result{Detail: "2; 3; convert: no result"}},
 	} {
 		j := job.DeepCopy()
 		if c.done {

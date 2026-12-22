@@ -135,12 +135,14 @@ func (s *Settings) job(u *edgev1.EdgeNodeUpgrade, n *corev1.Node, now, deadline 
 					DNSPolicy:                    corev1.DNSDefault,
 					Volumes:                      volumes,
 					Containers: []corev1.Container{{
-						Name:            "convert",
-						Image:           s.image,
-						Args:            []string{strings.ToLower(string(u.Spec.Mode))},
-						Env:             envVars(env),
-						SecurityContext: &corev1.SecurityContext{Privileged: ptr.To(true)},
-						VolumeMounts:    mounts,
+						Name:  "convert",
+						Image: s.image,
+						Args:  []string{strings.ToLower(string(u.Spec.Mode))},
+						Env:   envVars(env),
+						// The end of the log, if the script could not say how it ended.
+						TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
+						SecurityContext:          &corev1.SecurityContext{Privileged: ptr.To(true)},
+						VolumeMounts:             mounts,
 					}},
 				},
 			},
@@ -225,8 +227,16 @@ func (j *Jobs) Result(ctx context.Context, u *edgev1.EdgeNodeUpgrade, n *corev1.
 				r.Detail = strings.TrimSuffix(st.Waiting.Reason+": "+st.Waiting.Message, ": ")
 			case st.Terminated != nil && strings.HasPrefix(st.Terminated.Message, failedPrefix):
 				r.Failure = strings.TrimSpace(strings.TrimPrefix(st.Terminated.Message, failedPrefix))
+			case st.Terminated != nil && strings.TrimSpace(st.Terminated.Message) != "":
+				r.Detail = lastLines(st.Terminated.Message)
 			}
 		}
 	}
 	return r, nil
+}
+
+// lastLines returns the end of a log as one line.
+func lastLines(log string) string {
+	lines := strings.Split(strings.TrimSpace(log), "\n")
+	return strings.Join(lines[max(0, len(lines)-3):], "; ")
 }

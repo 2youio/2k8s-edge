@@ -88,6 +88,14 @@ prepare_convert() {
     } >"$host/files/values"
 }
 
+# ended reports whether no switch is at work. Not with is-active: that says so while one settles.
+ended() {
+    case $(on_host systemctl show -p ActiveState "$unit") in
+    ActiveState=inactive | ActiveState=failed) return 0 ;;
+    esac
+    return 1
+}
+
 pod() {
     mode=$1
     for v in "${KUBELET_VERSION:-}" "${KUBE_API_VERSION:-}"; do
@@ -95,11 +103,7 @@ pod() {
     done
     time_left
     on_host systemctl --version >/dev/null || fail "the host has no systemd"
-    # Not is-active: that says no while the unit settles.
-    case $(on_host systemctl show -p ActiveState "$unit") in
-    ActiveState=inactive | ActiveState=failed) ;;
-    *) fail "another switch is at work on this host" ;;
-    esac
+    ended || fail "another switch is at work on this host"
 
     chmod 700 "$host"
     rm -rf "$host/files" "$host/result" "$host/log"
@@ -124,8 +128,14 @@ END
     on_host systemctl daemon-reload
     prepared= # the unit's from here
     log "switching; this pod may be killed meanwhile, which changes nothing"
-    on_host systemctl start --wait "$unit" || : # the result says more
-    [ ! -e "$host/log" ] || cat "$host/log" >&2
+    # Not with --wait: that needs a D-Bus daemon, which a host may not have.
+    err=$(on_host systemctl start "$unit" 2>&1) || :
+    until ended; do sleep 2; done
+    [ -e "$host/log" ] || {
+        prepared=yes
+        fail "the switch did not start: $err"
+    }
+    cat "$host/log" >&2
     result=$(cat "$host/result" 2>/dev/null) || {
         log "no result: the switch may still be at work" # so not with fail
         exit 1
