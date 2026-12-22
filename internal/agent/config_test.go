@@ -3,7 +3,6 @@ package agent
 import (
 	"context"
 	"errors"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -76,7 +75,10 @@ func TestBadConfigRolledBack(t *testing.T) {
 	if h.config != good {
 		t.Fatalf("config %q", h.config)
 	}
-	h.want(oldVersions, corev1.ConditionFalse, edgev1.ReasonConfigRolledBack, "the previous one was restored")
+	h.want(oldVersions, corev1.ConditionFalse, edgev1.ReasonConfigRolledBack, "the previous kubelet-config was restored")
+	if versions, _ := filepath.Glob(filepath.Join(h.dir, "etc", "kubelet-config-*")); len(versions) != 1 {
+		t.Fatalf("configs %v, want the good one only", versions)
+	}
 	n := len(h.restarts)
 	h.pass()
 	if len(h.restarts) != n {
@@ -141,8 +143,8 @@ func TestInterruptedConfigChange(t *testing.T) {
 	if !strings.Contains(h.config, "- 10.4.0.2") {
 		t.Fatalf("config %q", h.config)
 	}
-	if b, err := os.ReadFile(filepath.Join(h.dir, kubeletConfigFile+".prev")); err != nil || !strings.Contains(string(b), "10.4.0.1") {
-		t.Fatalf("the config to roll back to was lost: %q, %v", b, err)
+	if versions, _ := filepath.Glob(filepath.Join(h.dir, "etc", "kubelet-config-*")); len(versions) != 2 {
+		t.Fatalf("configs %v, want the new and the previous", versions)
 	}
 }
 
@@ -159,5 +161,5 @@ func TestConfigReadError(t *testing.T) {
 	if err := a.Reconcile(t.Context()); err == nil {
 		t.Fatal("no error")
 	}
-	h.want(oldVersions, corev1.ConditionTrue, edgev1.ReasonCurrent, "")
+	h.want(oldVersions, corev1.ConditionFalse, edgev1.ReasonInstallFailed, "kubelet config: forbidden")
 }

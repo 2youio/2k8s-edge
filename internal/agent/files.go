@@ -11,7 +11,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	"sigs.k8s.io/controller-runtime/pkg/log"
@@ -25,25 +24,23 @@ type state struct {
 	Attempt *attempt `json:"attempt,omitempty"`
 	// Pending is a switch not yet known to be healthy.
 	Pending *pending `json:"pending,omitempty"`
-	// Failure is a failed target not yet reported on the Node.
+	// Failure is the last target that failed; it is not tried again.
 	Failure *failure `json:"failure,omitempty"`
 	// ConfigFailure is a kubelet config that is not tried again until it changes.
 	ConfigFailure *configFailure `json:"configFailure,omitempty"`
 }
 
 type attempt struct {
-	Target edgev1.Target   `json:"target"`
-	Before edgev1.Versions `json:"before"`
+	Target edgev1.Target `json:"target"`
+	// Kubelet is the version that ran before.
+	Kubelet string `json:"kubelet"`
 }
 
 type pending struct {
 	Component Component `json:"component"`
 	Previous  string    `json:"previous,omitempty"`
-	// Digest is the pending config's.
-	Digest string `json:"digest,omitempty"`
-	// RolledBack is set when the previous 2k8s-kube-api was put back, with the reason.
-	RolledBack bool   `json:"rolledBack,omitempty"`
-	Message    string `json:"message,omitempty"`
+	// RolledBack is why the previous 2k8s-kube-api was put back.
+	RolledBack string `json:"rolledBack,omitempty"`
 }
 
 type failure struct {
@@ -86,6 +83,18 @@ func writeFile(path string, b []byte, mode os.FileMode) error {
 
 // writeFrom replaces a file with what fill writes, and leaves it alone when fill fails.
 func writeFrom(path string, mode os.FileMode, fill func(io.Writer) error) error {
+	err := replace(path, mode, fill)
+	// Name the file, not the temporary one: a new message each time is a Node write each time.
+	if e, ok := errors.AsType[*fs.PathError](err); ok {
+		return fmt.Errorf("write %s: %w", path, e.Err)
+	}
+	if e, ok := errors.AsType[*os.LinkError](err); ok {
+		return fmt.Errorf("write %s: %w", path, e.Err)
+	}
+	return err
+}
+
+func replace(path string, mode os.FileMode, fill func(io.Writer) error) error {
 	f, err := os.CreateTemp(filepath.Dir(path), ".tmp-")
 	if err != nil {
 		return err
@@ -120,14 +129,19 @@ type digestError struct{ msg string }
 
 func (e digestError) Error() string { return e.msg }
 
-// fetch puts a build's binary beside the installed ones, unless it is there already.
+// fetch puts a build's binary beside the installed ones, unless it is there already. One
+// that is there was checked when fetched, or came with the node: it will do when the build's
+// digest cannot be had.
 func (a *Agent) fetch(ctx context.Context, build string, art Artifact) error {
+	path := a.path(art.Component, art.Version)
 	want, err := a.Fetcher.Digest(ctx, build, art)
 	if err != nil {
+		if _, serr := os.Stat(path); serr == nil && ctx.Err() == nil {
+			return nil
+		}
 		return err
 	}
 	want = strings.ToLower(strings.TrimPrefix(want, "sha256:"))
-	path := a.binary(art.Component, art.Version)
 	if have, err := fileDigest(path); err == nil && have == want {
 		return nil
 	}
@@ -161,30 +175,54 @@ func fileDigest(path string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-func (a *Agent) linkPath(c Component) string { return filepath.Join(a.Dir, "bin", string(c)) }
+// linkPath is the link to the current version of a component: bin/kubelet, etc/kubelet-config.
+func (a *Agent) linkPath(c Component) string {
+	dir := "bin"
+	if c == KubeletConfig {
+		dir = "etc"
+	}
+	return filepath.Join(a.Dir, dir, string(c))
+}
 
-// link points bin/<component> at a version, in one step.
+// path is where a version of a component is installed, beside its link.
+func (a *Agent) path(c Component, version string) string { return a.linkPath(c) + "-" + version }
+
+// link points a component's link at a version, in one step; "" removes the link.
 func (a *Agent) link(c Component, version string) error {
-	target := a.binary(c, version)
+	link := a.linkPath(c)
+	if version == "" {
+		return removeFile(link)
+	}
+	target := a.path(c, version)
 	if _, err := os.Stat(target); err != nil {
 		return err
 	}
-	tmp := a.linkPath(c) + ".new"
-	if err := os.Remove(tmp); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	tmp := link + ".new"
+	if err := removeFile(tmp); err != nil {
 		return err
 	}
 	if err := os.Symlink(filepath.Base(target), tmp); err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, a.linkPath(c)); err != nil {
+	if err := os.Rename(tmp, link); err != nil {
 		return err
 	}
-	return syncDir(filepath.Join(a.Dir, "bin"))
+	return syncDir(filepath.Dir(link))
 }
 
-// linked returns the version bin/<component> points at.
+func removeFile(path string) error {
+	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+// linked returns the version a component's link points at; "" for a config not made yet.
 func (a *Agent) linked(c Component) (string, error) {
 	t, err := os.Readlink(a.linkPath(c))
+	if c == KubeletConfig && errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
 	if err != nil {
 		return "", err
 	}
@@ -195,22 +233,21 @@ func (a *Agent) linked(c Component) (string, error) {
 	return v, nil
 }
 
-// prune removes a component's binaries but the linked and the kept versions, and what
-// interrupted downloads left.
-func (a *Agent) prune(ctx context.Context, c Component, keep ...string) {
+// prune removes a component's versions but the linked and the kept one, "" for none, and
+// what interrupted downloads left.
+func (a *Agent) prune(ctx context.Context, c Component, keep string) {
 	current, err := a.linked(c)
 	if err != nil {
 		return
 	}
-	keep = append(keep, current)
-	files, _ := filepath.Glob(a.binary(c, "*"))
-	temp, _ := filepath.Glob(filepath.Join(a.Dir, "bin", ".tmp-*"))
+	files, _ := filepath.Glob(a.path(c, "*"))
+	temp, _ := filepath.Glob(filepath.Join(filepath.Dir(a.linkPath(c)), ".tmp-*"))
 	for _, f := range append(files, temp...) {
-		if slices.ContainsFunc(keep, func(v string) bool { return f == a.binary(c, v) }) {
+		if f == a.path(c, current) || f == a.path(c, keep) {
 			continue
 		}
-		if err := os.Remove(f); err != nil {
-			log.FromContext(ctx).Info("old binary left", "file", f, "err", err)
+		if err := os.RemoveAll(f); err != nil {
+			log.FromContext(ctx).Info("old version left", "file", f, "err", err)
 		}
 	}
 }

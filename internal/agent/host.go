@@ -55,7 +55,8 @@ func (s Systemctl) RunAfter(ctx context.Context, name string, after time.Duratio
 	if err := s.Cancel(ctx, name); err != nil {
 		return err
 	}
-	args := []string{"--unit=" + name, fmt.Sprintf("--on-active=%ds", int(after.Seconds())), "--collect", "--"}
+	args := []string{"--unit=" + name, fmt.Sprintf("--on-active=%ds", int(after.Seconds())),
+		"--timer-property=AccuracySec=1s", "--collect", "--"}
 	_, err := s.run(ctx, "systemd-run", append(args, argv...)...)
 	return err
 }
@@ -69,6 +70,8 @@ func (s Systemctl) Cancel(ctx context.Context, name string) error {
 	return err
 }
 
+const healthTimeout = 5 * time.Second
+
 // HTTPHealth checks components by a GET that must answer 200.
 type HTTPHealth struct {
 	Client *http.Client
@@ -81,6 +84,8 @@ func (h HTTPHealth) Healthy(ctx context.Context, c Component) error {
 	if !ok {
 		return fmt.Errorf("no health URL for %s", c)
 	}
+	ctx, cancel := context.WithTimeout(ctx, healthTimeout) // a hung component is not healthy
+	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return err

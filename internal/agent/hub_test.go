@@ -55,7 +55,7 @@ func TestHubAndAgent(t *testing.T) {
 		}
 		h.want(oldVersions, corev1.ConditionFalse, edgev1.ReasonRolledBack, "")
 		if reason != edgev1.ReasonNodesFailed || n.Labels[edgev1.LabelBuild] != "2026.12" ||
-			!strings.Contains(u.Status.Failed[0].Reason, "RolledBack: 2k8s-kube-api 0.9.0: not healthy within 5m0s") {
+			!strings.Contains(u.Status.Failed[0].Reason, "RolledBack: 2k8s-kube-api 0.9.0: not healthy within 4m30s") {
 			t.Errorf("%s, failed %+v, labels %v", reason, u.Status.Failed, n.Labels)
 		}
 	}

@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -27,7 +28,7 @@ func TestSystemctl(t *testing.T) {
 		{func() error { return s.RestartSoon(ctx, "a.service") },
 			"systemctl reset-failed a.service|systemctl restart --no-block a.service"},
 		{func() error { return s.RunAfter(ctx, "back", 5*time.Minute, "/bin/x", "rollback") },
-			"systemctl stop back.timer|systemd-run --unit=back --on-active=300s --collect -- /bin/x rollback"},
+			"systemctl stop back.timer|systemd-run --unit=back --on-active=300s --timer-property=AccuracySec=1s --collect -- /bin/x rollback"},
 	} {
 		calls = nil
 		if err := tc.do(); err != nil || strings.Join(calls, "|") != tc.want {
@@ -83,3 +84,20 @@ func TestHTTPHealth(t *testing.T) {
 		t.Fatal("server gone, but healthy")
 	}
 }
+
+func TestHTTPHealthOfAHungComponent(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		hung := &http.Client{Transport: roundTripper(func(r *http.Request) (*http.Response, error) {
+			<-r.Context().Done()
+			return nil, r.Context().Err()
+		})}
+		h := HTTPHealth{Client: hung, URLs: map[Component]string{Kubelet: "http://kubelet"}}
+		if err := h.Healthy(t.Context(), Kubelet); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("error %v", err)
+		}
+	})
+}
+
+type roundTripper func(*http.Request) (*http.Response, error)
+
+func (f roundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

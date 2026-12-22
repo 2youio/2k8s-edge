@@ -9,13 +9,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
-	"path/filepath"
 	"regexp"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/utils/clock"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
@@ -24,13 +25,14 @@ import (
 	"github.com/2youio/2k8s-edge/internal/controller/nodes"
 )
 
-// Component is a piece of edge software; it is also the name of its binary and unit.
+// Component is what the agent installs in versions; it is also the name of its link.
 type Component string
 
-// The components the agent installs.
+// The components: two binaries of a build, and the kubelet's rendered config.
 const (
-	Kubelet Component = "kubelet"
-	KubeAPI Component = "2k8s-kube-api"
+	Kubelet       Component = "kubelet"
+	KubeAPI       Component = "2k8s-kube-api"
+	KubeletConfig Component = "kubelet-config"
 )
 
 // RollbackCommand is the 2k8s-kube-api subcommand that must call Agent.RollbackSelf.
@@ -77,7 +79,8 @@ type Agent struct {
 	NodeName string
 	// Version is the version of the running 2k8s-kube-api.
 	Version string
-	// Dir holds bin/, the kubelet's config and the agent's state.
+	// Dir holds bin/ and etc/, with a link to the current version of each Component, and
+	// the agent's state.
 	Dir     string
 	Fetcher Fetcher
 	Systemd Systemd
@@ -109,12 +112,12 @@ func (a *Agent) Run(ctx context.Context, wake <-chan struct{}) error {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-wake:
-		case <-a.Clock.After(a.Interval):
+		case <-a.Clock.After(wait.Jitter(a.Interval, 0.2)): // nodes that started together spread out
 		}
 	}
 }
 
-// verdict is what the EdgeSoftwareCurrent condition should say when it is not Current.
+// verdict is why the EdgeSoftwareCurrent condition is not True.
 type verdict struct {
 	Reason  string `json:"reason"`
 	Message string `json:"message"`
@@ -127,36 +130,44 @@ func (a *Agent) Reconcile(ctx context.Context) error {
 		return nil
 	}
 	st, err := a.loadState()
-	if err != nil {
-		return err
+	if err == nil && st.Pending != nil { // also without the tunnel: a rollback needs no API
+		err = a.resume(ctx, st)
 	}
-	if st.Pending != nil { // also without the tunnel: a rollback needs no API
-		if err := a.resume(ctx, st); err != nil || a.restarting {
-			return err
-		}
+	if err != nil || a.restarting {
+		return a.reportError(ctx, err)
 	}
 	var n corev1.Node
 	if err := a.Client.Get(ctx, client.ObjectKey{Name: a.NodeName}, &n); err != nil {
 		return err
 	}
-	if err := a.reportFailure(ctx, &n, st); err != nil {
-		return err
-	}
 	problem, err := a.applyVersions(ctx, &n, st)
 	if err != nil || a.restarting {
-		return err
+		return a.reportError(ctx, err)
 	}
-	if err := a.reportFailure(ctx, &n, st); err != nil {
-		return err
+	var cfgErr error
+	if st.Pending == nil { // else a switch hit an error: the next pass undoes it first
+		cfgErr = a.applyConfig(ctx, &n, st)
 	}
-	cfgErr := a.applyConfig(ctx, &n, st)
+	if cfgErr != nil && problem == nil {
+		problem = &verdict{edgev1.ReasonInstallFailed, fmt.Sprintf("kubelet config: %v", cfgErr)}
+	}
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	if problem == nil {
-		problem = st.ConfigFailure.asVerdict()
+	return errors.Join(cfgErr, a.report(ctx, &n, st, problem))
+}
+
+// reportError shows on the Node, when it can be reached, an error that ended a pass before
+// its report. It returns err.
+func (a *Agent) reportError(ctx context.Context, err error) error {
+	if err == nil || ctx.Err() != nil {
+		return err
 	}
-	return errors.Join(cfgErr, a.report(ctx, &n, problem))
+	var n corev1.Node
+	if a.Client.Get(ctx, client.ObjectKey{Name: a.NodeName}, &n) != nil {
+		return err
+	}
+	return errors.Join(err, a.setCondition(ctx, &n, corev1.ConditionFalse, edgev1.ReasonInstallFailed, err.Error()))
 }
 
 var versionRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]*$`)
@@ -173,79 +184,136 @@ func (a *Agent) applyVersions(ctx context.Context, n *corev1.Node, st *state) (*
 	if err != nil {
 		return &verdict{edgev1.ReasonInstallFailed, err.Error()}, nil
 	}
-	if failed, err := parseTarget(n.Annotations[edgev1.AnnotationFailedTarget]); err == nil && failed == target {
+	if st.Failure != nil && st.Failure.Target == target {
 		return nil, nil
 	}
 	running, err := a.running()
 	if err != nil {
 		return &verdict{edgev1.ReasonInstallFailed, err.Error()}, nil
 	}
-	if running == target.Versions {
-		if st.Attempt != nil {
+	current := running == target.Versions
+	// A failure is reported until the next attempt; 2k8s-hub's revert, with no upgrade, is none.
+	if st.Attempt != nil && current || st.Failure != nil && (!current || target.Upgrade != "") {
+		st.Failure = nil
+		if current {
 			st.Attempt = nil
-			return nil, a.saveState(st)
 		}
-		return nil, nil
-	}
-
-	if err := a.setCondition(ctx, n, corev1.ConditionFalse, edgev1.ReasonInstalling,
-		fmt.Sprintf("installing kubelet %s and 2k8s-kube-api %s", target.Kubelet, target.KubeAPI)); err != nil {
-		return nil, err
-	}
-	if st.Attempt == nil || st.Attempt.Target != target {
-		st.Attempt = &attempt{Target: target, Before: running}
-	}
-	// Every binary is fetched and checked before any is installed.
-	for _, art := range []Artifact{{Kubelet, target.Kubelet}, {KubeAPI, target.KubeAPI}} {
-		if art.Version == versionOf(running, art.Component) {
-			continue
-		}
-		var bad digestError
-		switch err := a.fetch(ctx, target.Build, art); {
-		case errors.As(err, &bad):
-			return nil, a.fail(ctx, st, edgev1.ReasonDigestMismatch, bad.Error())
-		case err != nil:
-			return &verdict{edgev1.ReasonFetchFailed, fmt.Sprintf("%s %s: %v", art.Component, art.Version, err)}, ctx.Err()
-		}
-	}
-	if target.Kubelet != running.Kubelet {
-		if err := a.switchKubelet(ctx, st, running.Kubelet, target.Kubelet); err != nil || st.Failure != nil {
+		if err := a.saveState(st); err != nil {
 			return nil, err
 		}
 	}
+	if current {
+		return nil, nil
+	}
+
+	if c := nodes.Condition(n, edgev1.ConditionEdgeSoftwareCurrent); c == nil || c.Reason != edgev1.ReasonFetchFailed {
+		if err := a.setCondition(ctx, n, corev1.ConditionFalse, edgev1.ReasonInstalling,
+			fmt.Sprintf("installing kubelet %s and 2k8s-kube-api %s", target.Kubelet, target.KubeAPI)); err != nil {
+			return nil, err
+		}
+	}
+	if st.Attempt == nil || st.Attempt.Target != target {
+		st.Attempt = &attempt{Target: target, Kubelet: running.Kubelet}
+	}
+	// Every binary is fetched and checked before any is installed.
+	var artifacts []Artifact
+	if target.Kubelet != running.Kubelet {
+		artifacts = append(artifacts, Artifact{Kubelet, target.Kubelet})
+	}
 	if target.KubeAPI != running.KubeAPI {
-		if err := a.switchSelf(ctx, st, target.KubeAPI); err != nil {
+		artifacts = append(artifacts, Artifact{KubeAPI, target.KubeAPI})
+	}
+	for _, art := range artifacts {
+		err := a.fetch(ctx, target.Build, art)
+		if bad, ok := errors.AsType[digestError](err); ok {
+			return nil, a.fail(ctx, st, edgev1.ReasonDigestMismatch, bad.Error())
+		}
+		if err != nil {
+			return &verdict{edgev1.ReasonFetchFailed, fmt.Sprintf("%s %s: %v", art.Component, art.Version, err)}, ctx.Err()
+		}
+	}
+	for _, art := range artifacts {
+		failed := ""
+		if art.Component == Kubelet {
+			failed, err = a.switchKubelet(ctx, st, Kubelet, art.Version)
+		} else {
+			err = a.switchSelf(ctx, st, art.Version)
+		}
+		if err != nil {
 			return &verdict{edgev1.ReasonInstallFailed, err.Error()}, ctx.Err()
+		}
+		if failed != "" {
+			return nil, a.fail(ctx, st, edgev1.ReasonRolledBack, failed)
 		}
 	}
 	return nil, nil
 }
 
-func (a *Agent) switchKubelet(ctx context.Context, st *state, from, to string) error {
-	st.Pending = &pending{Component: Kubelet, Previous: from}
+// switchKubelet restarts the kubelet with another version of its binary or config. One
+// that does not become healthy is rolled back: failed says why, and the caller saves st.
+func (a *Agent) switchKubelet(ctx context.Context, st *state, c Component, to string) (failed string, err error) {
+	from, err := a.linked(c)
+	if err != nil {
+		return "", err
+	}
+	st.Pending = &pending{Component: c, Previous: from}
 	if err := a.saveState(st); err != nil {
-		return err
+		return "", err
 	}
-	if err := a.link(Kubelet, to); err != nil {
-		return err
+	if err := a.link(c, to); err != nil {
+		return "", err
 	}
+	cause := a.restartKubelet(ctx)
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+	if cause != nil {
+		restored, err := a.restore(ctx, c, from)
+		if err != nil {
+			return "", err
+		}
+		st.Pending = nil
+		return fmt.Sprintf("%s %s: %v; %s", c, to, cause, restored), nil
+	}
+	st.Pending = nil
+	if err := a.saveState(st); err != nil {
+		return "", err
+	}
+	a.prune(ctx, c, from)
+	return "", nil
+}
+
+// restore restarts the kubelet with an earlier version of its binary or config, and
+// returns a message that says how it went.
+func (a *Agent) restore(ctx context.Context, c Component, version string) (string, error) {
+	if err := a.link(c, version); err != nil {
+		return "", err
+	}
+	msg := fmt.Sprintf("the previous %s was restored", c)
+	if err := a.restartKubelet(ctx); err != nil {
+		msg += fmt.Sprintf(", and is not healthy either: %v", err)
+	}
+	return msg, ctx.Err()
+}
+
+func (a *Agent) restartKubelet(ctx context.Context) error {
 	if err := a.Systemd.Restart(ctx, unit(Kubelet)); err != nil {
-		return a.rollbackKubelet(ctx, st, err)
+		return err
 	}
-	return a.settleKubelet(ctx, st)
+	return a.waitHealthy(ctx, Kubelet, a.HealthTimeout)
 }
 
 // switchSelf restarts into another 2k8s-kube-api. The previous binary is set to roll it
 // back from a timer, as a new one that cannot start cannot do it.
 func (a *Agent) switchSelf(ctx context.Context, st *state, to string) error {
-	if _, err := os.Stat(a.binary(KubeAPI, a.Version)); err != nil {
+	if _, err := os.Stat(a.path(KubeAPI, a.Version)); err != nil {
 		return fmt.Errorf("no binary to roll back to: %w", err)
 	}
 	st.Pending = &pending{Component: KubeAPI, Previous: a.Version}
 	if err := a.saveState(st); err != nil {
 		return err
 	}
-	if err := a.Systemd.RunAfter(ctx, rollbackTimer, a.HealthTimeout, a.binary(KubeAPI, a.Version), RollbackCommand); err != nil {
+	if err := a.Systemd.RunAfter(ctx, rollbackTimer, a.HealthTimeout, a.path(KubeAPI, a.Version), RollbackCommand); err != nil {
 		return err // the next pass finds the switch interrupted and starts again
 	}
 	if err := a.link(KubeAPI, to); err != nil {
@@ -258,52 +326,45 @@ func (a *Agent) switchSelf(ctx context.Context, st *state, to string) error {
 	return nil
 }
 
-// settleKubelet keeps a switched kubelet that becomes healthy and rolls back one that does not.
-func (a *Agent) settleKubelet(ctx context.Context, st *state) error {
-	if err := a.waitHealthy(ctx, Kubelet); ctx.Err() != nil {
-		return ctx.Err()
-	} else if err != nil {
-		return a.rollbackKubelet(ctx, st, err)
-	}
-	previous := st.Pending.Previous
-	st.Pending = nil
-	if err := a.saveState(st); err != nil {
-		return err
-	}
-	a.prune(ctx, Kubelet, previous, st.Attempt.Before.Kubelet)
-	return nil
-}
-
-// resume ends the switch an earlier process left pending. That process may have stopped
-// before the restart, so the kubelet is restarted again.
+// resume ends the switch an earlier process left pending. A kubelet's is undone, to be
+// made again when the target is read; the agent's own is what started this process.
 func (a *Agent) resume(ctx context.Context, st *state) error {
 	p := st.Pending
-	switch p.Component {
-	case configPending:
-		return a.undoConfig(ctx, st)
-	case Kubelet:
-		if err := a.Systemd.Restart(ctx, unit(Kubelet)); err != nil {
-			return a.rollbackKubelet(ctx, st, err)
+	if p.Component != KubeAPI {
+		if err := a.link(p.Component, p.Previous); err != nil {
+			return err
 		}
-		return a.settleKubelet(ctx, st)
+		if err := a.Systemd.Restart(ctx, unit(Kubelet)); err != nil {
+			log.FromContext(ctx).Error(err, "restart after an interrupted switch", "component", p.Component)
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		st.Pending = nil
+		if err := a.saveState(st); err != nil {
+			return err
+		}
+		if st.Failure != nil { // it was fail that was interrupted
+			a.pruneFailed(ctx)
+		}
+		return nil
 	}
 
 	switch {
-	case p.RolledBack:
-		return a.fail(ctx, st, edgev1.ReasonRolledBack, p.Message)
+	case p.RolledBack != "" && a.Version != p.Previous: // the restart did not happen
+		return a.rollbackSelf(ctx, st, p.RolledBack)
+	case p.RolledBack != "":
+		return a.fail(ctx, st, edgev1.ReasonRolledBack, p.RolledBack)
 	case a.Version == p.Previous: // stopped before the restart: put the link back and start again
 		if err := a.link(KubeAPI, p.Previous); err != nil {
 			return err
 		}
 	default:
-		if err := a.waitHealthy(ctx, KubeAPI); ctx.Err() != nil {
+		// Less than the rollback timer, which started earlier and does not know the cause.
+		if err := a.waitHealthy(ctx, KubeAPI, a.HealthTimeout*9/10); ctx.Err() != nil {
 			return ctx.Err()
 		} else if err != nil {
-			if err := a.rollbackSelf(ctx, st, err.Error()); err != nil {
-				return err
-			}
-			a.restarting = true
-			return nil
+			return a.rollbackSelf(ctx, st, a.selfFailed(st, err.Error()))
 		}
 	}
 	if err := a.Systemd.Cancel(ctx, rollbackTimer); err != nil {
@@ -313,68 +374,81 @@ func (a *Agent) resume(ctx context.Context, st *state) error {
 	if err := a.saveState(st); err != nil {
 		return err
 	}
-	a.prune(ctx, KubeAPI, p.Previous)
+	if a.Version != p.Previous { // else the new binary is still to be used
+		a.prune(ctx, KubeAPI, p.Previous)
+	}
 	return nil
-}
-
-func (a *Agent) rollbackKubelet(ctx context.Context, st *state, cause error) error {
-	msg := fmt.Sprintf("kubelet %s: %v; %s was restored", st.Attempt.Target.Kubelet, cause, st.Pending.Previous)
-	return a.fail(ctx, st, edgev1.ReasonRolledBack, msg)
 }
 
 // RollbackSelf restores the previous 2k8s-kube-api unless the new one was found healthy.
 // The previous binary runs it from the timer that switchSelf set.
 func (a *Agent) RollbackSelf(ctx context.Context) error {
 	st, err := a.loadState()
-	if err != nil || st.Pending == nil || st.Pending.Component != KubeAPI || st.Pending.RolledBack {
+	if err != nil || st.Pending == nil || st.Pending.Component != KubeAPI || st.Pending.RolledBack != "" {
 		return err
 	}
-	return a.rollbackSelf(ctx, st, fmt.Sprintf("not healthy within %s", a.HealthTimeout))
+	return a.rollbackSelf(ctx, st, a.selfFailed(st, fmt.Sprintf("not healthy within %s", a.HealthTimeout)))
 }
 
-func (a *Agent) rollbackSelf(ctx context.Context, st *state, cause string) error {
-	p := st.Pending
-	p.RolledBack = true
-	p.Message = fmt.Sprintf("2k8s-kube-api %s: %s; %s was restored", st.Attempt.Target.KubeAPI, cause, p.Previous)
-	if err := a.link(KubeAPI, p.Previous); err != nil {
+func (a *Agent) selfFailed(st *state, cause string) string {
+	return fmt.Sprintf("%s %s: %s; the previous %[1]s was restored", KubeAPI, st.Attempt.Target.KubeAPI, cause)
+}
+
+func (a *Agent) rollbackSelf(ctx context.Context, st *state, reason string) error {
+	st.Pending.RolledBack = reason
+	if err := a.link(KubeAPI, st.Pending.Previous); err != nil {
 		return err
 	}
 	if err := a.saveState(st); err != nil {
 		return err
 	}
-	return a.Systemd.RestartSoon(ctx, unit(KubeAPI))
+	if err := a.Systemd.RestartSoon(ctx, unit(KubeAPI)); err != nil {
+		return err
+	}
+	a.restarting = true
+	return nil
 }
 
-// fail gives up the attempt: it restores the kubelet that ran before it, as the target
-// is installed whole or not at all, and keeps the failure until it is reported.
+// fail gives up the attempt. The target is installed whole or not at all, so the kubelet
+// that ran before it is restored.
 func (a *Agent) fail(ctx context.Context, st *state, reason, msg string) error {
-	before := st.Attempt.Before.Kubelet
 	now, err := a.linked(Kubelet)
 	if err != nil {
 		return err
 	}
-	if now != before {
-		if err := a.link(Kubelet, before); err != nil {
-			return err
-		}
-		err := a.Systemd.Restart(ctx, unit(Kubelet))
-		if err == nil {
-			err = a.waitHealthy(ctx, Kubelet)
-		}
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if err != nil {
-			msg += fmt.Sprintf("; kubelet %s is not healthy either: %v", before, err)
-		}
-	}
+	before := st.Attempt.Kubelet
 	st.Failure = &failure{Target: st.Attempt.Target, verdict: verdict{reason, msg}}
 	st.Pending, st.Attempt = nil, nil
-	return a.saveState(st)
+	if now != before {
+		// Should the agent stop here, resume does the rest.
+		st.Pending = &pending{Component: Kubelet, Previous: before}
+		st.Failure.Message = msg + "; the previous kubelet is restored"
+		if err := a.saveState(st); err != nil {
+			return err
+		}
+		restored, err := a.restore(ctx, Kubelet, before)
+		if err != nil {
+			return err
+		}
+		st.Pending = nil
+		st.Failure.Message = msg + "; " + restored
+	}
+	if err := a.saveState(st); err != nil {
+		return err
+	}
+	a.pruneFailed(ctx)
+	return nil
+}
+
+// pruneFailed removes the binaries of a target that was given up.
+func (a *Agent) pruneFailed(ctx context.Context) {
+	for _, c := range []Component{Kubelet, KubeAPI} {
+		a.prune(ctx, c, "")
+	}
 }
 
 // waitHealthy waits until a component is healthy, its unit has failed, or time is up.
-func (a *Agent) waitHealthy(ctx context.Context, c Component) error {
+func (a *Agent) waitHealthy(ctx context.Context, c Component, timeout time.Duration) error {
 	start := a.Clock.Now()
 	for {
 		err := a.Health.Healthy(ctx, c)
@@ -384,66 +458,47 @@ func (a *Agent) waitHealthy(ctx context.Context, c Component) error {
 		if failed, ferr := a.Systemd.Failed(ctx, unit(c)); ferr == nil && failed {
 			return fmt.Errorf("the unit failed: %w", err)
 		}
-		if a.Clock.Since(start) >= a.HealthTimeout {
-			return fmt.Errorf("not healthy within %s: %w", a.HealthTimeout, err)
+		if a.Clock.Since(start) >= timeout {
+			return fmt.Errorf("not healthy within %s: %w", timeout, err)
 		}
 		a.Clock.Sleep(a.HealthPoll)
 	}
 }
 
-// reportFailure tells the hub that the target failed: the condition first, as the hub
-// reads its reason when it sees the annotation.
-func (a *Agent) reportFailure(ctx context.Context, n *corev1.Node, st *state) error {
-	f := st.Failure
-	if f == nil {
-		return nil
-	}
-	if t, err := parseTarget(n.Annotations[edgev1.AnnotationTargetVersion]); err == nil && t == f.Target {
-		if err := a.setCondition(ctx, n, corev1.ConditionFalse, f.Reason, f.Message); err != nil {
-			return err
-		}
-		if err := a.annotate(ctx, n, edgev1.AnnotationFailedTarget, nodes.Encode(f.Target)); err != nil {
-			return err
-		}
-	}
-	st.Failure = nil
-	return a.saveState(st)
-}
-
-// report writes the running versions and, unless a failed target still explains it, the
-// condition.
-func (a *Agent) report(ctx context.Context, n *corev1.Node, problem *verdict) error {
+// report writes the condition, the running versions and the failed target. The condition
+// goes first: 2k8s-hub reads its reason when it sees the failed target.
+func (a *Agent) report(ctx context.Context, n *corev1.Node, st *state, problem *verdict) error {
 	running, err := a.running()
-	if err != nil {
-		return errors.Join(err, a.setCondition(ctx, n, corev1.ConditionFalse, edgev1.ReasonInstallFailed, err.Error()))
-	}
-	if err := a.annotate(ctx, n, edgev1.AnnotationVersion, nodes.Encode(running)); err != nil {
-		return err
-	}
-	failed := n.Annotations[edgev1.AnnotationFailedTarget]
 	switch {
-	case failed != "" && failed == n.Annotations[edgev1.AnnotationTargetVersion]:
-		return nil // the hub has yet to read the reason
+	case st.Failure != nil:
+		problem = &st.Failure.verdict
 	case problem != nil:
-		return a.setCondition(ctx, n, corev1.ConditionFalse, problem.Reason, problem.Message)
-	case failed != "" && targetFailed(nodes.Condition(n, edgev1.ConditionEdgeSoftwareCurrent)):
-		return nil // the reason stays until the hub sets a new target
+	case err != nil:
+		problem = &verdict{edgev1.ReasonInstallFailed, err.Error()}
+	case st.ConfigFailure != nil:
+		problem = &st.ConfigFailure.verdict
 	}
-	return a.setCondition(ctx, n, corev1.ConditionTrue, edgev1.ReasonCurrent,
-		fmt.Sprintf("kubelet %s and 2k8s-kube-api %s", running.Kubelet, running.KubeAPI))
-}
+	status := corev1.ConditionFalse
+	if problem == nil {
+		status = corev1.ConditionTrue
+		problem = &verdict{edgev1.ReasonCurrent, fmt.Sprintf("kubelet %s and 2k8s-kube-api %s", running.Kubelet, running.KubeAPI)}
+	}
+	if serr := a.setCondition(ctx, n, status, problem.Reason, problem.Message); serr != nil || err != nil {
+		return errors.Join(err, serr)
+	}
 
-// targetFailed reports whether the condition explains a failed target.
-func targetFailed(c *corev1.NodeCondition) bool {
-	return c != nil && (c.Reason == edgev1.ReasonRolledBack || c.Reason == edgev1.ReasonDigestMismatch)
-}
-
-func (a *Agent) annotate(ctx context.Context, n *corev1.Node, key, value string) error {
-	if n.Annotations[key] == value {
+	orig := n.DeepCopy()
+	if st.Pending == nil { // else the linked kubelet may not be the one that runs
+		nodes.SetAnnotation(n, edgev1.AnnotationVersion, nodes.Encode(running))
+	}
+	if st.Failure != nil {
+		nodes.SetAnnotation(n, edgev1.AnnotationFailedTarget, nodes.Encode(st.Failure.Target))
+	} else {
+		delete(n.Annotations, edgev1.AnnotationFailedTarget)
+	}
+	if maps.Equal(n.Annotations, orig.Annotations) {
 		return nil
 	}
-	orig := n.DeepCopy()
-	nodes.SetAnnotation(n, key, value)
 	return a.Client.Patch(ctx, n, client.MergeFrom(orig))
 }
 
@@ -487,15 +542,4 @@ func parseTarget(s string) (edgev1.Target, error) {
 	return t, nil
 }
 
-func versionOf(v edgev1.Versions, c Component) string {
-	if c == Kubelet {
-		return v.Kubelet
-	}
-	return v.KubeAPI
-}
-
 func unit(c Component) string { return string(c) + ".service" }
-
-func (a *Agent) binary(c Component, version string) string {
-	return filepath.Join(a.Dir, "bin", string(c)+"-"+version)
-}

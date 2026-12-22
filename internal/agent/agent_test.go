@@ -24,13 +24,14 @@ import (
 
 	edgev1 "github.com/2youio/2k8s-edge/api/edge/v1alpha1"
 	"github.com/2youio/2k8s-edge/internal/controller/nodes"
+	"github.com/2youio/2k8s-edge/internal/tunnel/tunneltest"
 )
 
 var (
 	epoch       = time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
 	oldVersions = edgev1.Versions{Kubelet: "v1.33.0", KubeAPI: "0.8.0"}
 	newVersions = edgev1.Versions{Kubelet: "v1.34.2", KubeAPI: "0.9.0"}
-	newTarget   = edgev1.Target{Build: "2027.01", Versions: newVersions}
+	newTarget   = edgev1.Target{Upgrade: "u1", Build: "2027.01", Versions: newVersions}
 )
 
 // host is a fake edge node: a build store, systemd and the processes it runs.
@@ -44,16 +45,17 @@ type host struct {
 	fetchErr error
 	fetched  []Artifact
 
-	bad      map[string]bool // versions, or strings in the kubelet's config, that are never healthy
-	crash    bool            // systemd gives up on what is not healthy
-	kubelet  string          // the running kubelet's version
-	config   string          // the config the running kubelet read
-	env      string
-	restarts []string
-	restart  error // returned by Restart
-	timer    []string
-	timerAt  time.Time
-	wantSelf bool // a restart of the agent was asked for
+	bad         map[string]bool // versions, or strings in the kubelet's config, that are never healthy
+	crash       bool            // systemd gives up on what is not healthy
+	kubelet     string          // the running kubelet's version
+	config      string          // the config the running kubelet read
+	env         string
+	restarts    []string
+	restart     error // returned by Restart
+	restartSoon error // returned by RestartSoon
+	timer       []string
+	timerAt     time.Time
+	wantSelf    bool // a restart of the agent was asked for
 }
 
 func (h *host) Digest(_ context.Context, build string, a Artifact) (string, error) {
@@ -82,14 +84,14 @@ func (h *host) Restart(_ context.Context, unit string) error {
 		return h.restart
 	}
 	h.kubelet = h.linked(Kubelet)
-	h.config, h.env = h.read(kubeletConfigFile), h.read(kubeletEnvFile)
+	h.config, h.env = h.read(configFile), h.read(envFile)
 	return nil
 }
 
 func (h *host) RestartSoon(_ context.Context, unit string) error {
 	h.restarts = append(h.restarts, unit)
-	h.wantSelf = true
-	return nil
+	h.wantSelf = h.restartSoon == nil
+	return h.restartSoon
 }
 
 func (h *host) Failed(_ context.Context, unit string) (bool, error) {
@@ -128,8 +130,9 @@ func (h *host) linked(c Component) string {
 	return strings.TrimPrefix(t, string(c)+"-")
 }
 
+// read returns a file of the current kubelet config.
 func (h *host) read(name string) string {
-	b, _ := os.ReadFile(filepath.Join(h.dir, name))
+	b, _ := os.ReadFile(filepath.Join(h.dir, "etc", string(KubeletConfig), name))
 	return string(b)
 }
 
@@ -334,11 +337,15 @@ func TestKubeletRollback(t *testing.T) {
 		h.want(oldVersions, corev1.ConditionFalse, edgev1.ReasonRolledBack, "")
 		delete(h.bad, newVersions.Kubelet)
 		h.setNode(func(n *corev1.Node) {
-			n.Annotations[edgev1.AnnotationTargetVersion] = nodes.Encode(newTarget)
-			delete(n.Annotations, edgev1.AnnotationFailedTarget)
+			second := newTarget
+			second.Upgrade = "u2"
+			n.Annotations[edgev1.AnnotationTargetVersion] = nodes.Encode(second)
 		})
 		h.pass()
 		h.want(newVersions, corev1.ConditionTrue, edgev1.ReasonCurrent, "")
+		if h.failedTarget() != "" {
+			t.Error("the failure outlived the next attempt")
+		}
 	}
 }
 
@@ -350,7 +357,7 @@ func TestRestartErrorRollsBack(t *testing.T) {
 		t.Fatal("not rolled back")
 	}
 	c := nodes.Condition(h.node(), edgev1.ConditionEdgeSoftwareCurrent)
-	if !strings.Contains(c.Message, "job failed; v1.33.0 was restored; kubelet v1.33.0 is not healthy either: job failed") {
+	if !strings.Contains(c.Message, "job failed; the previous kubelet was restored, and is not healthy either: job failed") {
 		t.Fatalf("message %q", c.Message)
 	}
 }
@@ -360,9 +367,12 @@ func TestSelfRollbackByTheNewAgent(t *testing.T) {
 	h.bad[newVersions.KubeAPI] = true
 	h.pass()
 	// The target is installed whole or not at all: the kubelet goes back too.
-	h.want(oldVersions, corev1.ConditionFalse, edgev1.ReasonRolledBack, "2k8s-kube-api 0.9.0: not healthy within 5m0s")
+	h.want(oldVersions, corev1.ConditionFalse, edgev1.ReasonRolledBack, "2k8s-kube-api 0.9.0: not healthy within 4m30s: connection refused")
 	if h.failedTarget() != nodes.Encode(newTarget) {
 		t.Fatal("failure not reported")
+	}
+	if files, _ := filepath.Glob(filepath.Join(h.dir, "bin", "*-*")); len(files) != 3 { // 2k8s-kube-api has one itself
+		t.Fatalf("binaries %v, want the link and the old ones only", files)
 	}
 }
 
@@ -391,7 +401,7 @@ func TestSelfRollbackByTheTimer(t *testing.T) {
 		t.Fatal("not rolled back")
 	}
 	h.pass()
-	h.want(oldVersions, corev1.ConditionFalse, edgev1.ReasonRolledBack, "0.8.0 was restored")
+	h.want(oldVersions, corev1.ConditionFalse, edgev1.ReasonRolledBack, "the previous 2k8s-kube-api was restored")
 	h.wantSelf = false
 	if err := old.RollbackSelf(t.Context()); err != nil || h.wantSelf {
 		t.Fatal("a late timer must do nothing")
@@ -411,6 +421,9 @@ func TestSelfSwitchInterruptedBeforeTheRestart(t *testing.T) {
 	}
 	h.pass()
 	h.want(newVersions, corev1.ConditionTrue, edgev1.ReasonCurrent, "")
+	if len(h.fetched) != 2 {
+		t.Fatalf("fetched again: %v", h.fetched)
+	}
 }
 
 func TestNoBinaryToRollBackTo(t *testing.T) {
@@ -453,10 +466,49 @@ type healthFunc func() error
 
 func (f healthFunc) Healthy(context.Context, Component) error { return f() }
 
-func TestFailureOfAnOldTargetIsDropped(t *testing.T) {
+func TestFailureClearedByAnUpgradeToWhatRuns(t *testing.T) {
 	h := newHost(t, &newTarget)
+	h.bad[newVersions.Kubelet] = true
+	h.pass()
+	h.setNode(func(n *corev1.Node) {
+		n.Annotations[edgev1.AnnotationTargetVersion] = nodes.Encode(edgev1.Target{Upgrade: "u2", Build: "2026.12", Versions: oldVersions})
+	})
+	h.pass()
+	h.want(oldVersions, corev1.ConditionTrue, edgev1.ReasonCurrent, "")
+}
+
+func TestSelfRollbackRestartIsAskedForAgain(t *testing.T) {
+	h := newHost(t, &newTarget)
+	h.bad[newVersions.KubeAPI] = true
+	if err := h.agent().Reconcile(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	h.restartSoon = errors.New("bus down")
 	a := h.agent()
-	if err := a.saveState(&state{Failure: &failure{Target: edgev1.Target{Build: "x", Versions: newVersions}}}); err != nil {
+	if err := a.Reconcile(t.Context()); err == nil || h.linked(KubeAPI) != oldVersions.KubeAPI {
+		t.Fatalf("want an error after the link: %v", err)
+	}
+	h.restartSoon = nil
+	if err := a.Reconcile(t.Context()); err != nil || !h.wantSelf {
+		t.Fatalf("no restart into the previous agent: %v", err)
+	}
+	h.pass()
+	h.want(oldVersions, corev1.ConditionFalse, edgev1.ReasonRolledBack, "2k8s-kube-api 0.9.0")
+}
+
+func TestSwitchErrorIsUndoneFirst(t *testing.T) {
+	// The restart into the new agent fails: a config change must wait for the pass that undoes it.
+	h := newHost(t, &newTarget, configMap("10.4.0.1", ""))
+	h.restartSoon = errors.New("bus down")
+	h.pass()
+	c := nodes.Condition(h.node(), edgev1.ConditionEdgeSoftwareCurrent)
+	if c.Reason != edgev1.ReasonInstallFailed || h.config != "" {
+		t.Fatalf("condition %+v, config %q", c, h.config)
+	}
+	h.restartSoon = nil
+	a := h.agent()
+	a.Version = oldVersions.KubeAPI // the old process still runs
+	if err := a.Reconcile(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	h.pass()
@@ -495,6 +547,10 @@ func TestCorruptState(t *testing.T) {
 	if err := h.agent().Reconcile(t.Context()); err == nil {
 		t.Fatal("no error")
 	}
+	c := nodes.Condition(h.node(), edgev1.ConditionEdgeSoftwareCurrent)
+	if c == nil || c.Reason != edgev1.ReasonInstallFailed || !strings.Contains(c.Message, "agent-state.json") {
+		t.Fatalf("condition %+v", c)
+	}
 }
 
 func TestRun(t *testing.T) {
@@ -505,14 +561,79 @@ func TestRun(t *testing.T) {
 	done := make(chan error)
 	go func() { done <- h.agent().Run(ctx, wake) }()
 	wake <- struct{}{} // taken only after the first pass
-	for !h.clk.HasWaiters() {
-		time.Sleep(time.Millisecond)
-	}
-	h.clk.Step(DefaultInterval)
+	tunneltest.Eventually(t, h.clk.HasWaiters)
+	h.clk.Step(2 * DefaultInterval) // more than its jitter
 	wake <- struct{}{}
 	cancel()
 	if err := <-done; !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
 	h.want(oldVersions, corev1.ConditionTrue, edgev1.ReasonCurrent, "")
+}
+
+func TestVersionNotReportedWhileASwitchIsPending(t *testing.T) {
+	h := newHost(t, nil)
+	h.pass()
+	h.install(Kubelet, newVersions.Kubelet) // linked, but the kubelet was not restarted
+	st := &state{Pending: &pending{Component: Kubelet, Previous: oldVersions.Kubelet}}
+	if err := h.agent().report(t.Context(), h.node(), st, &verdict{edgev1.ReasonInstallFailed, "I/O error"}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := nodes.Reported(h.node()); got != oldVersions {
+		t.Fatalf("reported %+v", got)
+	}
+}
+
+func TestRevertWithoutTheOldBuild(t *testing.T) {
+	// The kubelet was switched, the agent was not; the hub then asks for the old versions.
+	h := newHost(t, &newTarget)
+	h.restartSoon = errors.New("bus down")
+	h.pass()
+	h.restartSoon = nil
+	h.setNode(func(n *corev1.Node) {
+		n.Annotations[edgev1.AnnotationTargetVersion] = nodes.Encode(edgev1.Target{Versions: oldVersions})
+	})
+	a := h.agent()
+	a.Version = oldVersions.KubeAPI // the old process still runs
+	if err := a.Reconcile(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	h.want(oldVersions, corev1.ConditionTrue, edgev1.ReasonCurrent, "")
+}
+
+func TestKubeletRestoreInterrupted(t *testing.T) {
+	// The new agent was rolled back; its previous one stops while it puts the kubelet back.
+	h := newHost(t, &newTarget)
+	h.bad[newVersions.KubeAPI] = true
+	for range 2 { // into the new agent, then back
+		if err := h.agent().Reconcile(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	h.restart = context.Canceled // exec refuses a cancelled context
+	if err := h.agent().Reconcile(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("error %v", err)
+	}
+	if h.linked(Kubelet) != oldVersions.Kubelet || h.kubelet != newVersions.Kubelet {
+		t.Fatalf("setup: linked %s, runs %s", h.linked(Kubelet), h.kubelet)
+	}
+	h.restart = nil
+	h.setNode(func(n *corev1.Node) { // meanwhile the hub has reverted the target
+		n.Annotations[edgev1.AnnotationTargetVersion] = nodes.Encode(edgev1.Target{Build: "2026.12", Versions: oldVersions})
+	})
+	h.pass()
+	h.want(oldVersions, corev1.ConditionFalse, edgev1.ReasonRolledBack, "the previous kubelet is restored")
+	if files, _ := filepath.Glob(filepath.Join(h.dir, "bin", "kubelet-*")); len(files) != 1 {
+		t.Fatalf("kubelets %v", files)
+	}
+}
+
+func TestWriteErrorsAreStable(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "gone", "file")
+	a, b := writeFile(path, nil, 0o600), writeFile(path, nil, 0o600)
+	if !errors.Is(a, os.ErrNotExist) || a.Error() != b.Error() || !strings.Contains(a.Error(), path) {
+		t.Fatalf("%v, then %v", a, b)
+	}
 }
