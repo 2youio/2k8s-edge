@@ -1,0 +1,36 @@
+# What kubeedge.sh runs on the edge node, before and after its conversion.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+spec:
+  selector: {matchLabels: {app: web}}
+  template:
+    metadata:
+      labels: {app: web}
+    spec:
+      nodeSelector: {node-role.kubernetes.io/edge: ""}
+      tolerations: [{key: node-role.kubernetes.io/edge, operator: Exists}]
+      terminationGracePeriodSeconds: 1
+      containers:
+        - name: ticker
+          image: docker.io/curlimages/curl:8.24.0
+          command: [sh, -c, "while :; do echo tick $(date +%s); sleep 1; done"]
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: agent
+spec:
+  selector: {matchLabels: {app: agent}}
+  template:
+    metadata:
+      labels: {app: agent}
+    spec:
+      nodeSelector: {node-role.kubernetes.io/edge: ""}
+      tolerations: [{key: node-role.kubernetes.io/edge, operator: Exists}]
+      terminationGracePeriodSeconds: 1
+      containers:
+        - name: ticker
+          image: docker.io/curlimages/curl:8.24.0
+          command: [sh, -c, "while :; do echo tick $(date +%s); sleep 1; done"]

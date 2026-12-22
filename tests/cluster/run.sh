@@ -7,17 +7,22 @@ cd "$(dirname "$0")/../.."
 here=tests/cluster
 
 usage() {
-    echo "usage: $here/run.sh [--keep] [--sites] kind|k3s|microk8s <Kubernetes minor version, such as 1.37>" >&2
+    echo "usage: $here/run.sh [--keep] [--sites] [--with kubeedge|upgrade] kind|k3s|microk8s <Kubernetes minor version, such as 1.37>" >&2
     echo "       $here/run.sh clean" >&2
     exit 2
 }
 
 keep=
 sites=
+with=
 while :; do
     case ${1:-} in
     --keep) keep=yes ;;
     --sites) sites=yes ;; # two more edge nodes
+    --with) # another test, in a file of its own
+        case ${2:-} in kubeedge | upgrade) with=$2 ;; *) usage ;; esac
+        shift
+        ;;
     *) break ;;
     esac
     shift
@@ -30,7 +35,7 @@ curl_image=docker.io/curlimages/curl:8.24.0
 nginx_image=docker.io/library/nginx:1.29-alpine
 
 clean() {
-    docker rm -fv "$edge" "$edge-2" "$edge-3" "$gateway" "$name-k3s" >/dev/null 2>&1 || :
+    docker rm -fv "$edge" "$edge-2" "$edge-3" "$gateway" "$name-releases" "$name-k3s" >/dev/null 2>&1 || :
     if command -v kind >/dev/null; then
         kind delete cluster --name "$name" >/dev/null 2>&1 || :
     fi
@@ -57,8 +62,14 @@ case $2 in
     node_image=kindest/node:v1.35.8@sha256:07b2536e30b803ed61d1677a79df6115f798ce64c80f9e22f6ed45afd09323c0
     k3s_image=rancher/k3s:v1.35.12-k3s1@sha256:e3b28e9af06f7e25ca4a056d340ef52ca43d47f85b68455b723d72ef4e96a49a
     ;;
+1.32) # the newest that KubeEdge supports
+    [ "$with $distribution" = "kubeedge kind" ] || usage
+    node_image=kindest/node:v1.32.11@sha256:5fc52d52a7b9574015299724bd68f183702956aa4a2116ae75a63cb574b35af8
+    ;;
 *) usage ;;
 esac
+[ "$with" != kubeedge ] || [ "$2" = 1.32 ] || usage
+[ -z "$with" ] || [ -z "$sites" ] || usage
 site_labels() { echo "topology.2you.io/site=$1,topology.kubernetes.io/zone=$1"; }
 case $distribution in
 kind)
@@ -137,7 +148,7 @@ collect() {
     save 2k8s-hub kubectl -n 2k8s-edge logs ds/2k8s-hub --all-containers --prefix --tail=-1
     save 2k8s-hub-previous kubectl -n 2k8s-edge logs ds/2k8s-hub --all-containers --prefix --previous
     if [ "$distribution" = kind ]; then
-        save control-plane docker exec "$core" sh -c 'tail -n +1 /var/log/pods/kube-system_kube-*/*/*.log /var/log/pods/2k8s-edge_*/*/*.log'
+        save control-plane docker exec "$core" sh -c 'tail -n +1 /var/log/pods/kube-system_kube-*/*/*.log /var/log/pods/2k8s-edge_*/*/*.log /var/log/pods/kubeedge_*/*/*.log'
         save core-nft docker exec "$core" nft list ruleset
     elif [ "$distribution" = microk8s ]; then
         save microk8s sudo journalctl --no-pager -u snap.microk8s.daemon-kubelite
@@ -154,7 +165,9 @@ collect() {
         save "$host-pods" docker exec "$host" sh -c 'tail -n +1 /var/log/pods/*/*/*.log'
     done
     save gateway docker logs "$gateway"
+    collect_more
 }
+collect_more() { :; } # for the files of --with
 
 finish() {
     status=$?
@@ -279,7 +292,13 @@ END
 
 step "a host that the core cannot reach"
 docker network create "$edge_net" >/dev/null
-printf 'events {}\nstream { server { listen 10443; proxy_pass %s:10443; } }\n' "$core" >"$work/nginx.conf"
+{
+    printf 'events {}\nstream {\n'
+    for port in 10443 10000 10002; do # the hub's, and those of KubeEdge's cloudcore
+        echo "server { listen $port; proxy_pass $core:$port; }"
+    done
+    echo '}'
+} >"$work/nginx.conf"
 docker create --name "$gateway" --network "$edge_net" "$nginx_image" >/dev/null
 docker cp -q "$work/nginx.conf" "$gateway:/etc/nginx/nginx.conf"
 docker network connect "$core_net" "$gateway"
@@ -321,6 +340,11 @@ systemctl start --no-block cgroup.service'
     wait_for 60 docker exec "$1" systemctl is-active cgroup.service
 }
 start_host "$edge" edge-1
+if [ "$with" = kubeedge ]; then # it joins as a node of KubeEdge
+    # shellcheck source=/dev/null
+    . "$here/kubeedge.sh"
+    exit
+fi
 
 step "join"
 mkdir "$work/join"
@@ -432,6 +456,11 @@ keeps_containers() {
     echo "a restart of $* left all $(wc -l <"$work/after") containers as they were"
 }
 keeps_containers kubelet.service
+if [ "$with" = upgrade ]; then
+    # shellcheck source=/dev/null
+    . "$here/upgrade.sh"
+    exit
+fi
 
 step "an outage"
 pod_uids() { kubectl get pods -l app=test -o 'jsonpath={range .items[*]}{.metadata.name}={.metadata.uid} {end}'; }

@@ -9,6 +9,8 @@ Service must work, also after the end of a container, a restart of the node's se
 tests/cluster/run.sh kind 1.37
 tests/cluster/run.sh --sites kind 1.37 # and two more edge nodes, one in another site, one in none
 tests/cluster/run.sh k3s 1.35
+tests/cluster/run.sh --with upgrade kind 1.37
+tests/cluster/run.sh --with kubeedge kind 1.32
 ```
 
 It needs Linux or a Linux VM with Docker, Go, `kubectl`, and [kind](https://kind.sigs.k8s.io) for `kind`;
@@ -25,7 +27,17 @@ The edge's host is a container of kind's node image, without kubeadm, in a Docke
 A proxy in both networks is the only way between it and the core. During the outage that proxy is
 paused, so packets vanish as on a broken link.
 
+`--with` runs another test in place of the outage and what follows it, and not with `--sites`:
+
+| | |
+|---|---|
+| `upgrade` | an `EdgeNodeUpgrade` to a new `2k8s-kube-api`, and one to a version that does not start, which must roll back; no container may change |
+| `kubeedge` | the edge node joins KubeEdge with `keadm`; one conversion fails on a wrong checksum, one succeeds, then a revert and another conversion |
+
+Both get their binaries from a container that serves them as a release would, and need `openssl`; `kubeedge` also
+needs `curl`, and runs `keadm` on this host too.
+
 When something fails, the logs of the hub, the control plane and the edge's host are in
 `dist/cluster-logs` or `$LOGS`. In CI (`.github/workflows/cluster.yaml`) they are an artifact of the run.
 One more job there runs the profile `quick` of [the conformance tests](../conformance/README.md) on the
-edge node. The job of MicroK8s may fail without failing the run.
+edge node. The jobs of MicroK8s and of `--with` may fail without failing the run.
