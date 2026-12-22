@@ -26,6 +26,8 @@ while IFS='	' read -r module root dir; do
 			[ -f "$file" ] || continue
 			case $file in *.go) continue ;; esac
 			to=$out/$module${dir#"$root"}
+			# It is there already from another package of the module, and read-only as in Go's cache
+			[ ! -e "$to/${file##*/}" ] || continue
 			mkdir -p "$to"
 			cp "$file" "$to/"
 		done
