@@ -120,6 +120,11 @@ type run struct {
 	failed  map[string]string
 	pending map[string]bool
 	patches map[string]*patch
+	errs    []error
+	// complete is true once the upgrade has completed: only its pending nodes may still start.
+	complete bool
+	// retry is false when a completed upgrade is stopped or a newer one took over.
+	retry bool
 }
 
 func (x *run) do(ctx context.Context, edge []corev1.Node) (ctrl.Result, error) {
@@ -132,8 +137,12 @@ func (x *run) do(ctx context.Context, edge []corev1.Node) (ctrl.Result, error) {
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	started := meta.FindStatusCondition(u.Status.Conditions, edgev1.UpgradeComplete) != nil
-	if !started {
+	x.complete = meta.IsStatusConditionTrue(u.Status.Conditions, edgev1.UpgradeComplete)
+	x.retry = !x.complete || (len(u.Status.Pending) > 0 && !u.Spec.Stop && !x.superseded())
+	if !x.retry && !slices.ContainsFunc(targets, x.holds) {
+		return ctrl.Result{}, nil
+	}
+	if meta.FindStatusCondition(u.Status.Conditions, edgev1.UpgradeComplete) == nil {
 		if o := x.conflict(edge); o != nil {
 			return ctrl.Result{}, x.refuse(ctx, edgev1.ReasonConflict,
 				fmt.Sprintf("its nodes overlap those of the active EdgeNodeUpgrade %s", o.Name))
@@ -149,13 +158,11 @@ func (x *run) do(ctx context.Context, edge []corev1.Node) (ctrl.Result, error) {
 		x.failed[n] = reason
 	}
 	x.pending = map[string]bool{}
-	wasComplete := meta.IsStatusConditionTrue(u.Status.Conditions, edgev1.UpgradeComplete)
-	holdPending := wasComplete && x.superseded()
 
 	st := edgev1.EdgeNodeUpgradeStatus{ObservedGeneration: u.Generation, Nodes: int32(len(targets) + len(missing))}
 	waiting := 0
 	for _, g := range groups {
-		gs, inProgress, w := x.walkGroup(ctx, g, holdPending)
+		gs, inProgress, w := x.walkGroup(ctx, g)
 		st.Groups = append(st.Groups, gs)
 		st.Upgraded += gs.Upgraded
 		st.InProgress += int32(inProgress)
@@ -170,7 +177,8 @@ func (x *run) do(ctx context.Context, edge []corev1.Node) (ctrl.Result, error) {
 	}
 	sort.Slice(st.Failed, func(i, j int) bool { return st.Failed[i].Node < st.Failed[j].Node })
 
-	complete := st.InProgress == 0 && waiting == 0
+	// Complete stays True while pending nodes are retried: waiters have already read it.
+	complete := x.complete || (st.InProgress == 0 && waiting == 0)
 	cond := metav1.Condition{Type: edgev1.UpgradeComplete, Status: metav1.ConditionFalse,
 		Reason: edgev1.ReasonInProgress, ObservedGeneration: u.Generation,
 		Message: fmt.Sprintf("%d of %d nodes upgraded, %d in progress", st.Upgraded, st.Nodes, st.InProgress)}
@@ -195,13 +203,14 @@ func (x *run) do(ctx context.Context, edge []corev1.Node) (ctrl.Result, error) {
 	if err := x.writeStatus(ctx, st); err != nil {
 		return ctrl.Result{}, err
 	}
-	if err := x.applyPatches(ctx); err != nil {
+	x.applyPatches(ctx)
+	if err := errors.Join(x.errs...); err != nil {
 		return ctrl.Result{}, err
 	}
 	switch {
-	case !complete:
+	case !complete || st.InProgress > 0:
 		return ctrl.Result{RequeueAfter: x.r.Poll}, nil
-	case len(st.Pending) > 0 && !u.Spec.Stop && !holdPending:
+	case len(st.Pending) > 0 && !u.Spec.Stop:
 		return ctrl.Result{RequeueAfter: x.r.PendingPoll}, nil
 	}
 	return ctrl.Result{}, nil
@@ -209,13 +218,14 @@ func (x *run) do(ctx context.Context, edge []corev1.Node) (ctrl.Result, error) {
 
 // walkGroup advances the group's nodes in progress and starts new ones up to its concurrency.
 // It returns the group status, the nodes in progress and those left to start.
-func (x *run) walkGroup(ctx context.Context, g *group, holdPending bool) (edgev1.GroupStatus, int, int) {
+func (x *run) walkGroup(ctx context.Context, g *group) (edgev1.GroupStatus, int, int) {
 	u := x.u
 	gs := edgev1.GroupStatus{Selector: g.selector, Nodes: int32(len(g.nodes))}
 	if g.index < len(u.Status.Groups) {
 		gs.StoppedBy = u.Status.Groups[g.index].StoppedBy
 	}
 	fail := func(n *corev1.Node, reason string) {
+		reason = truncate(reason)
 		x.failed[n.Name] = reason
 		if gs.StoppedBy == "" {
 			gs.StoppedBy = n.Name
@@ -226,7 +236,7 @@ func (x *run) walkGroup(ctx context.Context, g *group, holdPending bool) (edgev1
 	var candidates []*corev1.Node
 	for _, n := range g.nodes {
 		rec := readRecord(n)
-		ours := rec != nil && rec.UID == u.UID
+		ours := x.holds(n)
 		switch {
 		case ours && x.failed[n.Name] != "":
 			x.finish(n, rec, false)
@@ -241,74 +251,64 @@ func (x *run) walkGroup(ctx context.Context, g *group, holdPending bool) (edgev1
 				fail(n, reason)
 			}
 		case x.failed[n.Name] != "":
-		case x.upgraded(n):
+		case x.reportsTarget(n) && !x.busy(n) && (nodes.IsReady(n) || n.Labels[edgev1.LabelBuild] == u.Spec.Build):
+			x.adopt(n)
 			gs.Upgraded++
-		case x.reportsTarget(n) && nodes.IsReady(n):
-			x.mutable(n).Labels[edgev1.LabelBuild] = u.Spec.Build
-			gs.Upgraded++
-		default:
+		case !x.complete || slices.Contains(u.Status.Pending, n.Name):
 			candidates = append(candidates, n)
 		}
 	}
 
 	waiting := 0
-	for i, n := range candidates {
+	for _, n := range candidates {
+		tunnel := x.r.Tunnels.HasTunnel(n.Name)
 		switch {
 		case gs.StoppedBy != "":
 			x.failed[n.Name] = fmt.Sprintf("not upgraded: %s failed in its group", gs.StoppedBy)
+		case !x.retry, !tunnel:
+			x.pending[n.Name] = true
 		case u.Spec.Stop:
 			x.failed[n.Name] = "not upgraded: the upgrade was stopped"
-		case holdPending:
-			if slices.Contains(u.Status.Pending, n.Name) {
+		case inProgress >= g.concurrency, x.busy(n):
+			if x.complete {
 				x.pending[n.Name] = true
+			} else {
+				waiting++
 			}
-		case inProgress >= g.concurrency:
-			waiting++
-		case x.busy(n):
-			waiting++
-		case !x.r.Tunnels.HasTunnel(n.Name):
-			x.pending[n.Name] = true
 		default:
-			if reason := x.start(ctx, n); reason != "" {
+			reason, err := x.start(ctx, n)
+			switch {
+			case err != nil:
+				x.errs = append(x.errs, fmt.Errorf("node %s: %w", n.Name, err))
+				waiting++
+			case reason != "":
 				fail(n, reason)
-				for _, rest := range candidates[i+1:] {
-					x.failed[rest.Name] = fmt.Sprintf("not upgraded: %s failed in its group", n.Name)
-				}
-				return gs, inProgress, waiting
+			default:
+				inProgress++
 			}
-			inProgress++
 		}
 	}
 	return gs, inProgress, waiting
 }
 
 // start cordons a node and begins its drain, or, when it is not Ready, sets its target at once.
-// It returns a failure reason when the node cannot be started.
-func (x *run) start(ctx context.Context, n *corev1.Node) string {
+// It returns a failure reason when the node cannot be upgraded.
+func (x *run) start(ctx context.Context, n *corev1.Node) (string, error) {
 	ready := nodes.IsReady(n)
-	if ready {
+	if ready && !killedCordon(n) {
+		// With a killed run's cordon, the drain fails the node instead, and undoes the cordon.
 		pods, err := x.podsOn(ctx, n.Name)
 		if err != nil {
-			return "drain: " + err.Error()
+			return "", err
 		}
 		if p := unowned(pods); p != nil {
-			// Take over a killed run's cordon only to undo it.
-			if n.Spec.Unschedulable && n.Annotations[edgev1.AnnotationUpgradeCordon] != "" {
-				m := x.mutable(n)
-				m.Spec.Unschedulable = false
-				delete(m.Annotations, edgev1.AnnotationUpgradeCordon)
-			}
-			return fmt.Sprintf("drain: pod %s/%s has no controller", p.Namespace, p.Name)
+			return noController(p), nil
 		}
 	}
 	m := x.mutable(n)
 	rec := nodeRecord{Upgrade: x.u.Name, UID: x.u.UID, Phase: phaseDraining, Since: metav1.NewTime(x.now)}
-	switch {
-	case !m.Spec.Unschedulable:
+	if !n.Spec.Unschedulable || killedCordon(n) {
 		m.Spec.Unschedulable = true
-		m.Annotations[edgev1.AnnotationUpgradeCordon] = CordonValue(x.u)
-		rec.Cordoned = true
-	case m.Annotations[edgev1.AnnotationUpgradeCordon] != "":
 		m.Annotations[edgev1.AnnotationUpgradeCordon] = CordonValue(x.u)
 		rec.Cordoned = true
 	}
@@ -318,7 +318,28 @@ func (x *run) start(ctx context.Context, n *corev1.Node) string {
 	}
 	m.Annotations[edgev1.AnnotationUpgrade] = nodes.Encode(rec)
 	x.r.Recorder.Eventf(x.u, corev1.EventTypeNormal, "NodeStarted", "%s: %s", n.Name, strings.ToLower(rec.Phase))
-	return ""
+	return "", nil
+}
+
+// killedCordon reports whether a node starting its upgrade is cordoned by an earlier upgrade.
+func killedCordon(n *corev1.Node) bool {
+	return n.Spec.Unschedulable && n.Annotations[edgev1.AnnotationUpgradeCordon] != ""
+}
+
+func noController(p *corev1.Pod) string {
+	return fmt.Sprintf("drain: pod %s/%s has no controller", p.Namespace, p.Name)
+}
+
+// adopt counts in a node that already runs the target: it gets the build label, and what
+// a killed upgrade left on it is undone.
+func (x *run) adopt(n *corev1.Node) {
+	m := x.mutable(n)
+	m.Labels[edgev1.LabelBuild] = x.u.Spec.Build
+	if killedCordon(n) {
+		m.Spec.Unschedulable = false
+		delete(m.Annotations, edgev1.AnnotationUpgradeCordon)
+	}
+	delete(m.Annotations, edgev1.AnnotationUpgrade)
 }
 
 // advance moves a node in progress on. It returns done and, on failure, the reason.
@@ -331,10 +352,11 @@ func (x *run) advance(ctx context.Context, n *corev1.Node, rec *nodeRecord) (boo
 		}
 		pods, err := x.podsOn(ctx, n.Name)
 		if err != nil {
+			x.errs = append(x.errs, fmt.Errorf("node %s: %w", n.Name, err))
 			return false, ""
 		}
 		if p := unowned(pods); p != nil {
-			return x.end(n, rec, fmt.Sprintf("drain: pod %s/%s has no controller", p.Namespace, p.Name))
+			return x.end(n, rec, noController(p))
 		}
 		left := evictable(pods)
 		if len(left) == 0 {
@@ -372,8 +394,12 @@ func (x *run) advance(ctx context.Context, n *corev1.Node, rec *nodeRecord) (boo
 			return x.end(n, rec, msg)
 		}
 		if timeout := spec.NodeTimeoutOrDefault().Duration; x.now.Sub(rec.Since.Time) > timeout {
-			return x.end(n, rec, fmt.Sprintf("not Ready on kubelet %s and 2k8s-kube-api %s within %s",
-				spec.Versions.Kubelet, spec.Versions.KubeAPI, timeout))
+			msg := fmt.Sprintf("not Ready on kubelet %s and 2k8s-kube-api %s within %s",
+				spec.Versions.Kubelet, spec.Versions.KubeAPI, timeout)
+			if c := nodes.Condition(n, edgev1.ConditionEdgeSoftwareCurrent); c != nil && c.Status == corev1.ConditionFalse {
+				msg += fmt.Sprintf("; the node agent says %s: %s", c.Reason, c.Message)
+			}
+			return x.end(n, rec, msg)
 		}
 		return false, ""
 	}
@@ -434,8 +460,10 @@ func (x *run) reportsTarget(n *corev1.Node) bool {
 	return ok && v == x.u.Spec.Versions
 }
 
-func (x *run) upgraded(n *corev1.Node) bool {
-	return x.reportsTarget(n) && n.Labels[edgev1.LabelBuild] == x.u.Spec.Build
+// holds reports whether the upgrade is working on the node.
+func (x *run) holds(n *corev1.Node) bool {
+	rec := readRecord(n)
+	return rec != nil && rec.UID == x.u.UID
 }
 
 // busy reports whether another existing upgrade holds the node.
@@ -597,18 +625,24 @@ func (x *run) mutable(n *corev1.Node) *corev1.Node {
 	return m
 }
 
-func (x *run) applyPatches(ctx context.Context) error {
-	var errs []error
+func (x *run) applyPatches(ctx context.Context) {
 	for _, p := range x.patches {
 		if equality.Semantic.DeepEqual(p.orig, p.mod) {
 			continue
 		}
 		err := x.r.Client.Patch(ctx, p.mod, client.MergeFromWithOptions(p.orig, client.MergeFromWithOptimisticLock{}))
 		if err != nil {
-			errs = append(errs, fmt.Errorf("node %s: %w", p.mod.Name, err))
+			x.errs = append(x.errs, fmt.Errorf("node %s: %w", p.mod.Name, err))
 		}
 	}
-	return errors.Join(errs...)
+}
+
+// truncate keeps a reason within the schema's 1024 characters.
+func truncate(s string) string {
+	if r := []rune(s); len(r) > 1024 {
+		return string(r[:1021]) + "..."
+	}
+	return s
 }
 
 func (x *run) writeStatus(ctx context.Context, st edgev1.EdgeNodeUpgradeStatus) error {

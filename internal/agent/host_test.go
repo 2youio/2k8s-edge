@@ -1,0 +1,85 @@
+package agent
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestSystemctl(t *testing.T) {
+	var calls []string
+	out, fail := "", error(nil)
+	s := Systemctl{Run: func(_ context.Context, name string, args ...string) (string, error) {
+		calls = append(calls, name+" "+strings.Join(args, " "))
+		return out, fail
+	}}
+	ctx := t.Context()
+	for _, tc := range []struct {
+		do   func() error
+		want string
+	}{
+		{func() error { return s.Restart(ctx, "kubelet.service") },
+			"systemctl reset-failed kubelet.service|systemctl restart kubelet.service"},
+		{func() error { return s.RestartSoon(ctx, "a.service") },
+			"systemctl reset-failed a.service|systemctl restart --no-block a.service"},
+		{func() error { return s.RunAfter(ctx, "back", 5*time.Minute, "/bin/x", "rollback") },
+			"systemctl stop back.timer|systemd-run --unit=back --on-active=300s --collect -- /bin/x rollback"},
+	} {
+		calls = nil
+		if err := tc.do(); err != nil || strings.Join(calls, "|") != tc.want {
+			t.Errorf("got %q, %v; want %q", strings.Join(calls, "|"), err, tc.want)
+		}
+	}
+	out = "failed\n"
+	if failed, err := s.Failed(ctx, "kubelet.service"); !failed || err != nil {
+		t.Error("failed unit not seen")
+	}
+	out = "activating\n"
+	if failed, _ := s.Failed(ctx, "kubelet.service"); failed {
+		t.Error("starting unit reported as failed")
+	}
+	out, fail = "Failed to stop back.timer: Unit back.timer not loaded.", errors.New("exit status 5")
+	if err := s.Cancel(ctx, "back"); err != nil {
+		t.Errorf("no timer to cancel: %v", err)
+	}
+	out = "Access denied"
+	if s.Cancel(ctx, "back") == nil || s.RunAfter(ctx, "back", time.Second, "x") == nil {
+		t.Error("error lost")
+	}
+}
+
+func TestSystemctlRunsCommands(t *testing.T) {
+	if out, err := (Systemctl{}).run(t.Context(), "sh", "-c", "echo hi"); err != nil || out != "hi\n" {
+		t.Fatalf("%q %v", out, err)
+	}
+	if _, err := (Systemctl{}).run(t.Context(), "sh", "-c", "echo why; exit 3"); err == nil || !strings.Contains(err.Error(), "why") {
+		t.Fatalf("error %v", err)
+	}
+}
+
+func TestHTTPHealth(t *testing.T) {
+	code := http.StatusOK
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(code)
+		_, _ = w.Write([]byte("syncloop"))
+	}))
+	h := HTTPHealth{Client: srv.Client(), URLs: map[Component]string{Kubelet: srv.URL}}
+	if err := h.Healthy(t.Context(), Kubelet); err != nil {
+		t.Fatal(err)
+	}
+	code = http.StatusInternalServerError
+	if err := h.Healthy(t.Context(), Kubelet); err == nil || !strings.Contains(err.Error(), "syncloop") {
+		t.Fatalf("error %v", err)
+	}
+	if h.Healthy(t.Context(), KubeAPI) == nil {
+		t.Fatal("no URL, but healthy")
+	}
+	srv.Close()
+	if h.Healthy(t.Context(), Kubelet) == nil {
+		t.Fatal("server gone, but healthy")
+	}
+}
