@@ -63,6 +63,10 @@ As long as what it holds is valid. Counted from the moment the connection is los
 | Tokens with a lifetime or audience of their own | their own lifetime | as above, and the pod may not restart |
 | Certificates and passwords your applications get from the cluster | their own lifetime | up to the application |
 
+After a restart offline the node's pods have new addresses. The Services on that node follow them, but other
+nodes learn the addresses only from the core: until they are connected again, the pods that restarted cannot
+be reached from other nodes of the same site through a Service.
+
 Nothing else counts time: cached objects do not expire while the node is offline, and pods are not
 evicted unless a `Site` or a node label sets `autonomySeconds`. A cluster with a shorter
 `--cluster-signing-duration`, or a provider that caps tokens, has shorter times.
