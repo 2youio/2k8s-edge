@@ -38,14 +38,21 @@ type fakeResource struct {
 }
 
 var fakeResources = map[string]fakeResource{
-	"/v1/pods":                           {schema.GroupVersionKind{Version: "v1", Kind: "Pod"}, true},
-	"/v1/configmaps":                     {schema.GroupVersionKind{Version: "v1", Kind: "ConfigMap"}, true},
-	"/v1/secrets":                        {schema.GroupVersionKind{Version: "v1", Kind: "Secret"}, true},
-	"/v1/endpoints":                      {schema.GroupVersionKind{Version: "v1", Kind: "Endpoints"}, true},
-	"/v1/services":                       {schema.GroupVersionKind{Version: "v1", Kind: "Service"}, true},
-	"/v1/nodes":                          {schema.GroupVersionKind{Version: "v1", Kind: "Node"}, false},
-	"discovery.k8s.io/v1/endpointslices": {schema.GroupVersionKind{Group: "discovery.k8s.io", Version: "v1", Kind: "EndpointSlice"}, true},
-	"crd.projectcalico.org/v1/ippools":   {schema.GroupVersionKind{Group: "crd.projectcalico.org", Version: "v1", Kind: "IPPool"}, false},
+	"/v1/pods":                            {schema.GroupVersionKind{Version: "v1", Kind: "Pod"}, true},
+	"/v1/configmaps":                      {schema.GroupVersionKind{Version: "v1", Kind: "ConfigMap"}, true},
+	"/v1/secrets":                         {schema.GroupVersionKind{Version: "v1", Kind: "Secret"}, true},
+	"/v1/services":                        {schema.GroupVersionKind{Version: "v1", Kind: "Service"}, true},
+	"/v1/nodes":                           {schema.GroupVersionKind{Version: "v1", Kind: "Node"}, false},
+	"/v1/persistentvolumeclaims":          {schema.GroupVersionKind{Version: "v1", Kind: "PersistentVolumeClaim"}, true},
+	"/v1/persistentvolumes":               {schema.GroupVersionKind{Version: "v1", Kind: "PersistentVolume"}, false},
+	"node.k8s.io/v1/runtimeclasses":       {schema.GroupVersionKind{Group: "node.k8s.io", Version: "v1", Kind: "RuntimeClass"}, false},
+	"storage.k8s.io/v1/csidrivers":        {schema.GroupVersionKind{Group: "storage.k8s.io", Version: "v1", Kind: "CSIDriver"}, false},
+	"storage.k8s.io/v1/csinodes":          {schema.GroupVersionKind{Group: "storage.k8s.io", Version: "v1", Kind: "CSINode"}, false},
+	"storage.k8s.io/v1/volumeattachments": {schema.GroupVersionKind{Group: "storage.k8s.io", Version: "v1", Kind: "VolumeAttachment"}, false},
+	"coordination.k8s.io/v1/leases":       {schema.GroupVersionKind{Group: "coordination.k8s.io", Version: "v1", Kind: "Lease"}, true},
+	"discovery.k8s.io/v1/endpointslices":  {schema.GroupVersionKind{Group: "discovery.k8s.io", Version: "v1", Kind: "EndpointSlice"}, true},
+	"crd.projectcalico.org/v1/ippools":    {schema.GroupVersionKind{Group: "crd.projectcalico.org", Version: "v1", Kind: "IPPool"}, false},
+	"/v1/endpoints":                       {schema.GroupVersionKind{Version: "v1", Kind: "Endpoints"}, true},
 }
 
 type fakeEvent struct {
@@ -429,6 +436,11 @@ func (f *fakeAPI) serveWrite(w http.ResponseWriter, r *http.Request, fp fakePath
 	f.mu.Lock()
 	code := f.writeStatus
 	obj, ok := f.objs[fp.res][fp.namespace+"/"+fp.name]
+	if fp.name == "" { // a create: any will do
+		for _, obj = range f.objs[fp.res] {
+			ok = true
+		}
+	}
 	f.mu.Unlock()
 	if code != 0 {
 		f.status(w, r, &apierrors.StatusError{ErrStatus: metav1.Status{Status: metav1.StatusFailure, Code: int32(code), Reason: metav1.StatusReasonInvalid, Message: "write refused"}})

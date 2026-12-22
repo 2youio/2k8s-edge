@@ -137,7 +137,7 @@ func New(cfg Config) (*Cache, error) {
 }
 
 // prune drops expired tokens and what nobody asked for within Retention.
-func (c *Cache) prune(context.Context) {
+func (c *Cache) prune(ctx context.Context) {
 	now := c.now()
 	gone, err := c.cfg.Store.pruneTokens(now)
 	if err != nil {
@@ -155,7 +155,9 @@ func (c *Cache) prune(context.Context) {
 	cutoff := now.Add(-c.cfg.Retention)
 	unused, err := c.cfg.Store.unused(cutoff)
 	for _, u := range unused {
-		err = errors.Join(err, c.dropUnused(u, cutoff))
+		if !c.renewed(ctx, u) {
+			err = errors.Join(err, c.dropUnused(u, cutoff))
+		}
 	}
 	c.forgetIdle()
 	if err != nil {
@@ -288,7 +290,8 @@ func (c *Cache) newProxy() *httputil.ReverseProxy {
 		Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
 			return c.send(r.Context().Value(clientKey{}).(*client), r)
 		}),
-		FlushInterval: -1,
+		ModifyResponse: c.noteWritten,
+		FlushInterval:  -1,
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			c.passthroughFailed(w, r, r.Context().Value(clientKey{}).(*client), err)
 		},

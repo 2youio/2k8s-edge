@@ -655,6 +655,7 @@ func (s *Store) touch(id, key string, now time.Time, margin time.Duration) error
 type storedSelection struct {
 	id  Identity
 	sel selector
+	rv  uint64 // the set is current at
 }
 
 // unused lists the selections of all identities not used since cutoff.
@@ -675,7 +676,7 @@ func selections(tx *bolt.Tx, keep func(*bolt.Bucket, selMeta) bool) ([]storedSel
 		return idb.ForEachBucket(func(k []byte) error {
 			b := idb.Bucket(k)
 			if m := readMeta(b); keep(b, m) {
-				out = append(out, storedSelection{Identity(id), m.Selector})
+				out = append(out, storedSelection{Identity(id), m.Selector, m.RV})
 			}
 			return nil
 		})

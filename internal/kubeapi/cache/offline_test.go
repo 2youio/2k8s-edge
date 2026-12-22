@@ -17,7 +17,13 @@ import (
 	"time"
 
 	authnv1 "k8s.io/api/authentication/v1"
+	coordinationv1 "k8s.io/api/coordination/v1"
+	corev1 "k8s.io/api/core/v1"
+	nodev1 "k8s.io/api/node/v1"
+	storagev1 "k8s.io/api/storage/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	clocktesting "k8s.io/utils/clock/testing"
 	"k8s.io/utils/ptr"
@@ -57,6 +63,12 @@ func (e *env) kubeletWatch(path string) (stop func()) {
 		}
 	}()
 	return func() { cancel(); <-done }
+}
+
+// knowsOffline tells the cache when the tunnel is down.
+func knowsOffline(c *Config) {
+	c.Offline = c.Transport.(*fakeTunnel).down.Load
+	c.MinBackoff, c.MaxBackoff = 10*time.Second, time.Minute // for a day to pass quickly
 }
 
 func podTokenRequest(uid string, seconds int64, audiences ...string) *authnv1.TokenRequest {
@@ -361,6 +373,202 @@ func TestTokensGoWithTheirPod(t *testing.T) {
 	}
 }
 
+func object(apiVersion, kind, ns, name string, obj runtime.Object) runtime.Object {
+	obj.(interface{ SetNamespace(string) }).SetNamespace(ns)
+	obj.(interface{ SetName(string) }).SetName(name)
+	obj.GetObjectKind().SetGroupVersionKind(schema.FromAPIVersionAndKind(apiVersion, kind))
+	return obj
+}
+
+// kubeletReads are the reads of a kubelet of v1.37 from its start until its pods run, but for
+// features off by default and SelfSubjectAccessReviews. Lists stand for informers.
+var kubeletReads = []struct {
+	path string
+	list bool
+	want string // a name in the answer
+}{
+	{"/api/v1/nodes?fieldSelector=metadata.name%3Dedge-0001", true, "edge-0001"}, // the pod source waits for it
+	{kubeletPods, true, "p1"},
+	{"/api/v1/services?fieldSelector=spec.clusterIP%21%3DNone", true, "svc"}, // no container starts without
+	{"/apis/node.k8s.io/v1/runtimeclasses?", true, "gvisor"},
+	{"/apis/storage.k8s.io/v1/csidrivers?", true, "csi.example"},
+	{"/api/v1/namespaces/default/configmaps?fieldSelector=metadata.name%3Dkube-root-ca.crt", true, "kube-root-ca.crt"},
+	{"/api/v1/namespaces/default/secrets?fieldSelector=metadata.name%3Dpull", true, "pull"},
+	{"/apis/storage.k8s.io/v1/csinodes/edge-0001?resourceVersion=0", false, "edge-0001"},
+	{"/apis/storage.k8s.io/v1/csinodes/edge-0001", false, "edge-0001"},
+	{"/api/v1/nodes/edge-0001?resourceVersion=0", false, "edge-0001"},
+	{"/api/v1/nodes/edge-0001", false, "edge-0001"},
+	{"/api/v1/namespaces/default/pods/p1", false, "p1"}, // the status manager
+	{"/api/v1/namespaces/default/persistentvolumeclaims/data", false, "data"},
+	{"/api/v1/persistentvolumes/pv-1", false, "pv-1"},
+	{"/apis/storage.k8s.io/v1/volumeattachments/csi-1", false, "csi-1"},
+	{"/apis/coordination.k8s.io/v1/namespaces/kube-node-lease/leases/edge-0001", false, "edge-0001"},
+}
+
+func putKubeletObjects(e *env) {
+	e.api.put(&corev1.Node{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Node"}, ObjectMeta: metav1.ObjectMeta{Name: "edge-0001"}})
+	e.api.put(pod("default", "p1", "edge-0001", nil))
+	svc := object("v1", "Service", "default", "svc", &corev1.Service{Spec: corev1.ServiceSpec{ClusterIP: "10.0.0.1"}})
+	e.api.put(svc)
+	e.api.put(object("v1", "Service", "default", "headless", &corev1.Service{Spec: corev1.ServiceSpec{ClusterIP: corev1.ClusterIPNone}}))
+	e.api.put(object("node.k8s.io/v1", "RuntimeClass", "", "gvisor", &nodev1.RuntimeClass{Handler: "runsc"}))
+	e.api.put(object("storage.k8s.io/v1", "CSIDriver", "", "csi.example", &storagev1.CSIDriver{}))
+	e.api.put(object("storage.k8s.io/v1", "CSINode", "", "edge-0001", &storagev1.CSINode{}))
+	e.api.put(object("storage.k8s.io/v1", "VolumeAttachment", "", "csi-1", &storagev1.VolumeAttachment{}))
+	e.api.put(configMap("default", "kube-root-ca.crt", map[string]string{"ca.crt": "x"}))
+	e.api.put(object("v1", "Secret", "default", "pull", &corev1.Secret{}))
+	e.api.put(object("v1", "PersistentVolumeClaim", "default", "data", &corev1.PersistentVolumeClaim{}))
+	e.api.put(object("v1", "PersistentVolume", "", "pv-1", &corev1.PersistentVolume{}))
+	e.api.put(object("coordination.k8s.io/v1", "Lease", "kube-node-lease", "edge-0001", &coordinationv1.Lease{}))
+}
+
+// kubeletStarts makes a kubelet's reads, its informers with a list and with a watch of all.
+func kubeletStarts(e *env) {
+	e.t.Helper()
+	for _, r := range kubeletReads {
+		path := r.path
+		if r.list {
+			path += "&limit=500&resourceVersion=0"
+		}
+		rec := e.kubelet(http.MethodGet, path, storageAccept, nil)
+		if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != mediaProto || !bytes.Contains(rec.Body.Bytes(), []byte(r.want)) {
+			e.t.Errorf("%s: %d %s", path, rec.Code, rec.Body)
+		}
+		if bytes.Contains(rec.Body.Bytes(), []byte("headless")) {
+			e.t.Errorf("%s: a headless Service", path)
+		}
+		if !r.list {
+			continue
+		}
+		path = r.path + "&watch=true&allowWatchBookmarks=true&sendInitialEvents=true&resourceVersionMatch=NotOlderThan&timeoutSeconds=1"
+		rec = e.kubelet(http.MethodGet, path, storageAccept+";stream=watch", nil)
+		if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte(r.want)) ||
+			!bytes.Contains(rec.Body.Bytes(), []byte(metav1.InitialEventsAnnotationKey)) {
+			e.t.Errorf("%s: %d %s", path, rec.Code, rec.Body)
+		}
+	}
+}
+
+func TestKubeletStartsOffline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := newPipeEnv(t, knowsOffline)
+		defer e.stop()
+		putKubeletObjects(e)
+		kubeletStarts(e)
+		tr := podTokenRequest("uid-p1", 3607)
+		issued := e.mustToken(tr)
+		e.tun.set(true)
+		e.restart()
+		kubeletStarts(e)
+		if got := e.mustToken(tr); got.Status.Token != issued.Status.Token {
+			t.Error("another token")
+		}
+		for _, w := range [][2]string{
+			{http.MethodPost, "/api/v1/nodes"},
+			{http.MethodPatch, "/api/v1/nodes/edge-0001/status?fieldManager=kubelet"},
+			{http.MethodPatch, "/api/v1/namespaces/default/pods/p1/status"},
+			{http.MethodPut, "/apis/coordination.k8s.io/v1/namespaces/kube-node-lease/leases/edge-0001"},
+			{http.MethodPost, "/api/v1/namespaces/default/events"},
+			{http.MethodPost, "/apis/authentication.k8s.io/v1/tokenreviews"},
+			{http.MethodDelete, "/api/v1/namespaces/default/pods/p1"},
+		} {
+			rec := e.kubelet(w[0], w[1], storageAccept, strings.NewReader("{}"))
+			if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") != "5" {
+				t.Errorf("%s %s: %d %v", w[0], w[1], rec.Code, rec.Header())
+			}
+		}
+		n := len(e.api.requests(http.MethodPatch, "/"))
+		e.tun.set(false)
+		time.Sleep(time.Hour)
+		if got := len(e.api.requests(http.MethodPatch, "/")) - n; got != 0 {
+			t.Errorf("%d writes replayed", got)
+		}
+	})
+}
+
+func TestCSINodeIsKeptAsWritten(t *testing.T) {
+	const path = "/apis/storage.k8s.io/v1/csinodes"
+	e := newEnv(t)
+	put := func(plugins string) {
+		e.api.put(object("storage.k8s.io/v1", "CSINode", "", "edge-0001",
+			&storagev1.CSINode{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{"plugins": plugins}}}))
+	}
+	offline := func(want int, plugins string) {
+		t.Helper()
+		e.tun.set(true)
+		defer e.tun.set(false)
+		rec := e.kubelet(http.MethodGet, path+"/edge-0001", mediaJSON, nil)
+		if rec.Code != want || !strings.Contains(rec.Body.String(), plugins) {
+			t.Fatalf("offline: %d %s, want %q", rec.Code, rec.Body, plugins)
+		}
+	}
+	if rec := e.kubelet(http.MethodGet, path+"/edge-0001", mediaProto, nil); rec.Code != http.StatusNotFound {
+		t.Fatal(rec.Code)
+	}
+	for _, w := range [][2]string{{http.MethodPost, path}, {http.MethodPut, path + "/edge-0001"}, {http.MethodPut, path + "/edge-0001/status"}} {
+		put(w[0] + w[1]) // the fake answers a write with what is there
+		rec := e.kubelet(w[0], w[1], mediaProto, strings.NewReader("{}"))
+		if rec.Code/100 != 2 || !strings.Contains(rec.Body.String(), w[0]+w[1]) {
+			t.Fatalf("%v: %d %s", w, rec.Code, rec.Body)
+		}
+		offline(http.StatusOK, w[0]+w[1])
+	}
+	e.api.restore(1)
+	put("restored")
+	if rec := e.kubelet(http.MethodPut, path+"/edge-0001", mediaProto, strings.NewReader("{}")); rec.Code != http.StatusOK {
+		t.Fatal(rec.Code)
+	}
+	offline(http.StatusOK, "restored")
+	if rec := e.kubelet(http.MethodDelete, path+"/edge-0001", mediaProto, nil); rec.Code != http.StatusOK {
+		t.Fatal(rec.Code)
+	}
+	offline(http.StatusServiceUnavailable, "")
+}
+
+func TestPruneKeepsWhatTheKubeletMayStillRead(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		clk := clocktesting.NewFakePassiveClock(start)
+		e := newPipeEnv(t, func(c *Config) { c.Now = clk.Now })
+		defer e.stop()
+		putKubeletObjects(e)
+		kubeletStarts(e)
+		e.api.denyFor(kubeletUser, "get", "/v1/persistentvolumes")
+		e.api.remove(object("v1", "PersistentVolumeClaim", "default", "data", &corev1.PersistentVolumeClaim{}))
+		e.api.remove(object("v1", "Secret", "default", "pull", &corev1.Secret{}))
+		time.Sleep(time.Minute) // the watches end
+		clk.SetTime(start.Add(40 * 24 * time.Hour))
+
+		prune := func() string {
+			e.cache.prune(e.cache.ctx)
+			ms, err := e.store.metas(kubeletUser)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var paths []string
+			for _, m := range ms {
+				paths = append(paths, m.Selector.path())
+			}
+			return strings.Join(paths, "\n")
+		}
+		e.tun.set(true)
+		all := prune()
+		e.tun.set(false)
+		got := prune()
+		for path, want := range map[string]bool{
+			"/persistentvolumes/pv-1": false, "/persistentvolumeclaims/data": false, "/secrets": false,
+			"/csinodes/edge-0001": true, "/volumeattachments/csi-1": true, "/api/v1/services": true, "/namespaces/default/configmaps": true,
+		} {
+			if !strings.Contains(all, path) {
+				t.Errorf("%s dropped offline", path)
+			}
+			if strings.Contains(got, path) != want {
+				t.Errorf("%s kept: %v", path, !want)
+			}
+		}
+	})
+}
+
 func TestStoreIsMadePrivate(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "c.db")
 	s, err := OpenStore(path)
@@ -378,4 +586,112 @@ func TestStoreIsMadePrivate(t *testing.T) {
 	if st, _ := os.Stat(path); st.Mode().Perm() != 0o600 {
 		t.Fatalf("mode %v", st.Mode())
 	}
+}
+
+// A day without the core, with a reboot after 20 hours.
+func TestDayOffline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := newPipeEnv(t, knowsOffline)
+		defer e.stop()
+		putKubeletObjects(e)
+		for _, name := range []string{"stays", "goes"} {
+			e.api.put(configMap("kube-system", name, nil))
+		}
+		running, gone := podTokenRequest("uid-p1", 3607), podTokenRequest("uid-gone", 3607)
+		goner := pod("default", "gone", "edge-0001", nil)
+		e.api.put(goner)
+		foreign := satokentest.New(t).Token(userA, time.Now().Add(100*time.Hour))
+		short := e.api.issuer.Token(userA, time.Now().Add(6*time.Hour))
+		e.accept(short, userA)
+
+		// The kubelet runs, and a pod with a default token watches ConfigMaps.
+		stopKubelet := e.kubeletWatch(kubeletPods + "&watch=1")
+		kubeletStarts(e)
+		mounted := e.mustToken(running).Status.Token
+		e.mustToken(gone)
+		e.expect(http.StatusOK, short, configMaps)
+		e.expect(http.StatusOK, mounted, configMaps)
+		w := e.watch(mounted, configMaps+"?watch=1&resourceVersion=0")
+		w.next()
+		w.next()
+		time.Sleep(time.Minute)
+		unseen := e.api.issuer.Token(userA, time.Now().Add(100*time.Hour))
+
+		start := time.Now()
+		e.tun.set(true)
+		// What happens in the cluster meanwhile.
+		e.api.remove(configMap("kube-system", "goes", nil))
+		e.api.remove(goner)
+		e.api.put(configMap("kube-system", "new", nil))
+		e.api.compact()
+
+		check := func(at time.Duration) {
+			t.Helper()
+			time.Sleep(time.Until(start.Add(at)))
+			kubeletStarts(e)
+			restarted := e.mustToken(running).Status.Token // a pod restarted now mounts it
+			if restarted != mounted {
+				t.Fatalf("after %s: another token", at)
+			}
+			for _, tok := range []string{restarted, unseen} {
+				if body := e.expect(http.StatusOK, tok, configMaps); !bytes.Contains(body, []byte(`"goes"`)) || bytes.Contains(body, []byte(`"new"`)) {
+					t.Fatalf("after %s: %s", at, body)
+				}
+				late := e.watch(tok, configMaps+"?watch=1")
+				late.next()
+				late.next()
+				late.stop()
+			}
+			e.expect(http.StatusUnauthorized, foreign, configMaps)
+			want := http.StatusOK
+			if at > 6*time.Hour {
+				want = http.StatusUnauthorized
+			}
+			e.expect(want, short, configMaps)
+			resp, _ := e.do(http.MethodPatch, mounted, configMaps+"/stays", mediaJSON, strings.NewReader("{}"))
+			if resp.StatusCode != http.StatusServiceUnavailable || resp.Header.Get("Retry-After") == "" {
+				t.Fatalf("after %s: write %d", at, resp.StatusCode)
+			}
+		}
+		check(time.Hour)
+		check(12 * time.Hour)
+		time.Sleep(8 * time.Hour)
+		stopKubelet()
+		e.restart()
+		stopKubelet = e.kubeletWatch(kubeletPods + "&watch=1")
+		check(20*time.Hour + 5*time.Minute)
+		check(24 * time.Hour)
+		if n := len(e.api.requests(http.MethodPatch, "/")); n != 0 {
+			t.Fatalf("%d writes got through", n)
+		}
+
+		w = e.watch(mounted, configMaps+"?watch=1&resourceVersion=0")
+		w.next()
+		w.next()
+		e.tun.set(false)
+		time.Sleep(2 * time.Minute) // more than MaxBackoff
+		seen := map[string]string{}
+		for range 2 {
+			ev := w.next()
+			seen[eventMeta(t, ev).Name] = ev.Type
+		}
+		if seen["goes"] != "DELETED" || seen["new"] != "ADDED" {
+			t.Fatalf("after the reconnect: %v", seen)
+		}
+		if body := e.expect(http.StatusOK, mounted, configMaps); bytes.Contains(body, []byte(`"goes"`)) {
+			t.Fatalf("deleted meanwhile, but there: %s", body)
+		}
+		time.Sleep(2 * time.Minute)
+		e.tun.set(true)
+		e.expect(http.StatusNotFound, mounted, configMaps+"/goes")
+		if rec := e.kubelet(http.MethodGet, kubeletPods, mediaJSON, nil); strings.Contains(rec.Body.String(), `"gone"`) {
+			t.Fatal("the deleted pod is there")
+		}
+		e.mustToken(running)
+		if code, _ := e.requestToken(tokenOfA, gone); code != http.StatusServiceUnavailable {
+			t.Fatalf("the deleted pod's token: %d", code)
+		}
+		stopKubelet()
+		w.stop()
+	})
 }

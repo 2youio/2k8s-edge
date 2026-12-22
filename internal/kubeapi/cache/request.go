@@ -24,8 +24,11 @@ const (
 	verbWatch = "watch"
 )
 
-// podsResource is the one resource with a spec.nodeName selector.
-var podsResource = schema.GroupVersionResource{Version: "v1", Resource: "pods"}
+// Resources with field selectors of their own.
+var (
+	podsResource     = schema.GroupVersionResource{Version: "v1", Resource: "pods"}
+	servicesResource = schema.GroupVersionResource{Version: "v1", Resource: "services"}
+)
 
 // selectable reports whether the cache answers field selectors on field.
 func selectable(gvr schema.GroupVersionResource, field string) bool {
@@ -34,6 +37,8 @@ func selectable(gvr schema.GroupVersionResource, field string) bool {
 		return true
 	case "spec.nodeName":
 		return gvr == podsResource
+	case "spec.clusterIP": // the kubelet's Services: those that are not headless
+		return gvr == servicesResource
 	}
 	return false
 }

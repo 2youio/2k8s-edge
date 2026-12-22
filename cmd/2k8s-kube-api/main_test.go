@@ -32,6 +32,7 @@ import (
 	"github.com/2youio/2k8s-edge/internal/apitest"
 	"github.com/2youio/2k8s-edge/internal/controller/nodes"
 	"github.com/2youio/2k8s-edge/internal/hub/hubtest"
+	"github.com/2youio/2k8s-edge/internal/kubeapi/satoken/satokentest"
 	"github.com/2youio/2k8s-edge/internal/tunnel"
 	"github.com/2youio/2k8s-edge/internal/tunnel/tunneltest"
 )
@@ -50,6 +51,8 @@ type edge struct {
 	grants    *apitest.Grants
 	clusterCA *tunneltest.CA
 	edgeCA    *tunneltest.CA // of the local listener
+	issuer    *satokentest.Issuer
+	podToken  string // the answer to a TokenRequest
 	dir       string
 	addr      string // the local listener's
 	args      []string
@@ -68,7 +71,8 @@ func newEdge(t *testing.T) *edge {
 		return r.User != nodeUser || r.Resource == "nodes" && r.Name == "edge-1" || e.grants.Allow(r)
 	}
 	e.api.Put(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "edge-1"}})
-	apiserver := httptest.NewUnstartedServer(e.api)
+	e.issuer = satokentest.New(t)
+	apiserver := httptest.NewUnstartedServer(e.tokens(e.api))
 	apiserver.TLS = &tls.Config{ClientAuth: tls.VerifyClientCertIfGiven, ClientCAs: e.clusterCA.Pool(),
 		Certificates: []tls.Certificate{e.clusterCA.Issue(t, tunneltest.Leaf{CN: "apiserver", DNS: []string{"kubernetes.default.svc"}}).TLS}}
 	apiserver.EnableHTTP2 = true

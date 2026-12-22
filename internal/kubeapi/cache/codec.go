@@ -197,8 +197,11 @@ func partialList(items []runtime.Object, rv string, gv schema.GroupVersion) (*me
 // fieldSet returns obj's selectable fields (see selectable).
 func fieldSet(obj metav1.Object) fields.Set {
 	set := fields.Set{"metadata.name": obj.GetName(), "metadata.namespace": obj.GetNamespace()}
-	if p, ok := obj.(*corev1.Pod); ok {
-		set["spec.nodeName"] = p.Spec.NodeName
+	switch o := obj.(type) {
+	case *corev1.Pod:
+		set["spec.nodeName"] = o.Spec.NodeName
+	case *corev1.Service:
+		set["spec.clusterIP"] = o.Spec.ClusterIP
 	}
 	return set
 }
