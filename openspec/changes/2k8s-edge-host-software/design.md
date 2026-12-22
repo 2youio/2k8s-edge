@@ -1,0 +1,167 @@
+# Design
+
+## Who does it: the node agent
+
+It has all that is needed [v, `internal/agent`]: downloads that go on after a break, sums from the cluster, a state file
+that survives a power cut, and a rollback that needs no core. It runs under systemd, apart from containerd.
+
+A **Job** as for conversions, or the owner's **host step**, would run in the containerd that it replaces, and need the core for
+the way back. It would also need a privileged pod on each node, where the agent needs none.
+
+## 1. The files of a release
+
+| File | When it changes | Restart |
+|---|---|---|
+| `kubelet.service` | after the binaries | the kubelet; containers run on |
+| `2k8s-kube-api.service` | after the binaries | `2k8s-kube-api`: some seconds without the API on the node |
+| `2k8s-kube-api-failed.service` | after the binaries | none, `daemon-reload` only |
+| `join.sh` and its files, new in `/opt/2k8s-edge/share` | after the binaries | none. So each node has a script for its reset, a converted one too |
+
+**Order on a node**: containerd and runc, the kubelet, `2k8s-kube-api`, then the files. The files come last, as only the new
+binary has them. **So a new `2k8s-kube-api` must start with the units of the release before it**: a rule for releases, with a
+test that starts it with the last release's flags.
+
+1. The new `2k8s-kube-api` runs with the old unit and is healthy: a request reaches the apiserver through it [v, as today].
+2. It compares the files on the host with its own. Equal, or no unit among them: written, done.
+3. Else it saves the old ones, notes the step in its state, sets the rollback timer with its own binary, writes the files, and restarts
+   what changed.
+4. Healthy: the timer goes, and only now the node reports the new versions, so the upgrade waits for the files too.
+5. Not healthy: the old files come back, then the old binaries, and the node reports `RolledBack`. The previous release needs no
+   code for this: a switch that was rolled back is in its state file in a form that the first release reads [v, `resume` and `fail`].
+
+A rollback of `2k8s-kube-api` later on, by an upgrade to the older release, puts that release's files back in the same way. Only a
+release from before this change does not: it runs on with the newer units, so those must keep fitting it until no cluster has it.
+
+**Drop-ins of the administrator** stay. A drop-in that repeats `ExecStart=`, as `docs/releases.md` tells for a mirror, hides the
+new unit's flags: part 2 makes that one unnecessary, and the agent says in its condition if a unit has another one.
+
+**Edited unit files** are overwritten, as by a join today. Changes belong into drop-ins.
+
+## 2. Settings and CAs
+
+| On the host | From | Tried before | Restart |
+|---|---|---|---|
+| `HUB_URL` | `node-settings`, `hub-url` | the tunnel is opened once with it | `2k8s-kube-api` |
+| `POD_SIGNER` | `node-settings`, `pod-signer` | no | `2k8s-kube-api` |
+| the mirror (a flag today) | `node-settings`, `releases-url` | no; a failed download says so | `2k8s-kube-api` |
+| `hub-ca.crt` | ConfigMap `2k8s-hub-ca`, which nodes read today [v] | the tunnel is opened once with it | `2k8s-kube-api` |
+| `cluster-ca.crt` | ConfigMap `kube-root-ca.crt`, kept by kube-controller-manager | a request to the apiserver with it | `2k8s-kube-api` |
+| `client-ca.crt` | `kube-system/extension-apiserver-authentication` | that it is a certificate | none: the kubelet reads it again [v, its source] |
+
+- A key that is missing changes nothing: the value of the join stays. So nothing happens on a cluster that does not use this.
+- A value that fails is noted with its hash and not tried again until it changes, as a kubelet config is [v].
+- **CAs must overlap.** First the ConfigMap has the old and the new one, then the servers change, and the old one goes when every
+  node has the new. The node reports the hash of its settings and CAs in an annotation, to count them. A node that was
+  offline all that time cannot come back by itself, and must join again. The docs must say this first.
+- For another `hub-url`, both addresses must work until every node has changed.
+
+## 3. containerd and runc
+
+**What upstream says**
+
+- An upgrade of containerd leaves containers running: its unit has `KillMode=process` [v, docs/ops.md and the unit].
+- 1.7 to 2.3 is a supported direct step; otherwise one minor version at a time, or from one LTS to the next [v, RELEASES.md].
+- A config of version 2 is migrated in memory at the start [v, docs/containerd-2.0.md].
+- For Kubernetes 1.35 to 1.37 it recommends 2.3 [v]. So 2.3 LTS is what a cluster should name first.
+
+**Where they go.** Into folders of their own, `/opt/2k8s-edge/containerd/<version>`, with one link to the current ones. A drop-in of
+`containerd.service` sets `ExecStart` to the link, with the host's own arguments, and puts it first in `PATH`.
+
+- The files of the distribution stay untouched: its package manager sees nothing, and an update of its package does not
+  replace ours. Without the drop-in the host is as before. That is also the way back.
+- `PATH` names the link and not a version: a shim that runs on calls `runc` by that path for as long as its pod lives.
+  A folder that is removed under it would leave pods that nobody can stop.
+- containerd finds its shim through `PATH`, or beside its own binary [v, the source of 2.3.8].
+
+**Before anything stops**, still with the old one at work, a node is refused with a reason if:
+- containerd has containers of others, in another namespace than `k8s.io`;
+- `containerd.service` is missing, or lacks `KillMode=process`: a restart would end every pod;
+- the config names a `runc` or shim by its full path: ours would not be used;
+- the new containerd cannot read the host's config, or makes another cgroup driver of it than the kubelet has;
+- it is a step that upstream does not support, such as 1.7 to 2.4, or to an older minor version.
+
+**The applications are off**: the CRD requires `evictApplications`, so the node is drained and the pods of DaemonSets have left.
+Containers would live through a restart. But pods that start in the old and end in the new major version are what others test
+least. The network's DaemonSets, which tolerate the taint, run on through it.
+
+**The switch**
+
+1. All files are there and checked, containerd's as an archive of which only `containerd`, its shim and `ctr` are unpacked.
+2. The state file has the previous version, or "the host's". Then the link and the drop-in, `daemon-reload`, a restart.
+3. Healthy means more than an open socket, as a broken `runc` would pass that: through the CRI the agent starts and removes one
+   sandbox with the host's network, which needs containerd, the shim, `runc` and the pause image, but no CNI. The image is there, as each pod needed it [i]; without it, the agent reports that and goes back.
+4. Then the kubelet, and the rest as today: Ready, the taint goes, the DaemonSets must be Ready again.
+
+**When the new containerd does not start**, or starts no sandbox in 5 minutes: the link goes back, containerd restarts, and the same
+check runs again. The node reports `RolledBack` with the last lines of containerd's journal, and its group stops. None of this
+needs the core or a running containerd.
+
+**The way back from 2.3 to 1.7** is the weak point. 2.3 migrates its database from version 3 to 4 [v]. 1.7 opens a newer one without
+an error [v, read in its `Init`], but whether it still sees all sandboxes and images is open [?], and upstream promises nothing.
+So this is tried first, before the rest is built: 1.7 to 2.3 and back with pods that stayed. If it fails, the agent keeps a copy
+of the database from before the switch, for a rollback before the taint goes; after that there is no way back to 1.7.
+
+**Downloads**: containerd's archive has 35 MB and runc 11 MB [v, 2.3.8 and 1.5.3 for amd64], beside 60 MB for a kubelet. On a slow
+link that is more than one try of 15 minutes. Each finished file stays, so the next try goes on; `nodeTimeout` must allow for it.
+On the disk, two versions need about 180 MB.
+
+**runc** is linked with libseccomp, under the LGPL: who publishes it must publish that source too. Upstream does [v], so our release
+takes both.
+
+### What can be used of the conversion
+
+| Of `convert.sh` | Use |
+|---|---|
+| the check for containers of others | the same rule, in the agent |
+| `drivers`: the cgroup driver as containerd itself sees it, from `config dump` | the same; tried with 1.7, 2.0 and 2.2 [v] |
+| writing beside, `sync`, renaming; both states kept until the end | the agent does so already |
+| the tests with a power cut at each command | the idea: an agent that ends at each of its writes |
+| `with_driver`, which changes the config | not needed: we do not write the config |
+
+The code itself stays in the script. It runs where no agent is.
+
+**A revert to KubeEdge, and `join.sh reset`**, must take the drop-in away and start the host's containerd *before* they delete
+`/opt/2k8s-edge`. Else the host has no containerd at all. This belongs to the first commit of part 3, not to a later one.
+
+**A conversion** leaves containerd's version alone, as today. The next upgrade can name one. A conversion to a kubelet that needs a newer
+containerd than the host has is refused before `edgecore` stops.
+
+## Nodes that cannot do it yet
+
+An older agent would ignore the new versions and report the target as reached in part. So the node reports what its agent can do, and an
+upgrade that names containerd leaves the others in `status.pending` with the reason. **The first use therefore takes two
+upgrades**: one for `2k8s-kube-api`, one for containerd. Extra lines in the sums do no harm to older agents [v, `parseSums`].
+
+## Offline, and a reboot half way
+
+| When | What happens |
+|---|---|
+| offline before the start | the node is pending, as today |
+| the link breaks during the downloads | nothing has changed yet; they go on later |
+| the link breaks after them | the agent ends the switch by itself, or goes back. For files and settings "healthy" needs the apiserver, so a long break ends in a rollback: the safe side |
+| power cut before the link is set | the old one starts; the agent begins again |
+| power cut after it | the new one starts at boot. The agent finds the note in its state and undoes the switch, as for the kubelet today, then tries again |
+| the new containerd does not start at boot | the same: the agent needs no containerd to start [v, its unit] |
+| power cut while files are written | each is written whole or not at all; the note says which set to restore |
+| settings while offline | the node keeps what it has |
+
+## Security
+
+| Who | Can | Kept by |
+|---|---|---|
+| a changed release or mirror | nothing: a node runs only what matches the cluster's sums | as today; the files are inside a binary with a sum |
+| may write `node-settings` | send nodes to another hub: a loss of service, but no trust, as the CAs are elsewhere | the cluster's RBAC |
+| **the hub, taken over** | not give nodes a client CA or cluster CA of its own | nodes read these two from where Kubernetes itself publishes them, never from a copy by the hub |
+| an edge node | read public certificates and settings, no more than its files have today | one Role with names |
+
+The third row matters most: with a client CA of its own, the hub would be root on every edge node through the kubelets. The hub may
+create ConfigMaps in `2k8s-edge` [v, `deploy/hub/rbac.yaml`], so the release's manifest makes `node-settings`, empty: then it cannot
+be created again, and the hub has no right to change it.
+
+## Rejected
+
+- **Files as an artefact of their own**: one more download and sum, and a pair that can be mixed up.
+- **Packages of the distribution** for containerd: other versions on each system, no sums from the cluster, no way back.
+- **containerd over the host's files** in `/usr/bin`: the package manager would put its own back at any time.
+- **Always the containerd that fits the release**: hosts have their own, and their owners may want to keep it.
+- **`node.env` as a whole from the cluster**: half of it belongs to the node.

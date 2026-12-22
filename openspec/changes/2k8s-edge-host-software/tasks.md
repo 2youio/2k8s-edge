@@ -1,0 +1,25 @@
+# Tasks
+
+Part 2 goes on after 2.1 only when its result has been looked at.
+
+## 1. The files of a release
+
+- [ ] 1.1 `deploy/node` embedded into `2k8s-kube-api`; written, checked and rolled back by the agent; `/opt/2k8s-edge/share`
+- [ ] 1.2 The versions are reported only after the files; a drop-in with its own `ExecStart=` is named in the condition
+- [ ] 1.3 Test: a new `2k8s-kube-api` starts with the last release's units; an agent that ends at each of its writes
+- [ ] 1.4 Cluster test: a release with another unit, and one whose unit does not work
+
+## 2. containerd and runc
+
+- [ ] 2.1 First, by hand in a throwaway cluster of CI: 1.7 to 2.3 and back, with pods that stayed
+- [ ] 2.2 `join.sh reset` and `convert.sh revert` give the host its own containerd back
+- [ ] 2.3 Release workflow: upstream's files with their signatures checked, sums, licenses, libseccomp's source
+- [ ] 2.4 The agent: refusals, switch, sandbox as the health check, rollback
+- [ ] 2.5 `spec.versions.containerd` and `runc`, only with `evictApplications`; nodes with an older agent are pending
+- [ ] 2.6 Cluster test: a good version, one that does not start, a `runc` that does not work, a reboot half way, a revert to KubeEdge
+
+## 3. Settings and CAs
+
+- [ ] 3.1 ConfigMap `node-settings` in the manifest, the nodes' Role; tried first, applied, rolled back, reported
+- [ ] 3.2 CAs with an overlap; docs with the order of a change, and what becomes of offline nodes
+- [ ] 3.3 Cluster test: another hub address, one that does not work, a new hub CA
