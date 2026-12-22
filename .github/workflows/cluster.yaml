@@ -15,9 +15,10 @@ concurrency: # a new push to a pull request ends the run of the last one
 
 jobs:
   cluster:
-    name: ${{ matrix.distribution }} ${{ matrix.kubernetes }}${{ matrix.conformance && ', conformance' || '' }}
+    name: ${{ matrix.distribution }} ${{ matrix.kubernetes }}${{ matrix.conformance && ', conformance' || '' }}${{ matrix.sites && ', sites' || '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 75
+    continue-on-error: ${{ matrix.distribution == 'microk8s' }} # nobody has seen it pass yet
     strategy:
       fail-fast: false
       matrix:
@@ -26,6 +27,8 @@ jobs:
         conformance: [false]
         include:
           - {distribution: kind, kubernetes: '1.37', conformance: true}
+          - {distribution: kind, kubernetes: '1.37', conformance: false, sites: true} # adds the sites to that job, makes no other
+          - {distribution: microk8s, kubernetes: '1.35'}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -40,7 +43,7 @@ jobs:
           echo 'aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d  kind' | sha256sum -c
           sudo install kind /usr/local/bin/kind
           rm kind
-      - run: tests/cluster/run.sh ${{ matrix.conformance && '--keep' || '' }} ${{ matrix.distribution }} ${{ matrix.kubernetes }}
+      - run: tests/cluster/run.sh ${{ matrix.conformance && '--keep' || '' }} ${{ matrix.sites && '--sites' || '' }} ${{ matrix.distribution }} ${{ matrix.kubernetes }}
         timeout-minutes: 30
         env:
           LOGS: ${{ runner.temp }}/cluster-logs

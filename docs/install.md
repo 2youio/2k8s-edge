@@ -33,6 +33,8 @@ install -m 0644 presets/microk8s/egress-selector.yaml /var/snap/microk8s/common/
 snap restart microk8s.daemon-kubelite
 ```
 
+It gives nodes no podCIDRs: set `--default-pod-cidr`, below, or the ranges of `Site`s.
+
 With an egress selector the apiserver reaches **all** kubelets, webhooks and aggregated APIs through the
 hub on its host. Until the hub runs there, `kubectl logs` and `exec` do not work on any node. Webhooks
 with `failurePolicy: Fail` must leave out the namespace `2k8s-edge`.

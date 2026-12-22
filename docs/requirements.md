@@ -2,7 +2,7 @@
 
 Any Kubernetes that passes the conformance tests, of the minor versions 1.35 to 1.37 for now. The
 hubs must run where edge nodes can reach one TCP port of theirs, 10443. CI tests kubeadm (kind) and
-k3s; MicroK8s has a preset, which no test covers yet.
+k3s; MicroK8s has a preset, whose test may still fail.
 
 ## Control plane
 

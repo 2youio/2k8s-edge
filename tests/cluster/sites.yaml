@@ -1,0 +1,29 @@
+# What run.sh --sites runs on edge nodes of two sites and one in none: a pod on each node.
+apiVersion: v1
+kind: Service
+metadata:
+  name: everywhere
+spec:
+  selector:
+    app: everywhere
+  ports:
+    - port: 80
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: everywhere
+spec:
+  selector:
+    matchLabels: {app: everywhere}
+  template:
+    metadata:
+      labels: {app: everywhere}
+    spec:
+      nodeSelector: {node-role.kubernetes.io/edge: ""}
+      tolerations: [{key: node-role.kubernetes.io/edge, operator: Exists}]
+      terminationGracePeriodSeconds: 1
+      containers:
+        - name: everywhere
+          image: docker.io/library/nginx:1.29-alpine
+          ports: [{containerPort: 80}]

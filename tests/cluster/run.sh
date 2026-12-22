@@ -7,16 +7,21 @@ cd "$(dirname "$0")/../.."
 here=tests/cluster
 
 usage() {
-    echo "usage: $here/run.sh [--keep] kind|k3s <Kubernetes minor version, such as 1.37>" >&2
+    echo "usage: $here/run.sh [--keep] [--sites] kind|k3s|microk8s <Kubernetes minor version, such as 1.37>" >&2
     echo "       $here/run.sh clean" >&2
     exit 2
 }
 
 keep=
-if [ "${1:-}" = --keep ]; then
-    keep=yes
+sites=
+while :; do
+    case ${1:-} in
+    --keep) keep=yes ;;
+    --sites) sites=yes ;; # two more edge nodes
+    *) break ;;
+    esac
     shift
-fi
+done
 name=2k8s-edge-test
 edge_net=$name-edge
 edge=$name-edge
@@ -25,7 +30,7 @@ curl_image=docker.io/curlimages/curl:8.24.0
 nginx_image=docker.io/library/nginx:1.29-alpine
 
 clean() {
-    docker rm -fv "$edge" "$gateway" "$name-k3s" >/dev/null 2>&1 || :
+    docker rm -fv "$edge" "$edge-2" "$edge-3" "$gateway" "$name-k3s" >/dev/null 2>&1 || :
     if command -v kind >/dev/null; then
         kind delete cluster --name "$name" >/dev/null 2>&1 || :
     fi
@@ -54,10 +59,11 @@ case $2 in
     ;;
 *) usage ;;
 esac
+site_labels() { echo "topology.2you.io/site=$1,topology.kubernetes.io/zone=$1"; }
 case $distribution in
 kind)
     core=$name-control-plane
-    labels=topology.2you.io/site=site-1,topology.kubernetes.io/zone=site-1
+    labels=$(site_labels site-1)
     core_net=kind # it makes this one itself
     preset=kubeadm
     ;;
@@ -67,8 +73,19 @@ k3s)
     core_net=$name-core
     preset=k3s
     ;;
+microk8s) # a snap, so not in Docker but on this host, which it changes for good
+    [ "${GITHUB_ACTIONS:-}" = true ] || {
+        echo "microk8s is installed on the host itself: only on a runner of GitHub Actions" >&2
+        exit 2
+    }
+    core=
+    labels=
+    core_net=$name-core
+    preset=microk8s
+    ;;
 *) usage ;;
 esac
+[ -z "$sites" ] || labels=$(site_labels site-1)
 
 logs=${LOGS:-$PWD/dist/cluster-logs}
 work=$(mktemp -d)
@@ -99,6 +116,8 @@ wait_for() {
 }
 
 on_edge() { docker exec "$edge" "$@"; }
+# ipam <network> Gateway|Subnet
+ipam() { docker network inspect -f "{{(index .IPAM.Config 0).$2}}" "$1"; }
 
 # save <name> <command>... keeps the command's output with the logs.
 save() {
@@ -120,14 +139,20 @@ collect() {
     if [ "$distribution" = kind ]; then
         save control-plane docker exec "$core" sh -c 'tail -n +1 /var/log/pods/kube-system_kube-*/*/*.log /var/log/pods/2k8s-edge_*/*/*.log'
         save core-nft docker exec "$core" nft list ruleset
+    elif [ "$distribution" = microk8s ]; then
+        save microk8s sudo journalctl --no-pager -u snap.microk8s.daemon-kubelite
+        save core-pods sudo sh -c 'tail -n +1 /var/log/pods/2k8s-edge_*/*/*.log'
     else
         save k3s docker logs "$core"
         # kubectl logs needs the hub here.
         save core-pods docker exec "$core" sh -c 'tail -n +1 /var/log/pods/*/*/*.log'
     fi
-    save edge-journal on_edge journalctl --no-pager
-    save edge-host on_edge sh -c 'ip addr; ip route; iptables-save; cat /etc/cni/net.d/*; crictl ps -a; systemctl --failed'
-    save edge-pods on_edge sh -c 'tail -n +1 /var/log/pods/*/*/*.log'
+    for host in "$edge" "$edge-2" "$edge-3"; do
+        docker inspect "$host" >/dev/null 2>&1 || continue
+        save "$host-journal" docker exec "$host" journalctl --no-pager --merge # after a restart it has another machine ID
+        save "$host" docker exec "$host" sh -c 'ip addr; ip route; iptables-save; cat /etc/cni/net.d/*; crictl ps -a; systemctl --failed'
+        save "$host-pods" docker exec "$host" sh -c 'tail -n +1 /var/log/pods/*/*/*.log'
+    done
     save gateway docker logs "$gateway"
 }
 
@@ -163,6 +188,7 @@ go run ./hack/manifests $version docker.io/library/2k8s-hub:test
 
 step "a $distribution cluster"
 clean
+[ "$distribution" = kind ] || docker network create "$core_net" >/dev/null
 if [ "$distribution" = kind ]; then
     # Without kind's CNI, which stops when it cannot make a route to a node's InternalIP. The one
     # core node gets the config that it would have written.
@@ -181,8 +207,26 @@ if [ "$distribution" = kind ]; then
   {"type": "portmap", "capabilities": {"portMappings": true}}]}
 END
     wait_for 180 kubectl wait --for=condition=Ready "node/$core" --timeout=5s
+elif [ "$distribution" = microk8s ]; then
+    core=$(ipam "$core_net" Gateway) # this host
+    sudo snap install microk8s --classic --channel="$2/stable"
+    sudo microk8s status --wait-ready --timeout 300 >/dev/null
+    # As docs/install.md has it for MicroK8s.
+    sudo microk8s enable rbac
+    api_args=/var/snap/microk8s/current/args/kube-apiserver
+    grep '^--' deploy/presets/microk8s/apiserver-args | while IFS= read -r arg; do
+        sudo sed -i "/^${arg%%=*}[= ]/d" $api_args
+        echo "$arg" | sudo tee -a $api_args >/dev/null
+    done
+    sudo install -d -o 65532 -g 65532 -m 0700 /var/snap/microk8s/common/2k8s-hub
+    sudo install -m 0644 deploy/presets/microk8s/egress-selector.yaml /var/snap/microk8s/common/2k8s-hub.yaml
+    sudo snap restart microk8s.daemon-kubelite
+    sudo microk8s status --wait-ready --timeout 300 >/dev/null
+    # shellcheck disable=SC2024 # the file is this user's
+    sudo microk8s config >"$KUBECONFIG"
+    docker save 2k8s-hub:test | sudo microk8s ctr image import - >/dev/null
+    wait_for 180 kubectl wait --for=condition=Ready nodes --all --timeout=5s
 else
-    docker network create "$core_net" >/dev/null
     # As docs/install.md has it for k3s.
     conf=$work/etc/rancher/k3s
     mkdir -p "$conf/config.yaml.d"
@@ -203,6 +247,10 @@ fi
 
 step "install"
 kubectl apply -f "dist/2k8s-edge-$preset.yaml"
+if [ "$distribution" = microk8s ]; then # its kube-controller-manager gives no podCIDRs
+    kubectl -n 2k8s-edge patch daemonset 2k8s-hub --type=json \
+        -p '[{"op": "add", "path": "/spec/template/spec/containers/0/args/-", "value": "--default-pod-cidr=10.200.0.0/16"}]'
+fi
 kubectl -n 2k8s-edge create configmap 2k8s-hub-settings --from-literal=tunnel-names="$gateway"
 # Runner disks are full and have swap; the edge's host is a container.
 {
@@ -236,18 +284,43 @@ docker create --name "$gateway" --network "$edge_net" "$nginx_image" >/dev/null
 docker cp -q "$work/nginx.conf" "$gateway:/etc/nginx/nginx.conf"
 docker network connect "$core_net" "$gateway"
 docker start "$gateway" >/dev/null
-docker run -d -t --name "$edge" --hostname edge-1 --network "$edge_net" --privileged \
-    --security-opt seccomp=unconfined --security-opt apparmor=unconfined --cgroupns=private \
-    --tmpfs /tmp --tmpfs /run --volume /var --volume /lib/modules:/lib/modules:ro "$node_image" >/dev/null
-wait_for 60 on_edge systemctl is-active containerd
-# kind prepares the kubelet's cgroup in its own unit of the kubelet. It works only while no
-# "docker exec" runs, so not while join.sh waits.
-on_edge sh -c 'rm -rf /etc/systemd/system/kubelet.service.d
-printf "[Service]\nType=oneshot\nRemainAfterExit=yes\nRestart=on-failure\nRestartSec=1\nExecStart=/kind/bin/create-kubelet-cgroup-v2.sh\n" >/etc/systemd/system/cgroup.service
+if [ "$distribution" = microk8s ]; then # Docker keeps the networks apart, but not this host from them
+    subnet=$(ipam "$edge_net" Subnet)
+    sudo iptables -I OUTPUT -d "$subnet" -j REJECT
+    sudo iptables -I INPUT -s "$subnet" -j REJECT
+fi
+
+# start_host <container> <hostname> starts a host for an edge node. kind prepares the kubelet's
+# cgroup in its own unit of the kubelet. It works only while no "docker exec" runs, so it is tried
+# again, and not while join.sh waits.
+start_host() {
+    docker run -d -t --name "$1" --hostname "$2" --network "$edge_net" --privileged \
+        --security-opt seccomp=unconfined --security-opt apparmor=unconfined --cgroupns=private \
+        --tmpfs /tmp --tmpfs /run --volume /var --volume /lib/modules:/lib/modules:ro "$node_image" >/dev/null
+    wait_for 60 docker exec "$1" systemctl is-active containerd
+    docker exec -i "$1" sh -c 'cat >/etc/systemd/system/cgroup.service' <<END
+[Unit]
+Before=kubelet.service
+StartLimitIntervalSec=0
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+Restart=on-failure
+RestartSec=1
+ExecStart=/kind/bin/create-kubelet-cgroup-v2.sh
+[Install]
+WantedBy=multi-user.target
+END
+    docker exec "$1" sh -c 'rm -rf /etc/systemd/system/kubelet.service.d
+mkdir -p /var/log/journal
+systemctl restart systemd-journald
 systemctl daemon-reload
+systemctl enable --quiet cgroup.service
 systemctl start --no-block cgroup.service'
-sleep 3
-wait_for 60 on_edge systemctl is-active cgroup.service
+    sleep 3
+    wait_for 60 docker exec "$1" systemctl is-active cgroup.service
+}
+start_host "$edge" edge-1
 
 step "join"
 mkdir "$work/join"
@@ -257,13 +330,16 @@ cp "dist/2k8s-kube-api-$version-linux-$arch" "$work/join/2k8s-kube-api"
 kubectl -n kube-system get configmap kube-root-ca.crt -o 'jsonpath={.data.ca\.crt}' >"$work/join/cluster-ca.crt"
 kubectl -n kube-system get configmap extension-apiserver-authentication -o 'jsonpath={.data.client-ca-file}' >"$work/join/client-ca.crt"
 kubectl -n 2k8s-edge get configmap 2k8s-hub-ca -o 'jsonpath={.data.ca\.crt}' >"$work/join/hub-ca.crt"
-docker cp -q "$work/join" "$edge:/root/join"
 random() { od -An -N"$1" -tx1 /dev/urandom | tr -d ' \n'; }
-token_id=$(random 3)
-token_secret=$(random 8)
-in_an_hour=$(($(date +%s) + 3600))
-expiration=$(date -u -d "@$in_an_hour" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -r "$in_an_hour" +%Y-%m-%dT%H:%M:%SZ)
-kubectl apply -f - <<END
+
+# join_node <container> <node> <labels> joins the host with a token of its own.
+join_node() {
+    docker cp -q "$work/join" "$1:/root/join"
+    token_id=$(random 3)
+    token_secret=$(random 8)
+    in_an_hour=$(($(date +%s) + 3600))
+    expiration=$(date -u -d "@$in_an_hour" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -r "$in_an_hour" +%Y-%m-%dT%H:%M:%SZ)
+    kubectl apply -f - <<END
 apiVersion: v1
 kind: Secret
 metadata:
@@ -277,12 +353,14 @@ stringData:
   auth-extra-groups: system:bootstrappers:2k8s-edge
   expiration: "$expiration"
 END
-echo "$token_id.$token_secret" | docker exec -i "$edge" sh /root/join/join.sh NODE_NAME=edge-1 \
-    "HUB_URL=wss://$gateway:10443/tunnel" HUB_CA=/root/join/hub-ca.crt \
-    CLUSTER_CA=/root/join/cluster-ca.crt CLIENT_CA=/root/join/client-ca.crt \
-    KUBELET=/usr/bin/kubelet KUBE_API=/root/join/2k8s-kube-api TOKEN_FILE=- "NODE_LABELS=$labels"
-wait_for 300 kubectl wait --for=condition=Ready node/edge-1 --timeout=5s
-wait_for 60 kubectl wait --for=condition=EdgeConnected node/edge-1 --timeout=5s
+    echo "$token_id.$token_secret" | docker exec -i "$1" sh /root/join/join.sh NODE_NAME="$2" \
+        "HUB_URL=wss://$gateway:10443/tunnel" HUB_CA=/root/join/hub-ca.crt \
+        CLUSTER_CA=/root/join/cluster-ca.crt CLIENT_CA=/root/join/client-ca.crt \
+        KUBELET=/usr/bin/kubelet KUBE_API=/root/join/2k8s-kube-api TOKEN_FILE=- "NODE_LABELS=$3"
+    wait_for 300 kubectl wait --for=condition=Ready "node/$2" --timeout=5s
+    wait_for 60 kubectl wait --for=condition=EdgeConnected "node/$2" --timeout=5s
+}
+join_node "$edge" edge-1 "$labels"
 for ds in cni-edge kube-proxy-edge coredns-edge; do
     kubectl -n kube-system rollout status "daemonset/$ds" --timeout=180s
 done
@@ -290,13 +368,20 @@ kubectl get nodes -o wide
 
 step "no other way between the core and the edge"
 edge_ip=$(docker inspect -f "{{(index .NetworkSettings.Networks \"$edge_net\").IPAddress}}" "$edge")
-core_ip=$(docker inspect -f "{{(index .NetworkSettings.Networks \"$core_net\").IPAddress}}" "$core")
+if [ "$distribution" = microk8s ]; then
+    core_api=$(ipam "$edge_net" Gateway):16443 # this host
+    if curl -sk -m 5 -o /dev/null "https://$edge_ip:10250/"; then
+        fail "the core's host reaches the kubelet at $edge_ip"
+    fi
+else
+    core_api=$(docker inspect -f "{{(index .NetworkSettings.Networks \"$core_net\").IPAddress}}" "$core"):6443
+fi
 on_edge curl -sk -o /dev/null "https://$edge_ip:10250/" || fail "the kubelet does not listen at $edge_ip"
 if docker run --rm --network "$core_net" "$curl_image" -sk -m 5 -o /dev/null "https://$edge_ip:10250/"; then
     fail "the core's network reaches the kubelet at $edge_ip"
 fi
-if on_edge curl -sk -m 5 -o /dev/null "https://$core_ip:6443/"; then
-    fail "the edge reaches the apiserver at $core_ip"
+if on_edge curl -sk -m 5 -o /dev/null "https://$core_api/"; then
+    fail "the edge reaches the apiserver at $core_api"
 fi
 if [ "$distribution" = kind ]; then
     virtual=$(kubectl get node edge-1 -o 'jsonpath={.metadata.labels.edge\.2you\.io\.node-restriction\.kubernetes\.io/virtual-ip}')
@@ -333,22 +418,50 @@ for check in KubeletAccess NodeCertificates Authorization; do
     wait_for 180 kubectl -n 2k8s-edge wait --for="condition=edge.2you.io/$check" pod -l app.kubernetes.io/name=2k8s-hub --timeout=5s
 done
 
-step "reads during an outage"
-kubectl create token reader --duration=2h | docker exec -i "$edge" sh -c 'umask 077; cat >/root/token'
-kubectl -n 2k8s-edge get configmap 2k8s-kube-api-ca -o 'jsonpath={.data.ca\.crt}' | docker exec -i "$edge" sh -c 'cat >/root/api-ca.crt'
-# read_config reads a ConfigMap at the node's API as the ServiceAccount reader.
-read_config() {
+step "a restart of the kubelet"
+containers() { on_edge crictl ps -q --no-trunc | sort; }
+kubelet_healthy() { on_edge curl -fsS -m 5 -o /dev/null http://127.0.0.1:10248/healthz; }
+# keeps_containers <service>... restarts the services, and gives the kubelet time to look at every pod.
+keeps_containers() {
+    containers >"$work/before"
+    on_edge systemctl restart "$@"
+    wait_for 60 kubelet_healthy
+    sleep 40
+    containers >"$work/after"
+    diff "$work/before" "$work/after" || fail "a restart of $* changed containers"
+    echo "a restart of $* left all $(wc -l <"$work/after") containers as they were"
+}
+keeps_containers kubelet.service
+
+step "an outage"
+pod_uids() { kubectl get pods -l app=test -o 'jsonpath={range .items[*]}{.metadata.name}={.metadata.uid} {end}'; }
+uids=$(pod_uids)
+no_limit() {
+    [ -z "$(kubectl get pod web -o 'jsonpath={.spec.tolerations[*].tolerationSeconds}')" ]
+}
+wait_for 60 no_limit # else the core evicts the pods in a long outage
+# give_token <container> gives the host the token of the ServiceAccount reader.
+give_token() {
+    kubectl create token reader --duration=2h | docker exec -i "$1" sh -c 'umask 077; cat >/root/token'
+    kubectl -n 2k8s-edge get configmap 2k8s-kube-api-ca -o 'jsonpath={.data.ca\.crt}' | docker exec -i "$1" sh -c 'cat >/root/api-ca.crt'
+}
+give_token "$edge"
+# read_api <container> <path> reads the node's API as the ServiceAccount reader.
+read_api() {
     # shellcheck disable=SC2016 # expanded on the edge
-    on_edge sh -c 'curl -fsS -m 20 --cacert /root/api-ca.crt -H "Authorization: Bearer $(cat /root/token)" \
-        https://127.0.0.1:10550/api/v1/namespaces/default/configmaps/test' | grep -q '"greeting": *"hello"'
+    docker exec "$1" sh -c 'curl -fsS -m 20 --cacert /root/api-ca.crt \
+        -H "Authorization: Bearer $(cat /root/token)" "https://127.0.0.1:10550$1"' sh "$2"
+}
+read_config() {
+    read_api "$edge" /api/v1/namespaces/default/configmaps/test | grep -q '"greeting": *"hello"'
 }
 read_node() {
     on_edge curl -fsS -m 20 --cacert /root/api-ca.crt --cert /var/lib/kubelet/pki/kubelet-client-current.pem \
         https://127.0.0.1:10550/api/v1/nodes/edge-1 | grep -q '"name": *"edge-1"'
 }
+container() { on_edge crictl ps -q --no-trunc --name "^$1\$"; }
 offline_web() {
-    # shellcheck disable=SC2016 # expanded on the edge
-    on_edge sh -c 'crictl exec "$(crictl ps -q --name "^client$")" curl -fsS -m 5 http://web.default.svc.cluster.local/' | grep -q nginx
+    on_edge crictl exec "$(container client)" curl -fsS -m 5 http://web.default.svc.cluster.local/ | grep -q nginx
 }
 wait_for 60 read_config
 wait_for 60 read_node
@@ -356,18 +469,73 @@ docker pause "$gateway" >/dev/null # what is sent vanishes, as on a broken link
 wait_for 180 read_config
 wait_for 60 read_node
 wait_for 60 offline_web
-on_edge systemctl restart 2k8s-kube-api.service kubelet.service # from the disk
+keeps_containers 2k8s-kube-api.service kubelet.service # which now start from the disk
 wait_for 120 read_config
 wait_for 60 read_node
 wait_for 60 offline_web
+
+step "a container dies during the outage"
+# started_again <name>... : the containers run, and are not those in $work/before.
+started_again() {
+    for c in "$@"; do
+        id=$(container "$c")
+        [ -n "$id" ] && ! grep -q "$id" "$work/before" || return 1
+    done
+}
+containers >"$work/before"
+on_edge crictl stop --timeout 0 "$(container web)"
+wait_for 60 started_again web
+wait_for 60 offline_web
+
+step "the edge's host restarts during the outage"
+containers >"$work/before"
+docker restart "$edge" >/dev/null
+sleep 10 # for cgroup.service
+wait_for 300 started_again web client ticker
+wait_for 120 read_config
+wait_for 60 read_node
+wait_for 120 offline_web
 
 step "reconnect"
 docker unpause "$gateway" >/dev/null
 wait_for 180 get_web
 wait_for 120 kubectl wait --for=condition=EdgeConnected node/edge-1 --timeout=5s
 wait_for 180 kubectl wait --for=condition=Ready node/edge-1 --timeout=5s
-restarts=$(kubectl get pods -l app=test -o 'jsonpath={.items[*].status.containerStatuses[*].restartCount}')
-[ "$restarts" = "0 0 0" ] || fail "the outage restarted pods: $restarts"
+wait_for 120 kubectl wait --for=condition=Ready pod -l app=test --timeout=5s
+kubectl exec web -- true
+kubectl logs --tail=1 ticker | grep -q '^tick' || fail "no logs after the outage"
+[ "$(pod_uids)" = "$uids" ] || fail "the outage replaced pods: $uids became $(pod_uids)"
+
+if [ -n "$sites" ]; then
+    step "two sites, and a node in none"
+    start_host "$edge-2" edge-2
+    start_host "$edge-3" edge-3
+    join_node "$edge-2" edge-2 "$(site_labels site-2)"
+    join_node "$edge-3" edge-3 ''
+    site_status() { [ "$(kubectl get site "$1" -o 'jsonpath={.status.nodes} {.status.connectedTunnels}')" = "1 1" ]; }
+    wait_for 90 site_status site-1
+    wait_for 90 site_status site-2 # made by the hub
+    kubectl apply -f $here/sites.yaml
+    kubectl rollout status daemonset/everywhere --timeout=180s
+    # shows <container> <nodes>: these have the endpoints that the node's API shows.
+    shows() {
+        got=$(read_api "$1" '/apis/discovery.k8s.io/v1/namespaces/default/endpointslices?labelSelector=kubernetes.io/service-name%3Deverywhere' |
+            grep -o '"nodeName": *"[^"]*"' | cut -d'"' -f4 | sort -u | xargs)
+        echo "$1 shows endpoints on: $got"
+        [ "$got" = "$2" ]
+    }
+    give_token "$edge-2"
+    give_token "$edge-3"
+    wait_for 90 shows "$edge" "edge-1"
+    wait_for 90 shows "$edge-2" "edge-2"
+    wait_for 90 shows "$edge-3" "edge-1 edge-2 edge-3"
+    # Pods of other nodes cannot be reached, so one endpoint too many would show here.
+    only_own() {
+        kubectl exec client -- sh -c 'for i in 1 2 3 4 5 6 7 8 9 10; do
+            curl -fsS -m 5 -o /dev/null http://everywhere.default.svc.cluster.local/ || exit 1; done'
+    }
+    wait_for 90 only_own
+fi
 
 if [ -n "$keep" ]; then
     echo "=== passed, without the removal: $distribution $2"
@@ -375,6 +543,11 @@ if [ -n "$keep" ]; then
 fi
 
 step "removal"
+if [ -n "$sites" ]; then
+    kubectl delete -f $here/sites.yaml --wait=false
+    kubectl delete node edge-2 edge-3
+    docker rm -fv "$edge-2" "$edge-3" >/dev/null
+fi
 kubectl delete -f $here/workload.yaml --wait=false
 on_edge sh /root/join/join.sh reset
 kubectl delete node edge-1
