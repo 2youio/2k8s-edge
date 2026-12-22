@@ -44,7 +44,7 @@ type Config struct {
 	Offline func() bool
 	// NonResource, if set, answers paths that name no resource (discovery,
 	// /version, OpenAPI); nil passes them through.
-	NonResource http.Handler
+	NonResource func(http.ResponseWriter, *http.Request, Caller)
 	// Filter, if set, rewrites each object on its way to a client (S6).
 	// Objects are shared: it must return a copy to change one.
 	Filter func(Identity, schema.GroupVersionResource, runtime.Object) runtime.Object
@@ -194,14 +194,15 @@ func (c *Cache) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeStatus(w, r, err)
 		return
 	}
-	if _, _, ok := splitPath(r.URL.Path); !ok && c.cfg.NonResource != nil {
-		c.cfg.NonResource.ServeHTTP(w, r)
-		return
-	}
+	_, _, isResource := splitPath(r.URL.Path)
 	req, ok := parseRequest(r)
 	switch {
-	case !ok || impersonating(r.Header) || cl.expired(c.now()):
+	case impersonating(r.Header) || cl.expired(c.now()):
 		// Expired by this clock: the apiserver's decides.
+		c.passthrough(w, r, cl)
+	case !isResource && c.cfg.NonResource != nil:
+		c.cfg.NonResource(w, r, caller{c, cl})
+	case !ok:
 		c.passthrough(w, r, cl)
 	case req.verb == verbWatch:
 		c.serveWatch(w, r, cl, req)
@@ -244,7 +245,8 @@ func (c *Cache) send(cl *client, r *http.Request) (*http.Response, error) {
 	}
 	c.slowUntil.Store(0)
 	// The apiserver authenticates before it authorizes or looks anything up.
-	if code := resp.StatusCode; code/100 == 2 || code == http.StatusForbidden || code == http.StatusNotFound {
+	switch code := resp.StatusCode; {
+	case code/100 == 2, code == http.StatusNotModified, code == http.StatusForbidden, code == http.StatusNotFound:
 		c.accepted(cl)
 	}
 	return resp, nil

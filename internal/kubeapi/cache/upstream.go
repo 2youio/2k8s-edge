@@ -90,13 +90,34 @@ func (c *Cache) patience(background bool) time.Duration {
 // upstream gets sel with cl's credentials. Failing to reach the apiserver in
 // time (see patience) is errOffline, answers other than 200 API errors.
 func (c *Cache) upstream(ctx context.Context, cl *client, sel selector, q url.Values, background bool) (*http.Response, error) {
+	h := http.Header{"Accept": {mediaJSON}}
+	if builtinResources[sel.gvr()] {
+		h.Set("Accept", storageAccept)
+	}
+	resp, err := c.get(ctx, cl, sel.path(), q, h, background)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		defer resp.Body.Close()
+		if resp.StatusCode == http.StatusUnauthorized {
+			c.refused(cl)
+		}
+		return nil, statusError(resp)
+	}
+	return resp, nil
+}
+
+// get gets path, escaped, with cl's credentials. Any answer is a response; failing to
+// reach the apiserver in time is errOffline.
+func (c *Cache) get(ctx context.Context, cl *client, path string, q url.Values, h http.Header, background bool) (*http.Response, error) {
 	if c.offline() {
 		return nil, errOffline{errors.New("tunnel down")}
 	}
 	if !background && time.Now().UnixNano() < c.slowUntil.Load() {
 		return nil, errOffline{errors.New("timed out a moment ago")}
 	}
-	u := c.cfg.Server.JoinPath(sel.path())
+	u := c.cfg.Server.JoinPath(path)
 	u.RawQuery = q.Encode()
 	ctx, cancel := context.WithCancel(ctx)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
@@ -104,10 +125,7 @@ func (c *Cache) upstream(ctx context.Context, cl *client, sel selector, q url.Va
 		cancel()
 		return nil, err
 	}
-	req.Header.Set("Accept", mediaJSON)
-	if builtinResources[sel.gvr()] {
-		req.Header.Set("Accept", storageAccept)
-	}
+	req.Header = h
 	req.Header.Set("User-Agent", userAgent)
 	patience := c.patience(background)
 	timer := time.AfterFunc(patience, func() {
@@ -123,13 +141,6 @@ func (c *Cache) upstream(ctx context.Context, cl *client, sel selector, q url.Va
 		return nil, errOffline{err}
 	}
 	resp.Body = &timedBody{ReadCloser: resp.Body, timer: timer, patience: patience, cancel: cancel}
-	if resp.StatusCode != http.StatusOK {
-		defer resp.Body.Close()
-		if resp.StatusCode == http.StatusUnauthorized {
-			c.refused(cl)
-		}
-		return nil, statusError(resp)
-	}
 	return resp, nil
 }
 

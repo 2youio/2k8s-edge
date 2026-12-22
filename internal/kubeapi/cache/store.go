@@ -49,6 +49,15 @@ func crash(path string) func(any) {
 	}
 }
 
+// View runs fn in a read transaction, for other packages' own top-level buckets.
+func (s *Store) View(fn func(*bolt.Tx) error) error { return s.view(fn) }
+
+// Update is View's write transaction.
+func (s *Store) Update(fn func(*bolt.Tx) error) error { return s.update(fn) }
+
+// Ping returns an error if the store cannot be read.
+func (s *Store) Ping() error { return s.view(func(*bolt.Tx) error { return nil }) }
+
 func (s *Store) view(fn func(*bolt.Tx) error) error { return s.run(s.db.View, fn) }
 
 func (s *Store) update(fn func(*bolt.Tx) error) error { return s.run(s.db.Update, fn) }

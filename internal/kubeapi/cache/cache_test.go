@@ -648,14 +648,66 @@ func TestNewValidates(t *testing.T) {
 }
 
 func TestNonResourceSeam(t *testing.T) {
-	called := false
+	var got Caller
 	e := newEnv(t, func(c *Config) {
-		c.NonResource = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { called = true })
+		c.NonResource = func(w http.ResponseWriter, r *http.Request, cl Caller) {
+			got = cl
+			switch r.URL.Path {
+			case "/forbidden":
+				cl.Fail(w, r, apierrors.NewForbidden(schema.GroupResource{}, "", nil))
+			case "/failed":
+				cl.Fail(w, r, io.ErrUnexpectedEOF)
+			}
+		}
 	})
 	tok := e.token("kube-system:a")
-	e.get(tok, "/apis", mediaJSON)
-	if !called {
-		t.Fatal("NonResource not called for /apis")
+	send := func(cl Caller) (*http.Response, error) {
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, configMaps+"?limit=0", nil)
+		r.Header.Set("Accept", mediaJSON)
+		return cl.Send(r, false)
+	}
+	e.expect(http.StatusOK, tok, "/apis")
+	if got == nil || got.Identity() != userA || !apierrors.IsServiceUnavailable(got.Vouch()) {
+		t.Fatalf("caller %+v", got)
+	}
+	e.expect(http.StatusForbidden, tok, "/forbidden")
+	e.expect(http.StatusServiceUnavailable, tok, "/failed")
+	if e.cache.Caller(userA) != nil {
+		t.Error("credentials the apiserver has not accepted yet")
+	}
+	resp, err := send(got)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("%v %v", resp, err)
+	}
+	resp.Body.Close()
+	if reqs := e.api.requests(http.MethodGet, configMaps); len(reqs) != 1 || reqs[0].user != userA || reqs[0].query != "limit=0" {
+		t.Errorf("sent %+v", reqs)
+	}
+	resp, err = got.Send(httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/apis/a%252Fb", nil), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if reqs := e.api.requests(http.MethodGet, "/apis/a%2Fb"); len(reqs) != 1 {
+		t.Errorf("escaped path: sent %+v", reqs)
+	}
+	if cl := e.cache.Caller(userA); got.Vouch() != nil || cl == nil || cl.Vouch() != nil {
+		t.Error("accepted, but not known")
+	}
+
+	got = nil
+	e.do(http.MethodGet, tok, "/apis", mediaJSON, nil, "Impersonate-User", "b")
+	if got != nil {
+		t.Error("NonResource got an impersonated request")
+	}
+	e.tun.set(true)
+	cl := e.cache.Caller(userA)
+	if _, err := send(cl); !isOffline(err) {
+		t.Errorf("tunnel down: %v", err)
+	}
+	cl.Refused()
+	if e.cache.Caller(userA) != nil {
+		t.Error("refused, but still there")
 	}
 }
 
