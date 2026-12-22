@@ -1,10 +1,34 @@
 # 2k8s-edge
 
-Runs Kubernetes nodes at the edge, behind NAT and on unreliable links, with the stock kubelet and
-containerd.
+Kubernetes nodes at the edge, behind NAT and on unreliable links, that behave like any other node of
+the cluster, also while they are disconnected.
 
-**State: in development, not ready for production.** It has not run on a real cluster yet, and
-flags, formats and APIs still change.
+**State: in development, not ready for production.** It has not run on a real cluster yet. Parts of
+what is described here are still being built, and flags, formats and APIs still change.
+
+## Goals
+
+1. **Disconnected operation.** For 24 hours without the core, an edge node keeps its pods running,
+   restarts them, survives a reboot, and answers API reads from its own cache. A client gets what the
+   apiserver last told it, or an error that says the apiserver cannot be reached. It never gets an
+   empty list or a "not found" made up on the way.
+2. **Full Kubernetes conformance.** An edge node runs the stock kubelet and containerd, and its pods
+   use the ordinary Kubernetes API with their own credentials, in JSON or protobuf, with discovery and
+   real watches. The measure is the upstream `[Conformance]` tests, run on edge nodes. Every
+   exception is listed with its reason.
+
+And what follows from them:
+
+- Edge nodes only dial out. Nothing has to reach them.
+- The apiserver authorizes every client as itself. The tunnel carries TLS from end to end and reads
+  none of it.
+- Nodes are managed through the Kubernetes API only, upgrades with rollback included.
+- No component on the core has a single replica. The aim is 1,000 edge nodes in a cluster, and up to
+  10,000 if the control plane can carry them.
+
+Not goals: device management and IoT protocols, a network between sites, a Kubernetes distribution.
+
+## How it works
 
 - **`2k8s-hub`** runs on the core nodes. Edge nodes connect to it with an outgoing WebSocket tunnel,
   through which they reach the apiserver; TLS to the apiserver is end to end. It also has the
@@ -14,8 +38,31 @@ flags, formats and APIs still change.
   installs the kubelet and `2k8s-kube-api` versions and the kubelet config that the cluster asks
   for, and goes back to the previous ones when the new ones are not healthy.
 
-Nodes are managed through the Kubernetes API only: with the CRDs in `deploy/crds`, a ConfigMap for
-the kubelet's config, and node labels.
+Nodes are managed with the CRDs in `deploy/crds`, a ConfigMap for the kubelet's config, and node
+labels.
+
+## Compared with KubeEdge and OpenYurt
+
+Both are mature CNCF projects in production use, and 2k8s-edge is not. The table compares designs, as
+read in the code of KubeEdge v1.23.1 and OpenYurt v1.7.0 in December 2026.
+
+| | 2k8s-edge (design) | KubeEdge | OpenYurt |
+|---|---|---|---|
+| Kubelet | stock | a modified one inside `edgecore` | stock |
+| Edge to core | tunnel of byte streams, TLS end to end to the apiserver | its own message protocol; `cloudcore` calls the apiserver for the edge | HTTPS from `YurtHub` on each node to the apiserver |
+| API requests of edge pods | sent with the pod's own credentials | checked on the edge, then sent by `cloudcore`: as itself, or as the node | sent with the pod's own credentials; data a node pool shares is read by `YurtHub` |
+| Local cache | by identity, any client | one for the node, any client | by component; by default a list of system components, more by configuration |
+| Offline: object not in the cache | `503` | `404`, and an empty list for a list | `404` |
+| Offline: writes | refused with `503` | refused | creates are answered as if done, deletes refused |
+| Protobuf from the edge API | yes | no, JSON and YAML | yes |
+| Discovery offline | all groups, OpenAPI | what was asked before | a few fixed paths |
+| Clusters it joins | MicroK8s first | any conformant cluster | kubeadm and others, with `yurtadm` |
+| exec and logs behind NAT | yes, through the apiserver's egress selector | yes, through `cloudstream` | yes, through Raven |
+| Also has | | device management, MQTT, edge-to-edge messaging | layer 3 network between sites, node pools, workload sets per pool |
+
+Choose **KubeEdge** for devices and very small nodes, **OpenYurt** for node pools and a network between
+regions on an existing cluster. 2k8s-edge is for edge nodes that must look like plain Kubernetes to
+everything that runs on them, and keep doing so for a day without the core.
 
 ## Layout
 
