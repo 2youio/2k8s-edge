@@ -215,6 +215,8 @@ empty_node() {
     wait_for 120 none_there
 }
 fill_node() {
+    # The config of the other side's network makes the node Ready too, and pods would get addresses from that.
+    kubectl -n kube-system rollout status daemonset/cni-edge --timeout=180s
     kubectl taint node edge-1 "$taint:NoExecute-"
     kubectl uncordon edge-1
 }

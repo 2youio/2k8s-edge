@@ -60,6 +60,7 @@ kubectl taint node edge-0001 example.com/maintenance=:NoExecute
 ./convert.sh status --wait 60
 
 # 6. With kubectl. If 5 ended with 3, first: ./node.sh kubeedge --node edge-0001
+# Wait first until the pod of your CNI on the node is Ready: until then, new pods may get addresses of the network it had with KubeEdge.
 kubectl taint node edge-0001 example.com/maintenance:NoExecute-
 kubectl uncordon edge-0001
 
