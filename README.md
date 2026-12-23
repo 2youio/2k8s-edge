@@ -1,5 +1,9 @@
 # 2k8s-edge
 
+[![test](https://github.com/2youio/2k8s-edge/actions/workflows/test.yaml/badge.svg?branch=main)](https://github.com/2youio/2k8s-edge/actions/workflows/test.yaml)
+[![cluster](https://github.com/2youio/2k8s-edge/actions/workflows/cluster.yaml/badge.svg?branch=main)](https://github.com/2youio/2k8s-edge/actions/workflows/cluster.yaml)
+[![conformance](https://github.com/2youio/2k8s-edge/actions/workflows/conformance.yaml/badge.svg?branch=main)](docs/conformance.md)
+
 Kubernetes nodes at the edge, behind NAT and on unreliable links, that behave like any other node of
 the cluster, also while they are disconnected.
 

@@ -36,7 +36,7 @@ tell its namespaces from the run's.
 | `serial` | 29, evicts pods and fills nodes: needs `-allow-disruptive` | 2 | 1 | 3 h |
 
 The workflow `conformance` runs the last two on clusters of `tests/cluster/run.sh --keep --with conformance`; it is
-started by hand, before a release, and keeps the results of each run.
+started by hand before a release, and by the tag of a release, which then gets the results as a file.
 
 On runners of GitHub Actions `conformance` and `serial` took 18 minutes each; `-limit` and `-procs` change the limits. Pulling the
 images and the clean-up come on top.

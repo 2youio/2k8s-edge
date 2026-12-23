@@ -5,7 +5,7 @@
 
 | Tag | Workflow | What it publishes |
 |---|---|---|
-| `v<version>` | `release.yaml` | GitHub release with `2k8s-kube-api-<version>-linux-{amd64,arm64}`, `SHA256SUMS`, `2k8s-hub-image.txt`, `2k8s-edge-convert-image.txt`, `2k8s-edge-licenses-<version>.tar.gz` with the licenses of what is in the binaries, the packages `2k8s-edge-node_<version>_linux_{amd64,arm64}.{deb,rpm}` with `SHA256SUMS.packages`, and the manifests that [install.md](install.md) names; images `ghcr.io/2youio/2k8s-hub:<version>` and `2k8s-edge-convert:<version>` |
+| `v<version>` | `release.yaml` | GitHub release with `2k8s-kube-api-<version>-linux-{amd64,arm64}`, `SHA256SUMS`, `2k8s-hub-image.txt`, `2k8s-edge-convert-image.txt`, `2k8s-edge-licenses-<version>.tar.gz` with the licenses of what is in the binaries, the packages `2k8s-edge-node_<version>_linux_{amd64,arm64}.{deb,rpm}` with `SHA256SUMS.packages`, the manifests that [install.md](install.md) names, and, an hour or so later, `conformance-<version>.tar.gz` with the results of the [conformance tests](conformance.md); images `ghcr.io/2youio/2k8s-hub:<version>` and `2k8s-edge-convert:<version>` |
 | `kubelet-v<version>` | `kubelet.yaml` | GitHub release with the upstream kubelet as `kubelet-v<version>-linux-{amd64,arm64}`, unchanged and with its signature checked, `SHA256SUMS`, and the licenses of what is in it |
 
 Versions are `<year>.<month>.<patch>`, such as 26.12.0; no part has a leading zero.
