@@ -19,6 +19,10 @@ description: |
 mtime: 2000-01-01T00:00:00Z # not the build's, for the same bytes each time
 umask: 0o022
 contents:
+  - dst: /usr/lib/2k8s-edge # an rpm leaves a directory behind that no package has
+    type: dir
+  - dst: /usr/share/doc/2k8s-edge-node
+    type: dir
   - src: dist/package/2k8s-kube-api
     dst: /usr/lib/2k8s-edge/2k8s-kube-api
     file_info: {mode: 0755}

@@ -32,11 +32,11 @@ try() { # <image> <type> <install and remove>
 		sleep $pause
 	done
 	docker run --rm -v "$PWD/dist/$name.$2:/$name.$2:ro" -e DEBIAN_FRONTEND=noninteractive "$1" \
-		sh -euc "${3%%REMOVE*}
+		sh -xeuc "${3%%REMOVE*}
 sh -c '$installed' sh $version
 ${3##*REMOVE}
 $removed" >"dist/package-test.log" 2>&1 || {
-		tail -n 40 dist/package-test.log
+		tr '\r' '\n' <dist/package-test.log | tail -n 60
 		echo "FAILED: $1" >&2
 		exit 1
 	}
@@ -49,6 +49,7 @@ REMOVE
 apt-get purge -y 2k8s-edge-node"
 done
 try registry.fedoraproject.org/fedora:43 rpm "dnf install -y --setopt=install_weak_deps=False /$name.rpm
+rpm -ql 2k8s-edge-node | grep -v /licenses/
 [ \"\$(rpm --eval '%{lua: print(rpm.vercmp(\"26.12.0~rc1\", \"26.12.0\"))}')\" = -1 ]
 REMOVE
 dnf remove -y 2k8s-edge-node"
