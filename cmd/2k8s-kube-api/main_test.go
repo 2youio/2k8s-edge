@@ -167,14 +167,16 @@ func (e *edge) systemctlLog() string { return filepath.Join(e.dir, "systemctl.lo
 func (e *edge) start() (stop func()) {
 	e.t.Helper()
 	stop = tunneltest.Run(e.t, func(ctx context.Context) error { return run(ctx, e.args) })
-	tunneltest.Eventually(e.t, func() bool {
-		c, err := net.Dial("tcp", e.addr)
-		if err == nil {
-			c.Close()
-		}
-		return err == nil
-	})
+	tunneltest.Eventually(e.t, func() bool { return listens(e.addr) })
 	return stop
+}
+
+func listens(addr string) bool {
+	c, err := net.Dial("tcp", addr)
+	if err == nil {
+		c.Close()
+	}
+	return err == nil
 }
 
 // client returns a client of the local listener with a token or a certificate.

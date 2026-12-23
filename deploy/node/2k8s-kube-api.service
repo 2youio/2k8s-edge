@@ -15,6 +15,10 @@ ExecStart=/opt/2k8s-edge/bin/2k8s-kube-api \
     --bootstrap-token-file=/etc/2k8s-kube-api/bootstrap-token
 Restart=always
 RestartSec=5
+# Enough for the usual DaemonSets in a cluster of 20000 Services; larger ones need a drop-in for both.
+# From the first on Go frees memory sooner.
+Environment=GOMEMLIMIT=400MiB
+MemoryMax=768M
 
 [Install]
 WantedBy=multi-user.target

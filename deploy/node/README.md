@@ -73,6 +73,10 @@ node does not work with them, it goes back to the units and the binaries of befo
 tries again after 6 hours, then after 12 and so on; each try restarts both. So put changes into drop-ins, which stay. A
 drop-in with its own `ExecStart=` keeps the flags of a release away; the condition names it.
 
+`2k8s-kube-api` tries to stay below 400 MiB of memory (`GOMEMLIMIT`), and may take 768 (`MemoryMax=`), which is enough for the usual
+DaemonSets in a cluster of 20 000 Services. A drop-in raises both. Its `cache.db` in `/var/lib/2k8s-kube-api` takes about 15 KiB of disk for
+each Service that kube-proxy and CoreDNS read.
+
 ## Another hub address, signer, mirror or CA
 
 The node agent also takes these from the cluster, on all nodes at once:
