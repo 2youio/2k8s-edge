@@ -92,8 +92,9 @@ A node is in a site by two labels with the same value, best set when it joins:
 kubectl label node a1 a2 topology.2you.io/site=a topology.kubernetes.io/zone=a
 ```
 
-Kubernetes writes the zone into a pod's endpoint when the pod starts, so restart the node's pods after a change. A `Site` object of
-the same name is optional. It holds the site's settings, such as its range of pod addresses, and shows how many of its nodes are connected.
+Kubernetes writes the zone into a pod's endpoint when the pod starts, so restart the node's pods after a change. The filter needs
+only the labels. A `Site` object of the same name holds the site's settings, such as its range of pod addresses, and shows how many of its
+nodes are connected. Make one before new nodes join the site: `2k8s-hub` gives a node with a site no range of pod addresses until it exists.
 
 | Setting | Effect |
 |---|---|
