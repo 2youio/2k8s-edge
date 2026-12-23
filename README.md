@@ -151,6 +151,7 @@ compares 2k8s-edge as it is on `main` with the code of KubeEdge v1.23.1 and Open
 | Clusters it joins | any conformant cluster with its own control plane hosts, so not yet a managed one | any conformant cluster | kubeadm and others, with `yurtadm` |
 | `exec`, `attach` and `logs` behind NAT | yes, through a port of the edge kubelets that leads to the hub | yes, through `cloudstream` | yes, through Raven |
 | `port-forward` behind NAT | yes, the same way | no: [`cloudstream`](https://github.com/kubeedge/kubeedge/blob/v1.23.1/cloud/pkg/cloudstream/streamserver.go) has no route for it | yes, through Raven |
+| Webhooks and aggregated APIs in pods on edge nodes behind NAT | yes, through the hub, [once turned on](docs/requirements.md#from-the-core-to-pods-on-edge-nodes) | no: `cloudstream` carries only requests to the kubelet | not documented; Raven connects pods of different sites |
 | Memory on an edge node, kubelet included [^mem] | 115 MB: kubelet 40, `2k8s-kube-api` 75 | 92 MB: `edgecore`, the kubelet is part of it | not measured |
 | Memory on the core [^mem] | 69 MB: three `2k8s-hub`, for 2 edge nodes | 262 MB: `cloudcore` 196, its other pods 66, for 3 edge nodes | not measured |
 | Also has | | device management, MQTT, edge-to-edge messaging | layer 3 network between sites, node pools, workload sets per pool |
