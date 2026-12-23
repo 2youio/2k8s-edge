@@ -449,8 +449,8 @@ in-cluster config, are part of what a conformant cluster does.
 | S5 | Discovery and OpenAPI from the cache | R5 | S4 | [`2k8s-kube-api-discovery`](../../changes/archive/2026-12-23-2k8s-kube-api-discovery/) |
 | S6 | Site-local endpoint filter | R8 | S4 | [`2k8s-kube-api-site-local`](../../changes/archive/2026-12-23-2k8s-kube-api-site-local/) |
 | S7 | Disconnected operation: offline tokens, no eviction, offline restart | R7 | S4 | [`2k8s-kube-api-offline`](../../changes/archive/2026-12-23-2k8s-kube-api-offline/) |
-| S8 | Node lifecycle: the node agent, the CRD `Site`, kubelet config from a ConfigMap; a script that upgrades one node, for a rolling upgrade to call, with an optional host step of the cluster's owner | R13, R15 | S2 | [`2k8s-edge-node-scripts`](../../changes/archive/2026-12-23-2k8s-edge-node-scripts/), [`2k8s-edge-lifecycle`](../../changes/2k8s-edge-lifecycle/), [`2k8s-edge-host-software`](../../changes/2k8s-edge-host-software/) |
-| S9 | Upgrade from KubeEdge: 2k8s-edge beside KubeEdge, nodes converted one by one by a script on the host, KubeEdge removed after the last | R12 | S3, S5, S6, S7, S8 | [`2k8s-edge-node-scripts`](../../changes/archive/2026-12-23-2k8s-edge-node-scripts/), [`2k8s-edge-upgrade`](../../changes/2k8s-edge-upgrade/) |
+| S8 | Node lifecycle: the node agent, the CRD `Site`, kubelet config from a ConfigMap; a script that upgrades one node, for a rolling upgrade to call, with an optional host step of the cluster's owner | R13, R15 | S2 | [`2k8s-edge-node-scripts`](../../changes/archive/2026-12-23-2k8s-edge-node-scripts/), [`2k8s-edge-lifecycle`](../../changes/archive/2026-12-23-2k8s-edge-lifecycle/), [`2k8s-edge-host-software`](../../changes/2k8s-edge-host-software/) |
+| S9 | Upgrade from KubeEdge: 2k8s-edge beside KubeEdge, nodes converted one by one by a script on the host, KubeEdge removed after the last | R12 | S3, S5, S6, S7, S8 | [`2k8s-edge-node-scripts`](../../changes/archive/2026-12-23-2k8s-edge-node-scripts/), [`2k8s-edge-upgrade`](../../changes/archive/2026-12-23-2k8s-edge-upgrade/) |
 | S10 | Capacity: simulated edges, 1000 then 10 000 | R10 | S4 (S6, S7 for the full load) | [`2k8s-edge-scale`](../../changes/2k8s-edge-scale/) |
 | S11 | Managed control planes, not built: private node addresses for kubelet access; EKS Hybrid Nodes identity; GKE and AKS through an impersonating hub, each after its spike. Also the option of a kubelet port per node | R14 | S2, S3, S7 | [`2k8s-edge-managed-planes`](../../changes/2k8s-edge-managed-planes/) |
 | S12 | Optional, not scheduled: opt-in sharing of watches between the clients of a node, for a list of resources | R10 | S4; started only if S10 shows the need | [`2k8s-kube-api-shared-watches`](../../changes/2k8s-kube-api-shared-watches/) |
@@ -467,8 +467,8 @@ all passed.
 | Stage | State |
 |---|---|
 | S2, S14 | built, and verified on clusters; what was not is in their `tasks.md` |
-| S1, S3, S4, S5, S6, S7, S8 | built, and used by CI's clusters. Left, on a cluster: the first release, a new kubelet, the scripts (S8) |
-| S9 | built. Left, on a cluster: the scripts, a site with nodes of both kinds |
+| S1, S3, S4, S5, S6, S7, S8 | built, and used by CI's clusters. Left: another containerd by the node agent on a real host (S8) |
+| S9 | built, in CI: conversions and reverts, a site with nodes of both kinds, a reboot in the middle of a switch |
 | S13 | built; the full suite passes on 1.34 and 1.37 but for the listed exceptions, see `docs/conformance.md` |
 | S15 | edge pods reach `kubernetes.default`: built, in CI. The apiserver to edge pods: see the change |
 | S10, S11 | not started |
