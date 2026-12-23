@@ -3,6 +3,7 @@ name: cluster
 on:
   push:
     branches: [main]
+    paths-ignore: ['**.md', 'openspec/**'] # an hour on 14 machines
   pull_request:
   workflow_dispatch:
 

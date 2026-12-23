@@ -8,8 +8,8 @@ Kubernetes nodes at the edge, behind NAT and on unreliable links, that behave li
 the cluster, also while they are disconnected.
 
 **State: in development, not ready for production.** So far it has run only on test clusters, such as those that
-[CI makes](tests/cluster/README.md): Kubernetes 1.34 to 1.37 with kubeadm and k3s, 1.34 with MicroK8s. Parts of
-what is described here are still being built, and flags, formats and APIs still change.
+[CI makes](tests/cluster/README.md): Kubernetes 1.34 to 1.37 with kubeadm and k3s, 1.34 with MicroK8s. What is
+described here is built and tested there, unless it says otherwise; flags, formats and APIs still change.
 
 ## Goals
 
@@ -86,10 +86,10 @@ evicted unless a `Site` or a node label sets `autonomySeconds`. A cluster with a
 
 ## Compared with KubeEdge and OpenYurt
 
-Both are mature CNCF projects in production use, and 2k8s-edge is not. The table compares designs, as
-read in the code of KubeEdge v1.23.1 and OpenYurt v1.7.0 in December 2026.
+Both are mature CNCF projects in production use; 2k8s-edge is built and tested, but new and not yet in use. The table
+compares 2k8s-edge as it is on `main` with the code of KubeEdge v1.23.1 and OpenYurt v1.7.0, read in December 2026.
 
-| | 2k8s-edge (design) | KubeEdge | OpenYurt |
+| | 2k8s-edge | KubeEdge | OpenYurt |
 |---|---|---|---|
 | Kubelet | stock | a modified one inside `edgecore` | stock |
 | Edge to core | tunnel of byte streams, TLS end to end to the apiserver | its own message protocol; `cloudcore` calls the apiserver for the edge | HTTPS from `YurtHub` on each node to the apiserver |
@@ -100,7 +100,7 @@ read in the code of KubeEdge v1.23.1 and OpenYurt v1.7.0 in December 2026.
 | Protobuf from the edge API | yes | no, JSON and YAML | yes |
 | Discovery offline | all groups, OpenAPI | what was asked before | a few fixed paths |
 | Upstream conformance tests on edge nodes | all of them are run: 422 of 424 passed on Kubernetes 1.34 and 456 of 462 on 1.37, and all of them with `autonomySeconds: 300`; [full results](docs/conformance.md) | its CI runs a part, 222 of the 424 of 1.34: those of [six test packages](https://github.com/kubeedge/kubeedge/blob/v1.23.1/build/conformance/kubernetes/kube_conformance_test.go), without the serial ones and [a list of skips](https://github.com/kubeedge/kubeedge/blob/v1.23.1/build/conformance/kubernetes/edge_skip_case.yaml) | no such run found in its repository or documentation |
-| Clusters it joins | any conformant cluster | any conformant cluster | kubeadm and others, with `yurtadm` |
+| Clusters it joins | any conformant cluster with its own control plane hosts, so not yet a managed one | any conformant cluster | kubeadm and others, with `yurtadm` |
 | exec and logs behind NAT | yes, through a port of the edge kubelets that leads to the hub | yes, through `cloudstream` | yes, through Raven |
 | Also has | | device management, MQTT, edge-to-edge messaging | layer 3 network between sites, node pools, workload sets per pool |
 
