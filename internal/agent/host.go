@@ -2,11 +2,13 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os/exec"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -38,19 +40,30 @@ type Systemctl struct{ Run runner }
 
 // Restart implements Systemd.
 func (s Systemctl) Restart(ctx context.Context, unit string) error {
-	return s.restart(ctx, unit)
-}
-
-// RestartSoon implements Systemd.
-func (s Systemctl) RestartSoon(ctx context.Context, unit string) error {
-	return s.restart(ctx, "--no-block", unit)
-}
-
-func (s Systemctl) restart(ctx context.Context, args ...string) error {
-	// A unit that hit its start limit does not start again without reset-failed.
-	_, _ = s.Run.run(ctx, "systemctl", "reset-failed", args[len(args)-1])
-	_, err := s.Run.run(ctx, "systemctl", append([]string{"restart"}, args...)...)
+	s.resetFailed(ctx, unit)
+	_, err := s.Run.run(ctx, "systemctl", "restart", unit)
 	return err
+}
+
+// RestartSoon implements Systemd. systemctl is a process of the unit too, so the stop it has asked for
+// may end it before it returns: that is no error, and neither is the end of ctx by that stop.
+func (s Systemctl) RestartSoon(ctx context.Context, unit string) error {
+	s.resetFailed(ctx, unit)
+	if ctx.Err() != nil { // someone else stops the unit: a restart would undo that
+		return ctx.Err()
+	}
+	_, err := s.Run.run(context.WithoutCancel(ctx), "systemctl", "restart", "--no-block", unit)
+	if exit, ok := errors.AsType[*exec.ExitError](err); ok {
+		if status, ok := exit.Sys().(syscall.WaitStatus); ok && status.Signaled() && status.Signal() == syscall.SIGTERM {
+			return nil
+		}
+	}
+	return err
+}
+
+// resetFailed lets a unit that hit its start limit start again.
+func (s Systemctl) resetFailed(ctx context.Context, unit string) {
+	_, _ = s.Run.run(ctx, "systemctl", "reset-failed", unit)
 }
 
 // Failed implements Systemd.

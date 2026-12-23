@@ -18,6 +18,29 @@ import (
 	"github.com/2youio/2k8s-edge/internal/controller/nodes"
 )
 
+// TestRestartSoonIsStoppedToo: the restart of the agent's own unit ends its systemctl.
+func TestRestartSoonIsStoppedToo(t *testing.T) {
+	for script, want := range map[string]string{"kill -TERM $$": "", "kill -KILL $$": "killed", "exit 1": "exit status 1", ":": ""} {
+		ctx, cancel := context.WithCancel(t.Context())
+		asked := 0
+		s := Systemctl{Run: func(ctx context.Context, _ string, args ...string) (string, error) {
+			if args[0] != "restart" {
+				return "", nil
+			}
+			asked++
+			cancel() // the agent has the signal first
+			return runner(nil).run(ctx, "sh", "-c", script)
+		}}
+		err := s.RestartSoon(ctx, "a.service")
+		if want == "" && err != nil || want != "" && (err == nil || !strings.Contains(err.Error(), want)) {
+			t.Errorf("%s: %v, want %q", script, err, want)
+		}
+		if err := s.RestartSoon(ctx, "a.service"); !errors.Is(err, context.Canceled) || asked != 1 {
+			t.Errorf("a unit that is being stopped: %v, asked for %d restarts", err, asked)
+		}
+	}
+}
+
 func TestSystemctl(t *testing.T) {
 	var calls []string
 	out, fail := "", error(nil)
