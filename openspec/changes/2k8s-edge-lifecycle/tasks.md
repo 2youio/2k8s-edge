@@ -23,4 +23,4 @@
 ## 4. On a cluster
 
 - [x] 4.1 CI (kind 1.37, upgrade): a node gets a new `2k8s-kube-api` with no ssh; a version that does not start is rolled back and reported; no container changes. Downloads come from a mirror
-- [ ] 4.2 A new kubelet version and a changed `kubelet-config`
+- [x] 4.2 A new kubelet version and a changed `kubelet-config` (upgrade)

@@ -76,6 +76,7 @@ case $2 in
 *) usage ;;
 esac
 [ "$with" != kubeedge ] || [ "$2" = 1.32 ] || usage
+[ "$with" != upgrade ] || [ "$2" = 1.37 ] || usage # it has a kubelet of that version
 [ "$with" != hubs ] || [ "$distribution" = kind ] || usage
 [ "$with" != containerd ] || [ "$distribution" = kind ] || usage
 [ -z "$with" ] || [ -z "$sites" ] || usage

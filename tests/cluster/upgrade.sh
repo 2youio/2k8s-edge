@@ -1,6 +1,7 @@
 # shellcheck shell=sh disable=SC2154 # the variables are run.sh's
-# Read by run.sh --with upgrade: gives edge-1 other settings, a new 2k8s-kube-api with new units, one whose
-# unit does not work, one that does not start, then host steps, and last the version of before.
+# Read by run.sh --with upgrade: gives edge-1 other settings, a new 2k8s-kube-api with new units, another config of
+# the kubelet, another kubelet, a version whose unit does not work, one that does not start, then host steps, and
+# last the version of before.
 
 # shellcheck source=/dev/null
 . "$here/releases.sh"
@@ -34,16 +35,27 @@ kubelet_version=$(node .status.nodeInfo.kubeletVersion)
 # The kubelet is there already, from the join: this one is not downloaded.
 docker cp -q "$edge:/usr/bin/kubelet" "$work/kubelet"
 add_release "kubelet-$kubelet_version" "kubelet-$kubelet_version" "$work/kubelet" >"$work/sum-kubelet"
+cp "$work/sums-good" "$work/sums-kubelet"
 for build in good broken bad-unit old; do cat "$work/sum-kubelet" >>"$work/sums-$build"; done
+new_kubelet=v1.37.4
+[ "$new_kubelet" != "$kubelet_version" ] || fail "edge-1 has the kubelet $new_kubelet already"
+case $arch in
+amd64) new_kubelet_sum=a5ff029af81e589483737d40bf1e1a755bdee0cc84eebddcb270999cfbe209cf ;;
+arm64) new_kubelet_sum=de1384450c1fb83199883eedfbd747d7722c88d3ba6ea78251cdb606bc1b4fbc ;;
+*) fail "no kubelet for $arch" ;;
+esac
+fetch "https://dl.k8s.io/release/$new_kubelet/bin/linux/$arch/kubelet" "$new_kubelet_sum" "$work/new-kubelet"
+add_release "kubelet-$new_kubelet" "kubelet-$new_kubelet" "$work/new-kubelet" >>"$work/sums-kubelet"
 serve_releases "$edge"
 kubectl -n 2k8s-edge create configmap edge-artifacts --from-file=good="$work/sums-good" --from-file=broken="$work/sums-broken" \
-    --from-file=bad-unit="$work/sums-bad-unit" --from-file=old="$work/sums-old"
+    --from-file=bad-unit="$work/sums-bad-unit" --from-file=old="$work/sums-old" --from-file=kubelet="$work/sums-kubelet"
 # A drain does not take pods that nobody would make again.
 kubectl delete -f "$here/workload.yaml" -f "$here/from-core.yaml"
 
 step "settings of the cluster"
 settings_of() { node '.metadata.annotations.edge\.2you\.io/settings'; }
-software() { node '.status.conditions[?(@.type=="EdgeSoftwareCurrent")].message'; }
+software() { node ".status.conditions[?(@.type==\"EdgeSoftwareCurrent\")].$1"; }
+is_current() { [ "$(software status)" = True ]; }
 # set_nodes <key> <value> gives all nodes a setting.
 set_nodes() {
     settings=$(settings_of)
@@ -54,7 +66,7 @@ has_new() {
     now=$(settings_of) && [ -n "$now" ] && [ "$now" != "$settings" ] &&
         on_edge grep -qxF "$1" /opt/2k8s-edge/etc/node.env
 }
-says() { software | grep -F "$1"; }
+says() { software message | grep -F "$1"; }
 wait_for 60 kubectl wait --for=condition=EdgeConnected node/edge-1 --timeout=5s
 containers >"$work/before"
 [ -s "$work/before" ] || fail "edge-1 has no containers"
@@ -79,7 +91,7 @@ kubectl -n 2k8s-edge rollout restart daemonset/2k8s-hub
 kubectl -n 2k8s-edge rollout status daemonset/2k8s-hub --timeout=180s
 set_nodes hub-url "wss://new-$gateway:10443/tunnel"
 wait_for 360 has_new "HUB_URL=wss://new-$gateway:10443/tunnel"
-wait_for 120 kubectl wait --for=condition=EdgeSoftwareCurrent node/edge-1 --timeout=5s
+wait_for 120 is_current
 is_well
 
 # upgrade <exit code> <build> <2k8s-kube-api version> <option>...
@@ -116,6 +128,32 @@ has_units() {
 }
 has_units || fail "edge-1 has not the units of 2k8s-kube-api $good"
 on_edge test -x /opt/2k8s-edge/share/join.sh || fail "edge-1 has no join.sh"
+
+step "a config of the kubelet that does not work, and another"
+# set_config <maxPods> gives all nodes the config with this.
+set_config() {
+    { cat "$work/kubelet-config.yaml" && echo "maxPods: $1"; } >"$work/other-config.yaml"
+    kubectl -n 2k8s-edge create configmap kubelet-config --from-file=kubelet="$work/other-config.yaml" --dry-run=client -o yaml | kubectl apply -f -
+}
+takes_pods() { [ "$(node .status.capacity.pods)" = "$1" ]; }
+pods=$(node .status.capacity.pods)
+set_config -5
+gave_config_up() { [ "$(software reason)" = ConfigRolledBack ]; }
+wait_for 600 gave_config_up
+takes_pods "$pods" || fail "edge-1 has not the config of before"
+same_containers
+set_config 99
+wait_for 360 takes_pods 99
+wait_for 120 is_current
+
+step "another kubelet, and the one of before"
+runs_kubelet() { [ "$(node .status.nodeInfo.kubeletVersion)" = "$1" ]; }
+upgrade 0 kubelet "$good" --drain --kubelet "$new_kubelet"
+runs_kubelet "$new_kubelet" || fail "edge-1 does not run the kubelet $new_kubelet"
+takes_pods 99 || fail "the new kubelet has another config"
+upgrade 0 good "$good" --drain
+runs_kubelet "$kubelet_version" || fail "edge-1 does not run the kubelet $kubelet_version"
+same_containers
 
 step "a version whose unit does not work"
 upgrade 3 bad-unit "$bad_unit" --drain
