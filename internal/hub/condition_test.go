@@ -21,13 +21,20 @@ import (
 const debounce = 60 * time.Millisecond
 
 func node(name string, conds ...corev1.NodeCondition) *corev1.Node {
+	n := otherNode(name, conds...)
+	n.Labels = map[string]string{edgev1.LabelEdgeAgent: edgev1.EdgeAgent2k8sEdge}
+	return n
+}
+
+// otherNode is no 2k8s-edge node.
+func otherNode(name string, conds ...corev1.NodeCondition) *corev1.Node {
 	return &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}, Status: corev1.NodeStatus{Conditions: conds}}
 }
 
 // autonomous is a node labelled with its autonomy.
 func autonomous(name, seconds string, conds ...corev1.NodeCondition) *corev1.Node {
 	n := node(name, conds...)
-	n.Labels = map[string]string{edgev1.AnnotationAutonomySeconds: seconds}
+	n.Labels[edgev1.AnnotationAutonomySeconds] = seconds
 	return n
 }
 
@@ -239,7 +246,7 @@ func TestConditionWriteRetried(t *testing.T) {
 
 func TestResyncCorrectsWhatNoHubSaw(t *testing.T) {
 	up := corev1.NodeCondition{Type: ConditionEdgeConnected, Status: corev1.ConditionTrue}
-	c := fake.NewClientset(node("edge-1", up), node("core-a")) // edge-1 was lost while no hub ran
+	c := fake.NewClientset(node("edge-1", up), otherNode("core-a")) // edge-1 was lost while no hub ran
 	stubWriter(t, c, roleUnheld, &ConditionWriter{Resync: 20 * time.Millisecond})
 	eventually(t, edgeIs(c, "edge-1", corev1.ConditionFalse))
 	if edgeConnected(c, "core-a").Status != "" {
@@ -258,6 +265,35 @@ func TestResyncCorrectsWhatNoHubSaw(t *testing.T) {
 	if patches(c) != 0 {
 		t.Fatal("another hub's node written")
 	}
+}
+
+// KubeEdge runs the node again: its tunnel is not down, it has none.
+func TestConditionLeavesWithTheEdgeLabel(t *testing.T) {
+	p := newPKI(t)
+	c := fake.NewClientset(node("edge-1"))
+	a := condHub(t, p, "core-a", c)
+	s := nodeEdge(t, p, a, "edge-1")
+	eventually(t, edgeIs(c, "edge-1", corev1.ConditionTrue))
+	ready := corev1.NodeCondition{Type: corev1.NodeReady, Status: corev1.ConditionTrue}
+	if _, err := c.CoreV1().Nodes().Update(context.Background(), otherNode("edge-1", ready), metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	s.Close() // node.sh has taken the condition off already
+	eventually(t, func() bool { return a.nodeUp(t) == "" })
+	if patches(c) != 1 || edgeConnected(c, "edge-1").Status != "" {
+		t.Fatalf("%d patches, %+v", patches(c), edgeConnected(c, "edge-1"))
+	}
+
+	// One that an older hub has left there.
+	down := corev1.NodeCondition{Type: ConditionEdgeConnected, Status: corev1.ConditionFalse, Reason: ReasonAutonomous}
+	c = fake.NewClientset(otherNode("edge-1", ready, down))
+	w := stubWriter(t, c, roleUnheld, &ConditionWriter{Resync: 20 * time.Millisecond})
+	eventually(t, func() bool { return edgeIs(c, "edge-1", "")() && len(w.edges()) == 0 })
+	n, err := c.CoreV1().Nodes().Get(context.Background(), "edge-1", metav1.GetOptions{})
+	if err != nil || len(n.Status.Conditions) != 1 || n.Status.Conditions[0].Type != corev1.NodeReady {
+		t.Fatalf("%v, conditions %+v", err, n.Status.Conditions)
+	}
+	onlyNodeReadsAndStatusPatches(t, c)
 }
 
 func TestConditionWriterStop(t *testing.T) {
@@ -324,7 +360,7 @@ func TestAutonomyIsTheNodes(t *testing.T) {
 func TestDownNodeMetricFollowsNodes(t *testing.T) {
 	down := corev1.NodeCondition{Type: ConditionEdgeConnected, Status: corev1.ConditionFalse,
 		Reason: ReasonAutonomous, LastTransitionTime: metav1.Now()}
-	c := fake.NewClientset(node("edge-1", down), node("core-a"))
+	c := fake.NewClientset(node("edge-1", down), otherNode("core-a"))
 	p := newPKI(t)
 	a := condHub(t, p, "core-a", c) // its resync is minutes away
 	b := startHub(t, p, "core-b", hubOpts{client: c, cond: &ConditionWriter{Client: c, Resync: 20 * time.Millisecond}})

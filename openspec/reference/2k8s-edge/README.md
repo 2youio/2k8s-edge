@@ -316,7 +316,7 @@ the kubelet cannot know:
 - **The Node condition `EdgeConnected`**: `True` while the node's tunnel is up. When it is down,
   the reason is `Autonomous`, with the time left if the node's autonomy has a limit, or `AutonomyExpired`
   after that. It is written only when the state changes and has held for 30 s, so a hub restart
-  does not rewrite 10 000 Nodes (D8).
+  does not rewrite 10 000 Nodes (D8). A node that goes back to KubeEdge loses it.
 - **The Node condition `EdgeKubeletUnreachable`**: the core cannot dial the node's kubelet, because another node has the same address
   or its kubelet another port (D4).
 - **The `Site` status**: counts of nodes, Ready nodes and connected tunnels (S8).

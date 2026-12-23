@@ -196,14 +196,17 @@ func same(a, b corev1.NodeCondition) bool {
 // untilSep precedes the end of autonomy in the condition's message.
 const untilSep = ", until "
 
-// wanted returns the condition n should have by this hub's role, and after how
-// long that will change by itself, 0 if it will not.
+// wanted returns the condition n should have by this hub's role, zero for none, and
+// after how long that will change by itself, 0 if it will not.
 func wanted(n *corev1.Node, role role) (c corev1.NodeCondition, again time.Duration) {
 	now := metav1.Now()
 	c = corev1.NodeCondition{Type: ConditionEdgeConnected, LastHeartbeatTime: now, LastTransitionTime: now,
 		Status: corev1.ConditionTrue, Reason: ReasonTunnelUp, Message: "The tunnel to 2k8s-hub is up"}
 	if role == roleHolder {
 		return c, 0
+	}
+	if !nodes.IsEdge(n) { // no longer: KubeEdge runs it again
+		return corev1.NodeCondition{}, 0
 	}
 	c.Status, c.Reason, c.Message = corev1.ConditionFalse, ReasonAutonomyExpired, "The tunnel is down; autonomy expired"
 	if cur := edgeCondition(n); cur.Status == c.Status {
@@ -237,16 +240,34 @@ func (w *ConditionWriter) reconcile(ctx context.Context, node string) (again tim
 		return 0, w.gone(node, err)
 	}
 	c, again := wanted(n, role)
-	if same(edgeCondition(n), c) {
-		return again, nil
+	if !same(edgeCondition(n), c) {
+		if err := w.write(ctx, node, c); err != nil {
+			return 0, w.gone(node, err)
+		}
 	}
-	patch := nodes.Encode(map[string]any{"status": map[string]any{"conditions": []corev1.NodeCondition{c}}})
-	_, err = w.Client.CoreV1().Nodes().Patch(ctx, node, types.StrategicMergePatchType, []byte(patch), metav1.PatchOptions{}, "status")
-	if err != nil {
-		return 0, w.gone(node, err)
+	if c.Status == "" {
+		w.forget(node)
 	}
-	w.log.Info("EdgeConnected written", "node", node, "status", c.Status, "reason", c.Reason)
 	return again, nil
+}
+
+// write gives node the condition c, or takes it off if c is zero.
+func (w *ConditionWriter) write(ctx context.Context, node string, c corev1.NodeCondition) error {
+	var change any = c
+	if c.Status == "" {
+		change = map[string]any{"$patch": "delete", "type": ConditionEdgeConnected}
+	}
+	patch := nodes.Encode(map[string]any{"status": map[string]any{"conditions": []any{change}}})
+	_, err := w.Client.CoreV1().Nodes().Patch(ctx, node, types.StrategicMergePatchType, []byte(patch), metav1.PatchOptions{}, "status")
+	if err != nil {
+		return err
+	}
+	if c.Status == "" {
+		w.log.Info("EdgeConnected removed: not a 2k8s-edge node", "node", node)
+	} else {
+		w.log.Info("EdgeConnected written", "node", node, "status", c.Status, "reason", c.Reason)
+	}
+	return nil
 }
 
 // gone forgets node if err says that it does not exist, else returns err.
@@ -254,8 +275,12 @@ func (w *ConditionWriter) gone(node string, err error) error {
 	if !apierrors.IsNotFound(err) {
 		return err
 	}
-	w.mu.Lock()
-	delete(w.seen, node)
-	w.mu.Unlock()
+	w.forget(node)
 	return nil
+}
+
+func (w *ConditionWriter) forget(node string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	delete(w.seen, node)
 }

@@ -110,12 +110,18 @@ made of it.
 the node's tunnel is up. While the tunnel is down it SHALL be `False`, with reason `Autonomous`.
 If the node's autonomy has a limit, it SHALL name the time left, and the reason SHALL become
 `AutonomyExpired` when that runs out. A change SHALL be written
-only after it has held for 30 s. 2k8s-hub SHALL NOT renew an edge node's Lease or set its Ready
+only after it has held for 30 s. A node without a tunnel that is no 2k8s-edge node, such as one that has
+gone back to KubeEdge, SHALL NOT have the condition. 2k8s-hub SHALL NOT renew an edge node's Lease or set its Ready
 condition.
 
 #### Scenario: Tunnel lost
 - **WHEN** an edge node's tunnel has been down for 1 minute
 - **THEN** its Node shows `EdgeConnected=False`, reason `Autonomous`, and the kubelet's Lease expires as usual
+
+#### Scenario: Back to KubeEdge
+- **WHEN** KubeEdge has run a converted node again for 1 minute
+- **THEN** its Node has no condition `EdgeConnected`, and `edge_hub_node_tunnel_up` does not report it as down;
+  a hub that takes over within 10 minutes may, until it has read the Nodes again
 
 #### Scenario: Hub restart
 - **WHEN** a hub restarts and its edges reconnect to other hubs within 30 s

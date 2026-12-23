@@ -268,6 +268,9 @@ ends_with 0 sh deploy/scripts/upgrade-node.sh --node edge-1 --build runtime --ku
 switch kubeedge back
 is_kubeedge
 [ "$(containerd_file "$edge")" = /usr/local/bin/containerd ] || fail "after the way back, containerd is $(containerd_file "$edge")"
+sleep 45 # 2k8s-hub writes that a tunnel is gone after 30 s
+conditions=$(node '.status.conditions[*].type')
+case $conditions in *Edge*) fail "the KubeEdge node has conditions of a 2k8s-edge node: $conditions" ;; *Ready*) ;; *) fail "edge-1 has no conditions" ;; esac
 
 step "once more"
 switch 2k8s-edge again
