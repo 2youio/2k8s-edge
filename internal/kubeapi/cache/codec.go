@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
@@ -183,7 +184,14 @@ func newList(gvk schema.GroupVersionKind, items []runtime.Object, rv string) (ru
 		return nil, err
 	}
 	lm.SetResourceVersion(rv)
-	return list, nil
+	lm.SetContinue("") // a custom resource's list has the field
+	if builtin(gvk) {  // as from the apiserver, the items do not repeat their kind
+		err = meta.EachListItem(list, func(it runtime.Object) error {
+			it.GetObjectKind().SetGroupVersionKind(schema.GroupVersionKind{})
+			return nil
+		})
+	}
+	return list, err
 }
 
 // partial converts obj to a PartialObjectMetadata of meta.k8s.io version gv.
@@ -205,12 +213,20 @@ func partialList(items []runtime.Object, rv string, gv schema.GroupVersion) (*me
 		if err != nil {
 			return nil, err
 		}
-		p.TypeMeta = metav1.TypeMeta{}
 		l.Items = append(l.Items, *p)
 	}
 	l.ResourceVersion = rv
 	l.SetGroupVersionKind(gv.WithKind("PartialObjectMetadataList"))
 	return l, nil
+}
+
+// hasStatus reports whether obj's kind has a status, and so a path of its own for it. Whether that of
+// a custom resource has one, the object does not say.
+func hasStatus(obj runtime.Object) bool {
+	if _, ok := obj.(*unstructured.Unstructured); ok {
+		return false
+	}
+	return reflect.ValueOf(obj).Elem().FieldByName("Status").IsValid()
 }
 
 // fieldSet returns obj's selectable fields (see selectable).

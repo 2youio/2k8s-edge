@@ -151,8 +151,11 @@ func TestPartialObjectMetadata(t *testing.T) {
 		if l.Kind != "PartialObjectMetadataList" || len(l.Items) != 2 || l.Items[0].Name != "p1" || l.Items[0].Labels["app"] != "x" {
 			t.Fatalf("%s: %s", phase, body)
 		}
-		if ct := resp.Header.Get("Content-Type"); ct != acceptMetaList {
+		if ct := resp.Header.Get("Content-Type"); ct != mediaJSON {
 			t.Fatalf("%s: content type %q", phase, ct)
+		}
+		if l.Items[0].Kind != "PartialObjectMetadata" {
+			t.Fatalf("%s: the items have no kind: %s", phase, body)
 		}
 		resp, body = e.get(tok, "/api/v1/namespaces/default/pods",
 			mediaProto+";as=PartialObjectMetadataList;g=meta.k8s.io;v=v1")
@@ -176,6 +179,53 @@ func TestPartialObjectMetadata(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || !bytes.Contains(body, []byte(`"Table"`)) {
 		t.Fatalf("table: %d %s", resp.StatusCode, body)
 	}
+}
+
+// TestItemsOfLists: as from the apiserver, those of built-in types do not repeat their kind.
+func TestItemsOfLists(t *testing.T) {
+	e := newEnv(t)
+	tok := e.token("kube-system:a")
+	e.api.put(configMap("kube-system", "a", nil))
+	for _, phase := range []string{"online", "offline"} {
+		_, body := e.get(tok, configMaps, mediaJSON)
+		var l corev1.ConfigMapList
+		if err := json.Unmarshal(body, &l); err != nil || l.Kind != "ConfigMapList" || len(l.Items) != 1 || l.Items[0].Kind != "" {
+			t.Fatalf("%s: %v %s", phase, err, body)
+		}
+		// Alone it has one.
+		if _, body = e.get(tok, configMaps+"/a", mediaJSON); !bytes.Contains(body, []byte(`"kind":"ConfigMap"`)) {
+			t.Fatalf("%s: %s", phase, body)
+		}
+		e.tun.set(true)
+	}
+}
+
+// TestStatusOffline answers the path of a status from a stored list only for kinds that have one.
+func TestStatusOffline(t *testing.T) {
+	e := newEnv(t)
+	tok := e.token("kube-system:a")
+	e.api.put(configMap("kube-system", "a", nil))
+	e.api.put(pod("kube-system", "p", "edge-0001", nil))
+	e.expect(http.StatusOK, tok, configMaps)
+	e.expect(http.StatusOK, tok, "/api/v1/namespaces/kube-system/pods")
+	e.tun.set(true)
+	e.expect(http.StatusOK, tok, "/api/v1/namespaces/kube-system/pods/p/status")
+	e.expect(http.StatusServiceUnavailable, tok, configMaps+"/a/status")
+}
+
+// TestStatusOfACustomResourceOffline: an older list without the object does not make it a 404.
+func TestStatusOfACustomResourceOffline(t *testing.T) {
+	const pools = "/apis/crd.projectcalico.org/v1/ippools"
+	e := newEnv(t)
+	tok := e.token("kube-system:a")
+	e.expect(http.StatusOK, tok, pools)
+	x := unstructuredObj("crd.projectcalico.org/v1", "IPPool", "", "x")
+	x.SetLabels(map[string]string{"l": "1"})
+	e.api.put(x)
+	e.expect(http.StatusOK, tok, pools+"?labelSelector=l%3D1")
+	e.tun.set(true)
+	e.expect(http.StatusOK, tok, pools+"/x")
+	e.expect(http.StatusServiceUnavailable, tok, pools+"/x/status")
 }
 
 func TestTableOfflineIs503(t *testing.T) {
@@ -489,8 +539,8 @@ func TestLocalWatchFromOldResourceVersionIsGone(t *testing.T) {
 		t.Fatalf("resume: %+v", ev)
 	}
 	old := e.watch(tok, path+"?watch=1&resourceVersion="+l.ResourceVersion)
-	if old.resp.StatusCode != http.StatusGone {
-		t.Fatalf("old resourceVersion: %d", old.resp.StatusCode)
+	if ev := old.next(); old.resp.StatusCode != http.StatusOK || !isGone(ev) {
+		t.Fatalf("old resourceVersion: %d %s %s", old.resp.StatusCode, ev.Type, ev.Object.Raw)
 	}
 	// A client-go informer re-lists on that 410 and carries on.
 	cs := e.clientset(tok)
@@ -913,7 +963,7 @@ func TestRestoredClusterReplacesNewerSet(t *testing.T) {
 			e.api.put(configMap("kube-system", "kept", map[string]string{"i": "restored"}))
 			e.tun.set(false)
 			if watching {
-				if ev := w.next(); ev.Type != "ERROR" || !bytes.Contains(ev.Object.Raw, []byte(`"code":410`)) {
+				if ev := w.next(); !isGone(ev) {
 					t.Fatalf("want 410 ERROR, got %s %s", ev.Type, ev.Object.Raw)
 				}
 			} else {

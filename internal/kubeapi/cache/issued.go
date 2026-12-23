@@ -128,7 +128,7 @@ func (c *Cache) replayToken(w http.ResponseWriter, r *http.Request, sa Identity,
 	// 80% of the lifetime. With the token's own exp it would not ask for months after a reconnect.
 	lifetime := time.Duration(ptr.Deref(tr.Spec.ExpirationSeconds, 3600)) * time.Second
 	tr.Status = authnv1.TokenRequestStatus{Token: t.Token, ExpirationTimestamp: metav1.NewTime(now.Add(min(lifetime, left)))}
-	if err := writeEncoded(w, answerTarget(r), verbGet, http.StatusCreated, tr); err != nil {
+	if err := writeEncoded(w, answerTarget(r), http.StatusCreated, tr); err != nil {
 		writeStatus(w, r, err)
 	}
 }

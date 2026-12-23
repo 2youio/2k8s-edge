@@ -540,7 +540,7 @@ func (f *fakeAPI) serveWatch(w http.ResponseWriter, r *http.Request, fp fakePath
 	gvk := fakeResources[fp.res].gvk
 	mt := f.encoding(r, gvk)
 	info, _ := serializerFor(mt)
-	w.Header().Set("Content-Type", target{mediaType: mt}.contentType(verbWatch))
+	w.Header().Set("Content-Type", target{mediaType: mt}.watchContentType())
 	w.WriteHeader(http.StatusOK)
 	w.(http.Flusher).Flush()
 	fw := info.StreamSerializer.Framer.NewFrameWriter(w)

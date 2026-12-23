@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -314,6 +315,11 @@ func (w *localWatch) expectNone(d time.Duration) {
 		}
 	case <-time.After(d):
 	}
+}
+
+// isGone reports whether ev tells a client to list again.
+func isGone(ev metav1.WatchEvent) bool {
+	return ev.Type == "ERROR" && strings.Contains(string(ev.Object.Raw), `"code":410`)
 }
 
 // eventMeta decodes the name and resourceVersion of a JSON watch event's object.

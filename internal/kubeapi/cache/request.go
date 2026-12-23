@@ -11,6 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/validate/content"
 	metainternalversion "k8s.io/apimachinery/pkg/apis/meta/internalversion"
 	metainternalversionscheme "k8s.io/apimachinery/pkg/apis/meta/internalversion/scheme"
+	"k8s.io/apimachinery/pkg/apis/meta/internalversion/validation"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/labels"
@@ -60,7 +61,8 @@ type request struct {
 	subresource string
 	labels      labels.Selector
 	fields      fields.Selector
-	rv          string
+	from        uint64 // the resourceVersion, if versioned
+	versioned   bool
 	timeout     time.Duration
 	bookmarks   bool
 	initial     bool // sendInitialEvents=true
@@ -153,10 +155,14 @@ func parseRequest(r *http.Request, id Identity) (*request, bool) {
 	return req, ok
 }
 
-// listOptions reads q as the apiserver does.
+// listOptions reads q as the apiserver does, which tells the client what is wrong with it: the
+// error only says that something is.
 func listOptions(q url.Values) (*metainternalversion.ListOptions, error) {
 	opts := &metainternalversion.ListOptions{}
-	return opts, metainternalversionscheme.ParameterCodec.DecodeParameters(q, metav1.SchemeGroupVersion, opts)
+	if err := metainternalversionscheme.ParameterCodec.DecodeParameters(q, metav1.SchemeGroupVersion, opts); err != nil {
+		return opts, err
+	}
+	return opts, validation.ValidateListOptions(opts, true).ToAggregate()
 }
 
 func parseQuery(req *request, q url.Values) bool {
@@ -166,11 +172,14 @@ func parseQuery(req *request, q url.Values) bool {
 		}
 	}
 	opts, err := listOptions(q)
-	if err != nil {
+	if err != nil || opts.ResourceVersionMatch == metav1.ResourceVersionMatchExact {
 		return false
 	}
-	if opts.ResourceVersionMatch == metav1.ResourceVersionMatchExact {
-		return false
+	if opts.ResourceVersion != "" {
+		if req.from, err = parseRV(opts.ResourceVersion); err != nil {
+			return false
+		}
+		req.versioned = true
 	}
 	req.labels, req.fields = labels.Everything(), fields.Everything()
 	if opts.LabelSelector != nil {
@@ -195,9 +204,9 @@ func parseQuery(req *request, q url.Values) bool {
 	default:
 		req.verb = verbList
 	}
-	req.rv, req.bookmarks = opts.ResourceVersion, opts.AllowWatchBookmarks
+	req.bookmarks = opts.AllowWatchBookmarks
 	req.initial = opts.SendInitialEvents != nil
-	if req.initial && (!*opts.SendInitialEvents || req.verb != verbWatch) {
+	if req.initial && !*opts.SendInitialEvents {
 		return false
 	}
 	if opts.TimeoutSeconds != nil {
@@ -260,14 +269,10 @@ func negotiate(accept, verb string, isBuiltin bool) (target, bool) {
 	return target{}, false
 }
 
-// contentType is the Content-Type of an answer to verb.
-func (t target) contentType(verb string) string {
-	ct := t.mediaType
-	if t.metaGV != nil {
-		ct += ";as=" + metaKind(verb) + ";g=" + t.metaGV.Group + ";v=" + t.metaGV.Version
+// watchContentType is the Content-Type of a watch's answer.
+func (t target) watchContentType() string {
+	if t.mediaType == mediaProto {
+		return t.mediaType + ";stream=watch"
 	}
-	if verb == verbWatch && t.mediaType == mediaProto {
-		ct += ";stream=watch"
-	}
-	return ct
+	return t.mediaType
 }

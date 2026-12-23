@@ -202,13 +202,10 @@ func (c *Cache) serveFiltered(w http.ResponseWriter, r *http.Request, cl *client
 	defer cancel()
 	q := r.URL.Query()
 	opts, err := listOptions(q)
-	if err != nil {
-		writeStatus(w, r, apierrors.NewBadRequest(err.Error()))
-		return
-	}
+	valid := err == nil // else the query goes as it is, for the apiserver to refuse
 	initial := ptr.Deref(opts.SendInitialEvents, false)
 	// A get may ask for the present object as well: it does no harm.
-	consistent := (initial || !watches(r, opts)) && present.consistent(q)
+	consistent := valid && (initial || !watches(r, opts)) && present.consistent(q)
 	resp, err := c.sendRead(ctx, cl, r, q)
 	if err != nil {
 		c.passthroughFailed(w, r, cl, err)
@@ -223,12 +220,10 @@ func (c *Cache) serveFiltered(w http.ResponseWriter, r *http.Request, cl *client
 	switch mt, params, _ := mime.ParseMediaType(ct); {
 	case mt != mediaProto:
 		err = fmt.Errorf("cannot filter an answer in %q", ct)
-	case params["stream"] == verbWatch && !present.resumable(opts):
-		err = errViewChanged
 	case params["stream"] == verbWatch:
 		defer context.AfterFunc(present.ctx, cancel)()
 		defer context.AfterFunc(c.ctx, cancel)()
-		err = serveFilteredWatch(w, r, resp, present, present.of(cl.id, gvr), consistent)
+		err = serveFilteredWatch(w, r, resp, present, present.of(cl.id, gvr), opts, consistent)
 	default:
 		err = c.serveFilteredRead(w, r, cl.id, resp, gvr, present, consistent)
 	}
@@ -287,15 +282,20 @@ func (c *Cache) serveFilteredRead(w http.ResponseWriter, r *http.Request, id Ide
 	if obj, err = c.answer(req, obj); err != nil {
 		return err
 	}
-	return writeEncoded(w, req.target, req.verb, http.StatusOK, obj)
+	return writeEncoded(w, req.target, http.StatusOK, obj)
 }
 
 // serveFilteredWatch answers the events in resp until it ends, or the view does: the client then
 // lists again. It returns an error having written nothing.
-func serveFilteredWatch(w http.ResponseWriter, r *http.Request, resp *http.Response, present *viewed, v View, consistent bool) error {
+func serveFilteredWatch(w http.ResponseWriter, r *http.Request, resp *http.Response, present *viewed, v View,
+	opts *metainternalversion.ListOptions, consistent bool) error {
 	t, ok := negotiate(r.Header.Get("Accept"), verbWatch, true)
 	if !ok {
 		return errNotAcceptable
+	}
+	if !present.resumable(opts) {
+		t.endWatch(w, errViewChanged)
+		return nil
 	}
 	dec, err := eventDecoder(resp)
 	if err != nil {

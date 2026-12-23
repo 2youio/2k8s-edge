@@ -56,7 +56,7 @@ func (c *Cache) serveRead(w http.ResponseWriter, r *http.Request, cl *client, re
 	}
 	if err == nil {
 		c.touch(cl.id, sel)
-		err = writeEncoded(w, req.target, req.verb, http.StatusOK, answer)
+		err = writeEncoded(w, req.target, http.StatusOK, answer)
 	}
 	if err != nil {
 		writeStatus(w, r, err)
@@ -203,15 +203,21 @@ func (c *Cache) storedObject(id Identity, get selector) (runtime.Object, error) 
 	if err != nil {
 		return nil, err
 	}
+	exists := false
 	for _, m := range cands {
 		data, err := c.cfg.Store.object(string(id), m.Selector.key(), objectKey(get.Namespace, get.Name))
 		if err != nil {
 			return nil, err
 		}
 		if data != nil {
-			return decode(data)
+			obj, err := decode(data)
+			if err == nil && get.Subresource != "" && m.Selector.key() != key && !hasStatus(obj) {
+				exists = true // but the apiserver may have no such path
+				continue
+			}
+			return obj, err
 		}
-		if covers(m, &byName) {
+		if !exists && covers(m, &byName) {
 			return nil, apierrors.NewNotFound(gvr.GroupResource(), get.Name)
 		}
 	}
@@ -271,12 +277,12 @@ func (c *Cache) listAnswer(req *request, gvk schema.GroupVersionKind, items []ru
 }
 
 // writeEncoded answers obj, or returns an error having written nothing.
-func writeEncoded(w http.ResponseWriter, t target, verb string, code int, obj runtime.Object) error {
+func writeEncoded(w http.ResponseWriter, t target, code int, obj runtime.Object) error {
 	data, err := encode(obj, t.mediaType)
 	if err != nil {
 		return err
 	}
-	w.Header().Set("Content-Type", t.contentType(verb))
+	w.Header().Set("Content-Type", t.mediaType) // the apiserver does not repeat the as= either
 	w.WriteHeader(code)
 	_, _ = w.Write(data)
 	return nil
@@ -297,7 +303,7 @@ func writeStatus(w http.ResponseWriter, r *http.Request, err error) {
 		w.Header().Set("Retry-After", strconv.Itoa(secs))
 	}
 	st := statusObject(err)
-	_ = writeEncoded(w, answerTarget(r), verbGet, cmp.Or(int(st.Code), http.StatusInternalServerError), st)
+	_ = writeEncoded(w, answerTarget(r), cmp.Or(int(st.Code), http.StatusInternalServerError), st)
 }
 
 // unavailable is the 503 for an unreachable apiserver and no cached answer.
@@ -319,6 +325,8 @@ func (c *Cache) serveWatch(w http.ResponseWriter, r *http.Request, cl *client, r
 			// No list to watch from, or it cannot be kept; the apiserver may
 			// still allow the watch.
 			c.passthrough(w, r, cl)
+		case apierrors.IsResourceExpired(err):
+			req.target.endWatch(w, err)
 		default:
 			writeStatus(w, r, err)
 		}
@@ -370,7 +378,7 @@ func (t target) startWatch(w http.ResponseWriter) (write func(watch.EventType, r
 	info, _ := serializerFor(t.mediaType)
 	fw := info.StreamSerializer.Framer.NewFrameWriter(w)
 	flush = http.NewResponseController(w).Flush
-	w.Header().Set("Content-Type", t.contentType(verbWatch))
+	w.Header().Set("Content-Type", t.watchContentType())
 	w.WriteHeader(http.StatusOK)
 	_ = flush()
 	return func(typ watch.EventType, obj runtime.Object) error {
@@ -382,6 +390,13 @@ func (t target) startWatch(w http.ResponseWriter) (write func(watch.EventType, r
 	}, flush
 }
 
+// endWatch answers a watch that cannot begin with err as its only event, as the apiserver does.
+func (t target) endWatch(w http.ResponseWriter, err error) {
+	write, flush := t.startWatch(w)
+	_ = write(watch.Error, statusObject(err))
+	_ = flush()
+}
+
 // watchTimeout is the client's limit, else the apiserver's own default: the
 // client is authorized again when it comes back.
 func watchTimeout(req *request) time.Duration {
@@ -390,13 +405,6 @@ func watchTimeout(req *request) time.Duration {
 
 // openWatch authorizes req, fills its selection and subscribes to it.
 func (c *Cache) openWatch(r *http.Request, cl *client, req *request) (*selection, *watcher, []event, error) {
-	var from uint64
-	if req.rv != "" {
-		var err error
-		if from, err = parseRV(req.rv); err != nil {
-			return nil, nil, nil, apierrors.NewBadRequest("invalid resourceVersion: " + err.Error())
-		}
-	}
 	sel := req.selector()
 	m, live, err := c.state(cl.id, sel)
 	if err != nil {
@@ -406,7 +414,7 @@ func (c *Cache) openWatch(r *http.Request, cl *client, req *request) (*selection
 	// for it. Without a resourceVersion it wants the most recent set.
 	loaded := c.loaded(cl.id, sel)
 	behind := loaded != nil && loaded.mustList()
-	if !m.stored() || behind || from > m.RV || (!live && req.rv == "") {
+	if !m.stored() || behind || req.from > m.RV || (!live && !req.versioned) {
 		var list runtime.Object
 		present := c.viewed.Load()
 		if list, err = c.fetch(r.Context(), cl, sel, sel.query(), false); err == nil {
@@ -430,7 +438,7 @@ func (c *Cache) openWatch(r *http.Request, cl *client, req *request) (*selection
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	wch, first, err := s.subscribe(from, req.bookmarks, req.initial)
+	wch, first, err := s.subscribe(req.from, req.bookmarks, req.initial)
 	return s, wch, first, err
 }
 

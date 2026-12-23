@@ -191,6 +191,20 @@ func TestFilteredReads(t *testing.T) {
 	})
 }
 
+// TestFilteredInvalidOptions: the apiserver gets them as they are, and refuses them.
+func TestFilteredInvalidOptions(t *testing.T) {
+	e := newSiteEnv(t, "site-a")
+	for _, q := range []string{"resourceVersionMatch=NotOlderThan", "resourceVersion=1&resourceVersionMatch=Some", "limit=x"} {
+		e.get(e.tok, slicesPath+"?"+q, mediaJSON)
+		e.api.mu.Lock()
+		sent := slices.ContainsFunc(e.api.reqs, func(r fakeReq) bool { return r.path == slicesPath && r.query == q })
+		e.api.mu.Unlock()
+		if !sent {
+			t.Errorf("%s has not reached the apiserver", q)
+		}
+	}
+}
+
 func TestFilteredPages(t *testing.T) {
 	bothEncodings(t, func(t *testing.T, mt string) {
 		e := newSiteEnv(t, "a")
@@ -243,8 +257,8 @@ func TestNoUnfilteredReads(t *testing.T) {
 		{"extra slashes", "/apis/discovery.k8s.io/v1/namespaces/apps/endpointslices/web/?x=y", mediaJSON, nil, mediaJSON},
 		{"impersonation", slicesPath, mediaJSON, impersonate, mediaJSON},
 		{"impersonation, get", "/api/v1/namespaces/apps/endpoints/web", mediaJSON, impersonate, mediaJSON},
-		{"metadata list", slicesPath + "?x=y", acceptMetaList, nil, acceptMetaList},
-		{"metadata", "/api/v1/namespaces/apps/endpoints/web?x=y", metaAccept, nil, metaAccept},
+		{"metadata list", slicesPath + "?x=y", acceptMetaList, nil, mediaJSON},
+		{"metadata", "/api/v1/namespaces/apps/endpoints/web?x=y", metaAccept, nil, mediaJSON},
 		{"kubectl", slicesPath, acceptTable + ",application/json;as=Table;v=v1beta1;g=meta.k8s.io,application/json", nil, mediaJSON},
 		{"kubectl passed through", slicesPath + "?x=y", acceptTable + ",application/json", nil, mediaJSON},
 		{"no Accept", slicesPath + "?x=y", "", nil, mediaJSON},
@@ -254,7 +268,7 @@ func TestNoUnfilteredReads(t *testing.T) {
 			if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "web") || strings.Contains(string(body), "b1") {
 				t.Fatalf("%d %s", resp.StatusCode, body)
 			}
-			if !strings.HasPrefix(c.contentType, mediaJSON+";as") && !strings.Contains(string(body), "a1") {
+			if !strings.HasPrefix(c.name, "metadata") && !strings.Contains(string(body), "a1") {
 				t.Fatalf("own endpoint missing: %s", body)
 			}
 			if got := resp.Header.Get("Content-Type"); got != c.contentType {
@@ -578,15 +592,21 @@ func TestPassedThroughResume(t *testing.T) {
 		t.Helper()
 		e.expect(http.StatusOK, e.tok, slicesPath+query)
 	}
-	e.expect(http.StatusGone, e.tok, watch) // it may be of before the start
+	gone := func(watch string) {
+		t.Helper()
+		if ev := e.watch(e.tok, watch).next(); !isGone(ev) {
+			t.Fatalf("%s: %s %s", watch, ev.Type, ev.Object.Raw)
+		}
+	}
+	gone(watch) // it may be of before the start
 	list("?limit=5&continue=0")
-	e.expect(http.StatusGone, e.tok, watch) // its first page may be of before
+	gone(watch) // its first page may be of before
 	list("?x=y&resourceVersion=0")
 	e.expect(http.StatusOK, e.tok, watch)
-	e.expect(http.StatusGone, e.tok, slicesPath+"?watch=1&x=y&resourceVersion=1")
+	gone(slicesPath + "?watch=1&x=y&resourceVersion=1")
 
 	e.move("b")
-	e.expect(http.StatusGone, e.tok, watch)
+	gone(watch)
 	e.expect(http.StatusOK, e.tok, slicesPath+"?watch=1&x=y&timeoutSeconds=1&resourceVersion=0")
 	list("") // from the cache as well
 	e.expect(http.StatusOK, e.tok, watch)

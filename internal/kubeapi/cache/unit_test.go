@@ -24,6 +24,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -63,6 +64,14 @@ func TestParseRequest(t *testing.T) {
 		{url: "/api/v1/pods?watch=1&sendInitialEvents=false"},
 		{url: "/api/v1/pods?watch=1&timeoutSeconds=x"},
 		{url: "/api/v1/pods?labelSelector=%3D%3D%3D"},
+		{url: "/api/v1/pods?resourceVersion=5&resourceVersionMatch=NotOlderThan", ok: true, verb: verbList, res: "pods"},
+		{url: "/api/v1/pods?resourceVersionMatch=NotOlderThan"},
+		{url: "/api/v1/pods?resourceVersion=5&resourceVersionMatch=Some"},
+		{url: "/api/v1/pods?resourceVersion=x"},
+		{url: "/api/v1/pods?watch=1&resourceVersion=x"},
+		{url: "/api/v1/pods?watch=1&resourceVersionMatch=NotOlderThan"},
+		{url: "/api/v1/pods?watch=1&sendInitialEvents=true&resourceVersionMatch=NotOlderThan", ok: true, verb: verbWatch, res: "pods"},
+		{url: "/api/v1/pods?watch=1&sendInitialEvents=true"},
 		{url: "/api"},
 		{url: "/apis/apps/v1"},
 		{url: "/version"},
@@ -139,10 +148,7 @@ func TestNegotiate(t *testing.T) {
 		}
 	}
 	tg := target{mediaType: mediaProto, metaGV: meta1}
-	if ct := tg.contentType(verbWatch); ct != mediaProto+";as=PartialObjectMetadata;g=meta.k8s.io;v=v1;stream=watch" {
-		t.Error(ct)
-	}
-	if ct := tg.contentType(verbList); ct != mediaProto+";as=PartialObjectMetadataList;g=meta.k8s.io;v=v1" {
+	if ct := tg.watchContentType(); ct != mediaProto+";stream=watch" {
 		t.Error(ct)
 	}
 }
@@ -848,6 +854,21 @@ func TestReplaceWithoutItemVersions(t *testing.T) {
 		r, err := s.replace("id", m.Selector.key(), m, []storedObject{{Key: "a/a", Data: []byte(tc.data)}}, 0, time.Now())
 		if err != nil || len(r.changes) != tc.changes {
 			t.Fatalf("answer %d: %d changes (%v), want %d", i, len(r.changes), err, tc.changes)
+		}
+	}
+}
+
+func TestHasStatus(t *testing.T) {
+	for name, c := range map[string]struct {
+		obj  runtime.Object
+		want bool
+	}{
+		"built-in with":    {&corev1.Pod{}, true},
+		"built-in without": {&corev1.ConfigMap{}, false},
+		"custom":           {&unstructured.Unstructured{Object: map[string]any{"status": map[string]any{}}}, false},
+	} {
+		if got := hasStatus(c.obj); got != c.want {
+			t.Errorf("%s: %v", name, got)
 		}
 	}
 }
