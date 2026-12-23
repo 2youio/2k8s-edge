@@ -549,6 +549,9 @@ func TestDaemonSets(t *testing.T) {
 	c.want(3, "pods left 2s after the taint example.com/maintenance: default/broken", append(slices.Clone(full), "--drain-timeout", "2s")...)
 	c.untouched()
 	c.api.Delete(apitest.Pods, "default", "broken")
+	for !c.api.Get(apitest.Pods, "default", "agent", &corev1.Pod{}) { // the DaemonSet's, after the taint
+		time.Sleep(10 * time.Millisecond)
+	}
 	c.becomes("no pods", "")
 	c.want(0, "", full...) // it is gone, and that is logged
 	if !strings.Contains(c.log, "DaemonSet default/agent has no pod on the node now") {
