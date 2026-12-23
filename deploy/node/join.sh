@@ -21,6 +21,7 @@ state=$ROOT/var/lib/2k8s-kube-api
 kubelet_dir=$ROOT/var/lib/kubelet
 units_dir=$ROOT/etc/systemd/system
 units='kubelet.service 2k8s-kube-api.service 2k8s-kube-api-failed.service'
+containerd_dropin=$units_dir/containerd.service.d/50-2k8s-edge.conf # the node agent's
 token_file=$etc/bootstrap-token
 bootstrap_kubeconfig=$etc/bootstrap-kubeconfig
 client_cert=$kubelet_dir/pki/kubelet-client-current.pem
@@ -266,6 +267,16 @@ remove_pods() {
     fi
 }
 
+# own_containerd gives the host its own containerd back, if the node agent has put another in its place.
+own_containerd() {
+    [ -e "$containerd_dropin" ] || return 0
+    rm -f "${containerd_dropin:?}"
+    rmdir "${containerd_dropin%/*}" 2>/dev/null || : # there may be others
+    sync
+    systemctl daemon-reload
+    systemctl restart containerd.service || die "the host's own containerd does not start; nothing was deleted"
+}
+
 # reset with --keep-pods is for another kubelet that takes over the pods, such as KubeEdge's.
 reset() {
     case "$*" in
@@ -284,6 +295,7 @@ reset() {
     [ -n "$keep" ] || remove_pods
     stop_rest
     systemctl disable --quiet kubelet.service 2k8s-kube-api.service 2>/dev/null || :
+    own_containerd # the other one is in $opt
     if [ -n "$keep" ]; then
         rm -f "${kubelet_dir:?}/kubeconfig" "${kubelet_dir:?}"/pki/kubelet-client-* "${kubelet_dir:?}"/pki/kubelet-server-*
     else

@@ -43,6 +43,7 @@ func newHost(t *testing.T) *host {
 "is-active --quiet systemd-resolved.service") exit 0 ;;
 is-active*) exit 3 ;;
 "restart 2k8s-kube-api.service") mkdir -p "$JOIN_TEST_ROOT/var/lib/2k8s-kube-api/pki" && echo ca >"$JOIN_TEST_ROOT/var/lib/2k8s-kube-api/pki/local-ca.crt" ;;
+"restart containerd.service") [ ! -e "$JOIN_TEST_ROOT/no-containerd" ] ;;
 "restart kubelet.service") [ -e "$JOIN_TEST_ROOT/no-cert" ] || { mkdir -p "$JOIN_TEST_ROOT/var/lib/kubelet/pki" && echo cert >"$JOIN_TEST_ROOT/var/lib/kubelet/pki/kubelet-client-current.pem"; } ;;
 esac`)
 	h.command("bin/umount", `[ ! -e "$JOIN_TEST_ROOT/busy" ]`)
@@ -368,6 +369,32 @@ func TestResetForAnotherKubelet(t *testing.T) {
 		}
 	}
 	h.mustJoin()
+}
+
+// TestResetGivesContainerdBack: before the node agent's is deleted.
+func TestResetGivesContainerdBack(t *testing.T) {
+	const dropin = "etc/systemd/system/" + agent.ContainerdDropin
+	for _, args := range [][]string{{"reset"}, {"reset", "--keep-pods"}} {
+		h := newHost(t)
+		h.mustJoin()
+		h.write("root/"+dropin, "[Service]\n")
+		h.write("root/no-containerd", "")
+		if h.run("", args...) || h.exists(dropin) || !h.exists("opt/2k8s-edge/bin") || !strings.Contains(h.lastOutput, "nothing was deleted") {
+			t.Errorf("%v with a containerd that does not start:\n%s", args, h.lastOutput)
+		}
+		if err := os.Remove(filepath.Join(h.root, "no-containerd")); err != nil {
+			t.Fatal(err)
+		}
+		h.write("root/"+dropin, "[Service]\n")
+		if !h.run("", args...) || h.exists(dropin) || h.exists("opt/2k8s-edge") {
+			t.Errorf("%v:\n%s", args, h.lastOutput)
+		}
+		log := h.log()
+		restart := strings.LastIndex(log, "systemctl restart containerd.service")
+		if stop := strings.LastIndex(log, "systemctl stop kubelet.service"); restart < stop || !strings.HasSuffix(strings.TrimSpace(log[:restart]), "systemctl daemon-reload") {
+			t.Errorf("%v:\n%s", args, log)
+		}
+	}
 }
 
 // TestResetKeepsASymlink: the kubelet's directory is often on a volume of its own.

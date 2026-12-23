@@ -1,7 +1,9 @@
 package agent
 
 import (
+	"archive/tar"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -63,6 +65,8 @@ type host struct {
 	reload      error             // returned by Reload
 	runAfter    error             // returned by RunAfter
 	wantSelf    bool              // a restart of the agent was asked for
+
+	startContainerd func() error
 }
 
 func (h *host) Digest(_ context.Context, build string, a Artifact) (string, error) {
@@ -72,7 +76,24 @@ func (h *host) Digest(_ context.Context, build string, a Artifact) (string, erro
 	if build != "2027.01" {
 		return "", fmt.Errorf("no build %s", build)
 	}
-	return sum([]byte(string(a.Component) + " " + a.Version)), nil
+	return sum([]byte(artifact(a))), nil
+}
+
+// artifact is what a build has for a component.
+func artifact(a Artifact) string {
+	if a.Component != Containerd {
+		return string(a.Component) + " " + a.Version
+	}
+	var b bytes.Buffer
+	z := gzip.NewWriter(&b)
+	w := tar.NewWriter(z)
+	for _, name := range []string{"containerd", "containerd-stress", "ctr", "containerd-shim-runc-v2"} {
+		content := name + " " + a.Version
+		_ = w.WriteHeader(&tar.Header{Name: "bin/" + name, Typeflag: tar.TypeReg, Mode: 0o755, Size: int64(len(content))})
+		_, _ = w.Write([]byte(content))
+	}
+	_, _ = w.Close(), z.Close()
+	return b.String()
 }
 
 func (h *host) Fetch(_ context.Context, a Artifact) (io.ReadCloser, error) {
@@ -82,7 +103,7 @@ func (h *host) Fetch(_ context.Context, a Artifact) (io.ReadCloser, error) {
 	}
 	s, ok := h.content[a]
 	if !ok {
-		s = string(a.Component) + " " + a.Version
+		s = artifact(a)
 	}
 	return io.NopCloser(bytes.NewBufferString(s)), nil
 }
@@ -91,6 +112,9 @@ func (h *host) Restart(_ context.Context, unit string) error {
 	h.restarts = append(h.restarts, unit)
 	if h.restart != nil {
 		return h.restart
+	}
+	if unit == containerdUnit {
+		return h.startContainerd()
 	}
 	h.kubelet = h.linked(Kubelet)
 	h.running[unit] = h.loaded[unit]

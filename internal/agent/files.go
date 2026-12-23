@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
@@ -36,12 +37,17 @@ type state struct {
 	SettingsFailure *filesFailure `json:"settingsFailure,omitempty"`
 	// FilesUndone counts the interrupted changes of the host's files since the last one that ended.
 	FilesUndone int `json:"filesUndone,omitempty"`
+	// RuntimeChanged is when containerd was last replaced: shims may be left without a container.
+	RuntimeChanged *time.Time `json:"runtimeChanged,omitempty"`
 }
 
 type attempt struct {
 	Target edgev1.Target `json:"target"`
 	// Kubelet is the version that ran before.
 	Kubelet string `json:"kubelet"`
+	// Runtime is the same, once another was tried, and Undone how often a power cut or the like ended that.
+	Runtime *runtimeState `json:"runtime,omitempty"`
+	Undone  int           `json:"undone,omitempty"`
 	// KubeAPI is the same, once the target's has taken over.
 	KubeAPI string `json:"kubeApi,omitempty"`
 }
@@ -57,6 +63,9 @@ type pending struct {
 	Files  string            `json:"files,omitempty"`
 	Before map[string][]byte `json:"before,omitempty"`
 	Judge  bool              `json:"judge,omitempty"`
+	// Runtime is the containerd and runc of before, with the Component Containerd. The kubelet of before
+	// is in Previous if it goes back too.
+	Runtime *runtimeState `json:"runtime,omitempty"`
 }
 
 type failure struct {
@@ -95,15 +104,19 @@ func (a *Agent) saveState(st *state) error {
 	return nil
 }
 
-// digestError is a binary that is not the build's.
-type digestError struct{ msg string }
-
-func (e digestError) Error() string { return e.msg }
+// final is why a target will not do on this host: it is not tried again. Nothing was stopped.
+type final struct {
+	reason string // of the condition
+	error
+}
 
 // fetch puts a build's binary beside the installed ones, unless it is there already. One
 // that is there was checked when fetched, or came with the node: it will do when the build's
 // digest cannot be had.
 func (a *Agent) fetch(ctx context.Context, build string, art Artifact) error {
+	if art.Component == Containerd || art.Component == Runc {
+		return a.fetchRuntime(ctx, build, art)
+	}
 	path := a.path(art.Component, art.Version)
 	want, err := a.Fetcher.Digest(ctx, build, art)
 	if err != nil {
@@ -131,7 +144,7 @@ func install(ctx context.Context, f Fetcher, path, want string, art Artifact) er
 			return err
 		}
 		if got := hex.EncodeToString(h.Sum(nil)); got != want {
-			return digestError{fmt.Sprintf("%s %s: sha256 is %s, the build has %s", art.Component, art.Version, got, want)}
+			return final{edgev1.ReasonDigestMismatch, fmt.Errorf("%s %s: sha256 is %s, the build has %s", art.Component, art.Version, got, want)}
 		}
 		return nil
 	})
@@ -156,7 +169,7 @@ func (a *Agent) linkPath(c Component) string {
 	switch c {
 	case KubeletConfig:
 		dir = "etc"
-	case HostFiles:
+	case HostFiles, Containerd, Runc:
 		dir = ""
 	}
 	return filepath.Join(a.Dir, dir, string(c))
@@ -218,10 +231,11 @@ func removeFile(path string) error {
 	return nil
 }
 
-// linked returns the version a component's link points at; "" for a config or HostFiles not made yet.
+// linked returns the version a component's link points at; "" for one that has none yet, but not for a binary
+// of the node.
 func (a *Agent) linked(c Component) (string, error) {
 	t, err := os.Readlink(a.linkPath(c))
-	if (c == KubeletConfig || c == HostFiles) && errors.Is(err, fs.ErrNotExist) {
+	if c != Kubelet && c != KubeAPI && errors.Is(err, fs.ErrNotExist) {
 		return "", nil
 	}
 	if err != nil {

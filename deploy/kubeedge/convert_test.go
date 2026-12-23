@@ -15,12 +15,18 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/2youio/2k8s-edge/internal/agent"
 )
 
 const (
 	token = "abcdef.0123456789abcdef"
 	work  = "var/lib/2k8s-edge-convert"
 	pem   = "-----BEGIN CERTIFICATE-----\n"
+
+	// The node agent's, for another containerd.
+	dropin        = "etc/systemd/system/" + agent.ContainerdDropin
+	dropinOfAgent = "# host: /usr/bin/containerd --config /etc/containerd/config.toml\n[Service]\n"
 )
 
 // systemctl keeps the state of units in files, and goes by their guards as systemd does. It
@@ -461,6 +467,35 @@ func TestCgroupDriver(t *testing.T) {
 	}
 }
 
+// TestRevertGivesContainerdBack: edgecore gets the host's own, and 2k8s-edge the node agent's if the way back fails.
+func TestRevertGivesContainerdBack(t *testing.T) {
+	for _, driver := range []string{"systemd", "cgroupfs"} { // with cgroupfs the config changes too
+		h := newHost(t)
+		if driver == "systemd" {
+			h.write("root/etc/containerd/config.toml", strings.Replace(runtimes, "SystemdCgroup = false", "SystemdCgroup = true", 1))
+		}
+		h.write("root/state/edgecore-driver", driver)
+		h.must("2k8s-edge")
+		h.write("root/"+dropin, dropinOfAgent)
+		h.write("root/not-ready", "")
+		h.run("kubeedge")
+		h.settled("2k8s-edge")
+		if h.read(dropin) != dropinOfAgent || h.exists(work+"/containerd/dropin") || !strings.Contains(h.read("calls"), "restart containerd") {
+			t.Errorf("%s, a failed revert:\n%s", driver, h.read("calls"))
+		}
+		h.remove("not-ready")
+		h.must("kubeedge")
+		calls := h.read("calls")
+		if back, start := strings.Index(calls, "restart containerd"), strings.Index(calls, "start edgecore"); back < 0 || back > start || strings.Count(calls, "restart containerd") != 1 {
+			t.Errorf("%s:\n%s", driver, calls)
+		}
+		h.settled("edgecore")
+		if h.exists(filepath.Dir(dropin)) {
+			t.Error("the drop-in is left")
+		}
+	}
+}
+
 func TestCgroupDriverIsRight(t *testing.T) {
 	h := newHost(t)
 	h.write("root/etc/containerd/config.toml", `version = 2
@@ -759,6 +794,7 @@ func atEachCommand(t *testing.T, systemctl string, test func(t *testing.T, h *ho
 			h := newHost(t)
 			if mode == "kubeedge" {
 				h.must("2k8s-edge")
+				h.write("root/"+dropin, dropinOfAgent)
 			}
 			h.write("bin/systemctl", systemctl)
 			h.write("root/crash", strconv.Itoa(n))
@@ -790,6 +826,9 @@ func atEachCommand(t *testing.T, systemctl string, test func(t *testing.T, h *ho
 func TestPowerCuts(t *testing.T) {
 	atEachCommand(t, systemctl, func(t *testing.T, h *host, mode string) {
 		h.reboot()
+		if mode == "kubeedge" && h.exists(dropin) != (h.side() == "2k8s-edge") {
+			t.Errorf("runs %s, the node agent's containerd: %t", h.side(), h.exists(dropin))
+		}
 		if h.exists(work+"/unsettled") || h.exists("etc/2k8s-kube-api/bootstrap-token") {
 			t.Error("the first start after a power cut has not cleaned up")
 		}
@@ -814,6 +853,9 @@ func TestEndedSwitch(t *testing.T) {
 		}
 		side := h.side()
 		h.settled(side)
+		if mode == "kubeedge" && h.exists(dropin) != (side == "2k8s-edge") {
+			t.Errorf("runs %s, the node agent's containerd: %t", side, h.exists(dropin))
+		}
 		if h.exists(work+"/converted") != (side == "2k8s-edge") {
 			t.Fatalf("runs %s", side)
 		}

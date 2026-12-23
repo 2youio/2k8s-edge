@@ -30,11 +30,14 @@ import (
 // Component is what the agent installs in versions; it is also the name of its link.
 type Component string
 
-// The components: two binaries of a build, and the kubelet's rendered config.
+// The components: two binaries of a build, the kubelet's rendered config, and what replaces the host's own
+// containerd and runc.
 const (
 	Kubelet       Component = "kubelet"
 	KubeAPI       Component = "2k8s-kube-api"
 	KubeletConfig Component = "kubelet-config"
+	Containerd    Component = "containerd"
+	Runc          Component = "runc"
 )
 
 // RollbackCommand is the 2k8s-kube-api subcommand that must call Agent.RollbackSelf, with
@@ -101,6 +104,8 @@ type Agent struct {
 	// Try checks settings of the cluster beside the tunnel that is there; nil leaves the host's alone.
 	Try func(context.Context, Settings) error
 	CAs CAFiles
+	// Runtime is the host's containerd; nil leaves it alone.
+	Runtime ContainerRuntime
 
 	Fetcher Fetcher
 	Systemd Systemd
@@ -116,6 +121,8 @@ type Agent struct {
 	// restarting is set once the agent has asked systemd to restart it.
 	restarting bool
 	cas        *publishedCAs
+	// idle has since when shims had no container, by process.
+	idle map[ShimProcess]time.Time
 	// saved is for tests, called when the state was written.
 	saved func()
 }
@@ -178,6 +185,7 @@ func (a *Agent) Reconcile(ctx context.Context) error {
 	if a.switching() {
 		return nil
 	}
+	a.endIdleShims(ctx, st)
 	var n corev1.Node
 	if err := a.Client.Get(ctx, client.ObjectKey{Name: a.NodeName}, &n); err != nil {
 		return err
@@ -264,7 +272,7 @@ func (a *Agent) applyVersions(ctx context.Context, n *corev1.Node, st *state) (*
 	if err != nil {
 		return &verdict{edgev1.ReasonInstallFailed, err.Error()}, nil
 	}
-	current := running == target.Versions
+	current := running.Has(target.Versions)
 	// A failure is reported until the next attempt; the way back, with no upgrade, is none.
 	if st.Attempt != nil && current || st.Failure != nil && (!current || target.Upgrade != "") {
 		st.Failure = nil
@@ -279,17 +287,21 @@ func (a *Agent) applyVersions(ctx context.Context, n *corev1.Node, st *state) (*
 		return nil, nil
 	}
 
-	if c := nodes.Condition(n, edgev1.ConditionEdgeSoftwareCurrent); c == nil || c.Reason != edgev1.ReasonFetchFailed {
-		if err := a.setCondition(ctx, n, corev1.ConditionFalse, edgev1.ReasonInstalling,
-			fmt.Sprintf("installing kubelet %s and 2k8s-kube-api %s", target.Kubelet, target.KubeAPI)); err != nil {
-			return nil, err
-		}
-	}
 	if st.Attempt == nil || st.Attempt.Target != target {
 		st.Attempt = &attempt{Target: target, Kubelet: running.Kubelet}
 	}
+	runtime, err := a.planRuntime(ctx, target)
+	if err != nil {
+		return a.endAttempt(ctx, st, edgev1.ReasonInstallFailed, err)
+	}
+	if c := nodes.Condition(n, edgev1.ConditionEdgeSoftwareCurrent); c == nil || c.Reason != edgev1.ReasonFetchFailed {
+		if err := a.setCondition(ctx, n, corev1.ConditionFalse, edgev1.ReasonInstalling,
+			"installing "+describe(target.Versions, runtime)); err != nil {
+			return nil, err
+		}
+	}
 	// Every binary is fetched and checked before any is installed.
-	var artifacts []Artifact
+	artifacts := runtime.artifacts()
 	if target.Kubelet != running.Kubelet {
 		artifacts = append(artifacts, Artifact{Kubelet, target.Kubelet})
 	}
@@ -299,13 +311,12 @@ func (a *Agent) applyVersions(ctx context.Context, n *corev1.Node, st *state) (*
 	fetchCtx, cancel := context.WithTimeoutCause(ctx, a.FetchTimeout, fmt.Errorf("not downloaded within %s", a.FetchTimeout))
 	defer cancel()
 	for _, art := range artifacts {
-		err := a.fetch(fetchCtx, target.Build, art)
-		if bad, ok := errors.AsType[digestError](err); ok {
-			return nil, a.fail(ctx, st, edgev1.ReasonDigestMismatch, bad.Error())
+		if err := a.fetch(fetchCtx, target.Build, art); err != nil {
+			return a.endAttempt(ctx, st, edgev1.ReasonFetchFailed, fmt.Errorf("%s %s: %w", art.Component, art.Version, err))
 		}
-		if err != nil {
-			return &verdict{edgev1.ReasonFetchFailed, fmt.Sprintf("%s %s: %v", art.Component, art.Version, err)}, ctx.Err()
-		}
+	}
+	if err := a.checkRuntime(fetchCtx, runtime); err != nil {
+		return a.endAttempt(ctx, st, edgev1.ReasonFetchFailed, err)
 	}
 	// The downloads took time: the upgrade may have been given up.
 	var now corev1.Node
@@ -315,21 +326,36 @@ func (a *Agent) applyVersions(ctx context.Context, n *corev1.Node, st *state) (*
 	if now.Annotations[edgev1.AnnotationTargetVersion] != raw {
 		return &verdict{edgev1.ReasonInstalling, "the target changed during the download"}, nil
 	}
-	for _, art := range artifacts {
-		failed := ""
-		if art.Component == Kubelet {
-			failed, err = a.switchKubelet(ctx, st, Kubelet, art.Version)
-		} else {
-			err = a.switchSelf(ctx, st, art.Version)
-		}
-		if err != nil {
-			return &verdict{edgev1.ReasonInstallFailed, err.Error()}, ctx.Err()
-		}
-		if failed != "" {
-			return nil, a.fail(ctx, st, edgev1.ReasonRolledBack, failed)
-		}
+	failed, err := a.switchRuntime(ctx, st, runtime)
+	if err == nil && failed == "" && target.Kubelet != running.Kubelet {
+		failed, err = a.switchKubelet(ctx, st, Kubelet, target.Kubelet)
+	}
+	if err == nil && failed == "" && target.KubeAPI != running.KubeAPI {
+		err = a.switchSelf(ctx, st, target.KubeAPI)
+	}
+	switch {
+	case err != nil:
+		return &verdict{edgev1.ReasonInstallFailed, err.Error()}, ctx.Err()
+	case failed != "":
+		return nil, a.fail(ctx, st, edgev1.ReasonRolledBack, failed)
 	}
 	return nil, nil
+}
+
+// describe names what an attempt installs, the host's own containerd and runc too.
+func describe(v edgev1.Versions, p *runtimePlan) string {
+	if p == nil {
+		return v.String()
+	}
+	return edgev1.Versions{Kubelet: v.Kubelet, KubeAPI: v.KubeAPI}.String() + ", " + p.want.String()
+}
+
+// endAttempt ends an attempt with an error that is final; another is the next pass's to try again.
+func (a *Agent) endAttempt(ctx context.Context, st *state, reason string, err error) (*verdict, error) {
+	if f, ok := errors.AsType[final](err); ok {
+		return nil, a.fail(ctx, st, f.reason, f.Error())
+	}
+	return &verdict{reason, err.Error()}, ctx.Err()
 }
 
 // switchKubelet restarts the kubelet with another version of its binary or config. One
@@ -420,6 +446,9 @@ func (a *Agent) resume(ctx context.Context, st *state) error {
 	p := st.Pending
 	if p.ofFiles() {
 		return a.resumeFiles(ctx, st)
+	}
+	if p.Component == Containerd {
+		return a.resumeRuntime(ctx, st)
 	}
 	if p.Component != KubeAPI {
 		if err := a.link(p.Component, p.Previous); err != nil {
@@ -522,16 +551,31 @@ func (a *Agent) rollbackSelf(ctx context.Context, st *state, reason string) erro
 }
 
 // fail gives up the attempt. The target is installed whole or not at all, so the kubelet
-// that ran before it is restored.
+// that ran before it is restored, and containerd and runc.
 func (a *Agent) fail(ctx context.Context, st *state, reason, msg string) error {
 	now, err := a.linked(Kubelet)
 	if err != nil {
 		return err
 	}
-	before := st.Attempt.Kubelet
+	before, runtime := st.Attempt.Kubelet, st.Attempt.Runtime
 	st.Failure = &failure{Target: st.Attempt.Target, verdict: verdict{reason, msg}}
 	st.Pending, st.Attempt = nil, nil
-	if now != before {
+	if runtime != nil && runtime.runtimeVersions != a.installedRuntime() {
+		st.Pending = &pending{Component: Containerd, Runtime: runtime}
+		if now != before {
+			st.Pending.Previous = before
+		}
+		st.Failure.Message = msg + "; the containerd of before is restored"
+		if err := a.saveState(st); err != nil {
+			return err
+		}
+		restored := a.restoreRuntime(ctx, st)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		st.Pending = nil
+		st.Failure.Message = msg + "; " + restored
+	} else if now != before {
 		// Should the agent stop here, resume does the rest.
 		st.Pending = &pending{Component: Kubelet, Previous: before}
 		st.Failure.Message = msg + "; the previous kubelet is restored"
@@ -554,26 +598,34 @@ func (a *Agent) fail(ctx context.Context, st *state, reason, msg string) error {
 
 // pruneFailed removes the binaries of a target that was given up.
 func (a *Agent) pruneFailed(ctx context.Context) {
-	for _, c := range []Component{Kubelet, KubeAPI} {
+	for _, c := range []Component{Kubelet, KubeAPI, Containerd, Runc} {
 		a.prune(ctx, c, "")
 	}
 }
 
 // waitHealthy waits until a component is healthy, its unit has failed, or time is up.
 func (a *Agent) waitHealthy(ctx context.Context, c Component, timeout time.Duration) error {
+	return a.waitFor(ctx, unit(c), timeout, a.HealthPoll, func() error { return a.Health.Healthy(ctx, c) })
+}
+
+// hopeless is an error that time does not cure.
+type hopeless struct{ error }
+
+// waitFor waits until a check passes, the unit has failed, or time is up. Its pauses grow up to longest.
+func (a *Agent) waitFor(ctx context.Context, unit string, timeout, longest time.Duration, check func() error) error {
 	start := a.Clock.Now()
-	for {
-		err := a.Health.Healthy(ctx, c)
-		if err == nil || ctx.Err() != nil {
+	for pause := a.HealthPoll; ; pause = min(2*pause, max(longest, a.HealthPoll)) {
+		err := check()
+		if _, ok := errors.AsType[hopeless](err); ok || err == nil || ctx.Err() != nil {
 			return err
 		}
-		if failed, ferr := a.Systemd.Failed(ctx, unit(c)); ferr == nil && failed {
+		if failed, ferr := a.Systemd.Failed(ctx, unit); ferr == nil && failed {
 			return fmt.Errorf("the unit failed: %w", err)
 		}
 		if a.Clock.Since(start) >= timeout {
 			return fmt.Errorf("not healthy within %s: %w", timeout, err)
 		}
-		a.Clock.Sleep(a.HealthPoll)
+		a.Clock.Sleep(pause)
 	}
 }
 
@@ -598,7 +650,7 @@ func (a *Agent) report(ctx context.Context, n *corev1.Node, st *state, settings 
 	status := corev1.ConditionFalse
 	if problem == nil {
 		status = corev1.ConditionTrue
-		problem = &verdict{edgev1.ReasonCurrent, fmt.Sprintf("kubelet %s and 2k8s-kube-api %s%s", running.Kubelet, running.KubeAPI, a.overridden())}
+		problem = &verdict{edgev1.ReasonCurrent, fmt.Sprintf("%s%s", running, a.overridden())}
 	}
 	if serr := a.setCondition(ctx, n, status, problem.Reason, problem.Message); serr != nil || err != nil {
 		return errors.Join(err, serr)
@@ -633,10 +685,15 @@ func (a *Agent) setCondition(ctx context.Context, n *corev1.Node, s corev1.Condi
 	return a.Client.Status().Patch(ctx, n, client.StrategicMergeFrom(orig))
 }
 
-// Running returns the installed kubelet's version and the agent's own.
+// Running returns the installed versions, and the agent's own.
 func (a *Agent) Running() (edgev1.Versions, error) {
 	k, err := a.linked(Kubelet)
-	return edgev1.Versions{Kubelet: k, KubeAPI: a.Version}, err
+	v := edgev1.Versions{Kubelet: k, KubeAPI: a.Version}
+	if a.Runtime != nil {
+		r := a.installedRuntime()
+		v.Containerd, v.Runc = cmp.Or(r.Containerd, edgev1.HostsOwn), cmp.Or(r.Runc, edgev1.HostsOwn)
+	}
+	return v, err
 }
 
 func parseTarget(s string) (edgev1.Target, error) {
@@ -646,6 +703,11 @@ func parseTarget(s string) (edgev1.Target, error) {
 	}
 	for _, v := range []string{t.Kubelet, t.KubeAPI} {
 		if !versionRE.MatchString(v) {
+			return t, fmt.Errorf("target version %q: %q is not a version", s, v)
+		}
+	}
+	for _, v := range []string{t.Containerd, t.Runc} {
+		if v != "" && v != edgev1.HostsOwn && !runtimeVersionRE.MatchString(v) {
 			return t, fmt.Errorf("target version %q: %q is not a version", s, v)
 		}
 	}

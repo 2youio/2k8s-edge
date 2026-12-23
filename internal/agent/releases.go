@@ -100,10 +100,14 @@ func (e permanent) Unwrap() error { return e.error }
 
 // file is the name of an artefact in its release and in the sums.
 func (r *Releases) file(a Artifact) string {
-	return fmt.Sprintf("%s-%s-linux-%s", a.Component, a.Version, r.Arch)
+	name := fmt.Sprintf("%s-%s-linux-%s", a.Component, a.Version, r.Arch)
+	if a.Component == Containerd {
+		name += ".tar.gz"
+	}
+	return name
 }
 
-// tag is the release that holds an artefact: v0.9.0, or kubelet-v1.34.2.
+// tag is the release that holds an artefact: v0.9.0, kubelet-v1.34.2, or containerd-2.3.8.
 func tag(a Artifact) string {
 	if a.Component == KubeAPI {
 		return "v" + a.Version

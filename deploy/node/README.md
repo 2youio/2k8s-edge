@@ -122,7 +122,8 @@ own CA is renewed with the same key and needs none of this; still do not delete 
 
 Run `join.sh reset` on the host, from this directory or from `/opt/2k8s-edge/share`, where the node agent
 keeps that of its release, then delete the Node: the hub deletes its certificate requests,
-closes its tunnel, and refuses the certificates it had. For a host that is lost, delete the Node.
+closes its tunnel, and refuses the certificates it had. The host gets its own containerd back, if an upgrade
+had given it another. For a host that is lost, delete the Node.
 `join.sh reset --keep-pods` is for another kubelet that takes the host over: pods and their volumes stay.
 A host that was not reset stays out; after a reset it can join again with a new token. One gap: if
 a node of the same name joins within 10 minutes, a hub that starts later, or hears of the removal

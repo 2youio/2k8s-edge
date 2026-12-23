@@ -116,11 +116,13 @@ func NodeOfUser(user string) (string, bool) {
 
 // Reasons of the EdgeSoftwareCurrent condition.
 const (
-	ReasonCurrent          = "Current"
-	ReasonInstalling       = "Installing"
-	ReasonFetchFailed      = "FetchFailed"
-	ReasonDigestMismatch   = "DigestMismatch"
-	ReasonInstallFailed    = "InstallFailed"
+	ReasonCurrent        = "Current"
+	ReasonInstalling     = "Installing"
+	ReasonFetchFailed    = "FetchFailed"
+	ReasonDigestMismatch = "DigestMismatch"
+	ReasonInstallFailed  = "InstallFailed"
+	// ReasonRefused: the host cannot get the containerd or runc of the target. Nothing was stopped.
+	ReasonRefused          = "Refused"
 	ReasonRolledBack       = "RolledBack"
 	ReasonConfigInvalid    = "ConfigInvalid"
 	ReasonConfigRolledBack = "ConfigRolledBack"
@@ -138,4 +140,27 @@ type Target struct {
 type Versions struct {
 	Kubelet string `json:"kubelet"`
 	KubeAPI string `json:"kubeApi"`
+	// Containerd and Runc take the place of the host's own; without them, a node keeps what it has.
+	Containerd string `json:"containerd,omitempty"`
+	Runc       string `json:"runc,omitempty"`
+}
+
+// HostsOwn is reported as the version of a containerd or runc that is not from a build. An empty one is
+// that of a node agent that cannot change it.
+const HostsOwn = "host"
+
+// Has reports whether a node that runs v has all that want names.
+func (v Versions) Has(want Versions) bool {
+	return v.Kubelet == want.Kubelet && v.KubeAPI == want.KubeAPI &&
+		(want.Containerd == "" || v.Containerd == want.Containerd) && (want.Runc == "" || v.Runc == want.Runc)
+}
+
+func (v Versions) String() string {
+	s := "kubelet " + v.Kubelet + " and 2k8s-kube-api " + v.KubeAPI
+	for _, c := range []struct{ name, version string }{{"containerd", v.Containerd}, {"runc", v.Runc}} {
+		if c.version != "" && c.version != HostsOwn {
+			s += ", " + c.name + " " + c.version
+		}
+	}
+	return s
 }

@@ -34,6 +34,7 @@ cni=$ROOT/etc/cni/net.d/10-2k8s-edge.conflist
 own=$ROOT$dir/own
 unsettled=$ROOT$dir/unsettled # guards are there, and settle has not ended
 ctr=$ROOT$dir/containerd      # with "path" if containerd's config is another for each side
+dropin=$units_dir/containerd.service.d/50-2k8s-edge.conf # the node agent's, for another containerd
 last=$ROOT$dir/last           # id= and to= of the last switch
 begun=$ROOT$dir/begun         # that switch has run
 result=$ROOT$dir/result       # how it ended: ok, or why not
@@ -411,7 +412,8 @@ forget() { rm -f "${kubelet_dir:?}/cpu_manager_state" "${kubelet_dir:?}/memory_m
 clean_new() { sh "$files/join.sh" reset --keep-pods; }
 
 binary_of() { show ExecStart "$1" | sed -n 's/^{ path=\([^ ;]*\) .*/\1/p'; }
-config_of() { show ExecStart "$1" | sed -n 's/.* -\{1,2\}c\(onfig\)\{0,1\}[= ]\([^ ;]*\).*/\2/p'; }
+config_of() { config_in "$(show ExecStart "$1")"; }
+config_in() { printf '%s\n' "$1" | sed -n 's/.* -\{1,2\}c\(onfig\)\{0,1\}[= ]\([^ ;]*\).*/\2/p'; }
 edgecore_config() {
     c=$(config_of edgecore.service)
     echo "${c:-/etc/kubeedge/config/edgecore.yaml}"
@@ -469,10 +471,16 @@ with_driver() { # <config> <driver> <runtimes>
 }
 
 # containerd_unit finds containerd and its config.
-containerd_unit() {
-    containerd=$ROOT$(binary_of containerd.service)
+containerd_unit() { # the host's own, which edgecore gets
+    if [ -e "$dropin" ]; then
+        host_command=$(sed -n 's/^# host: //p' "$dropin")
+        containerd=$ROOT${host_command%% *}
+        config=$(config_in "$host_command")
+    else
+        containerd=$ROOT$(binary_of containerd.service)
+        config=$(config_of containerd.service)
+    fi
     [ -n "${containerd#"$ROOT"}" ] || die "cannot tell the cgroup driver of containerd: the host has no containerd.service"
-    config=$(config_of containerd.service)
     config=$ROOT${config:-/etc/containerd/config.toml}
     [ ! -L "$config" ] || config=$(readlink -f "$config")
 }
@@ -540,8 +548,29 @@ plan_containerd_back() {
     mv -f "$ctr/now" "$ctr/new"
 }
 
-# use_containerd gives containerd the config of a side; its containers run on.
+# use_containerd gives a side its containerd, and that its config; its containers run on.
 use_containerd() { # old|new
+    changed=
+    use_binary "$1"
+    use_config "$1"
+    [ -n "$changed" ] || return 0
+    sync
+    systemctl daemon-reload
+    systemctl restart containerd.service || die "containerd does not start for the $1 kubelet"
+}
+
+# use_binary: edgecore gets the host's own containerd, as the node agent's goes away with 2k8s-edge.
+use_binary() { # old|new
+    if [ "$1" = old ]; then have=$dropin want=$ctr/dropin; else have=$ctr/dropin want=$dropin; fi
+    [ -e "$have" ] || return 0
+    mkdir -p "$(dirname "$want")"
+    { cp "$have" "$want.new" && sync && mv -f "$want.new" "$want" && sync; } || die "cannot write ${want#"$ROOT"}"
+    rm -f "${have:?}"
+    rmdir "$(dirname "$have")" 2>/dev/null || : # not empty
+    changed=yes
+}
+
+use_config() { # old|new
     [ -e "$ctr/path" ] || return 0
     config=$(cat "$ctr/path")
     rm -f "${config:?}.2k8s-edge"
@@ -552,8 +581,7 @@ use_containerd() { # old|new
         [ -e "$config" ] || return 0
         rm -f "${config:?}"
     fi
-    sync
-    systemctl restart containerd.service || die "containerd does not start with the cgroup driver of the $1 kubelet"
+    changed=yes
 }
 
 # ---

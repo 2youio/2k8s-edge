@@ -165,6 +165,8 @@ From then on `2k8s-hub` leaves the `NodeGroup`s alone. Then delete `2k8s-edge-ku
   refused, before anything is changed there, when containerd has containers of others too, such as Docker's, or when
   the setting is in an imported file or in a config of version 1. What you change in the config later stays
   after the way back.
+- The way back gives the host its own containerd back, if an upgrade had given it another. If that goes back from 2.x
+  to 1.7, containers that 2.x had started are started again.
 - `/var/lib/2k8s-edge-convert` on the host keeps `edgecore`'s binary, unit, config and certificates for the way back, and
   containerd's config. Files that its config names elsewhere are not saved. When no way back is wanted any more,
   delete `saved` in it, and nothing else: the rest says which kubelet may start.
