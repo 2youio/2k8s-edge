@@ -337,13 +337,13 @@ func TestProxy(t *testing.T) {
 		}
 		defer up.Close()
 		w.WriteHeader(http.StatusOK)
-		down, _, err := http.NewResponseController(w).Hijack()
+		down, sent, err := http.NewResponseController(w).Hijack()
 		if err != nil {
 			t.Error(err)
 			return
 		}
 		defer down.Close()
-		go func() { _, _ = io.Copy(up, down) }()
+		go func() { _, _ = io.Copy(up, sent) }() // the client may have begun already
 		_, _ = io.Copy(down, up)
 	}))
 	defer proxy.Close()
