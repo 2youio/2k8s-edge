@@ -372,34 +372,19 @@ systemctl start --no-block cgroup.service'
     sleep 3
     wait_for 60 docker exec "$1" systemctl is-active cgroup.service
 }
-start_host "$edge" edge-1
-if [ "$with" = kubeedge ]; then # it joins as a node of KubeEdge
-    # shellcheck source=/dev/null
-    . "$here/kubeedge.sh"
-    exit
-fi
-
-step "join"
-mkdir "$work/join"
-cp deploy/node/* "$work/join/"
-cp "$work/kubelet-config.yaml" "$work/join/"
-cp "dist/2k8s-kube-api-$version-linux-$arch" "$work/join/2k8s-kube-api"
-kubectl -n kube-system get configmap kube-root-ca.crt -o 'jsonpath={.data.ca\.crt}' >"$work/join/cluster-ca.crt"
-kubectl -n kube-system get configmap extension-apiserver-authentication -o 'jsonpath={.data.client-ca-file}' >"$work/join/client-ca.crt"
-kubectl -n 2k8s-edge get configmap 2k8s-hub-ca -o 'jsonpath={.data.ca\.crt}' >"$work/join/hub-ca.crt"
+# join_files puts what a host needs to join into $work/join.
+join_files() {
+    mkdir "$work/join"
+    cp deploy/node/* "$work/join/"
+    cp "$work/kubelet-config.yaml" "$work/join/"
+    cp "dist/2k8s-kube-api-$version-linux-$arch" "$work/join/2k8s-kube-api"
+    kubectl -n kube-system get configmap kube-root-ca.crt -o 'jsonpath={.data.ca\.crt}' >"$work/join/cluster-ca.crt"
+    kubectl -n kube-system get configmap extension-apiserver-authentication -o 'jsonpath={.data.client-ca-file}' >"$work/join/client-ca.crt"
+    kubectl -n 2k8s-edge get configmap 2k8s-hub-ca -o 'jsonpath={.data.ca\.crt}' >"$work/join/hub-ca.crt"
+}
 random() { od -An -N"$1" -tx1 /dev/urandom | tr -d ' \n'; }
-
-# join_node <container> <node> <labels> [package] joins the host with a token of its own; with the files of the
-# deb if so told.
-join_node() {
-    docker cp -q "$work/join" "$1:/root/join"
-    command='sh /root/join/join.sh KUBE_API=/root/join/2k8s-kube-api'
-    if [ "${4:-}" = package ]; then
-        docker cp -q "dist/2k8s-edge-node_${version}_linux_$arch.deb" "$1:/root/node.deb"
-        docker exec "$1" dpkg --install --force-depends /root/node.deb # kind's image has containerd, but not as a package
-        docker exec "$1" sh -c 'rm /root/join/*.sh /root/join/*.service /root/join/2k8s-kube-api'
-        command='2k8s-edge-node join'
-    fi
+# new_token makes a bootstrap token for one node: $token.
+new_token() {
     token_id=$(random 3)
     token_secret=$(random 8)
     in_an_hour=$(($(date +%s) + 3600))
@@ -418,8 +403,33 @@ stringData:
   auth-extra-groups: system:bootstrappers:2k8s-edge
   expiration: "$expiration"
 END
+    token=$token_id.$token_secret
+}
+
+start_host "$edge" edge-1
+if [ "$with" = kubeedge ]; then # it joins as a node of KubeEdge
+    # shellcheck source=/dev/null
+    . "$here/kubeedge.sh"
+    exit
+fi
+
+step "join"
+join_files
+
+# join_node <container> <node> <labels> [package] joins the host with a token of its own; with the files of the
+# deb if so told.
+join_node() {
+    docker cp -q "$work/join" "$1:/root/join"
+    command='sh /root/join/join.sh KUBE_API=/root/join/2k8s-kube-api'
+    if [ "${4:-}" = package ]; then
+        docker cp -q "dist/2k8s-edge-node_${version}_linux_$arch.deb" "$1:/root/node.deb"
+        docker exec "$1" dpkg --install --force-depends /root/node.deb # kind's image has containerd, but not as a package
+        docker exec "$1" sh -c 'rm /root/join/*.sh /root/join/*.service /root/join/2k8s-kube-api'
+        command='2k8s-edge-node join'
+    fi
+    new_token
     # shellcheck disable=SC2086 # a command and its arguments
-    echo "$token_id.$token_secret" | docker exec -i "$1" $command NODE_NAME="$2" \
+    echo "$token" | docker exec -i "$1" $command NODE_NAME="$2" \
         "HUB_URL=wss://$gateway:10443/tunnel" HUB_CA=/root/join/hub-ca.crt \
         CLUSTER_CA=/root/join/cluster-ca.crt CLIENT_CA=/root/join/client-ca.crt \
         KUBELET=/usr/bin/kubelet KUBELET_CONFIG=/root/join/kubelet-config.yaml TOKEN_FILE=- "NODE_LABELS=$3"

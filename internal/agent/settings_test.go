@@ -534,12 +534,6 @@ func TestSettingsInterrupted(t *testing.T) {
 func TestNoSettingsHere(t *testing.T) {
 	h := newJoinedHost(t)
 	h.set(map[string]string{"hub-url": "wss://new/tunnel"})
-	h.setNode(func(n *corev1.Node) { n.Labels[edgev1.LabelSwitch] = "u.1" })
-	h.settle()
-	if h.env() != joinEnv {
-		t.Error("applied during a conversion")
-	}
-	h.setNode(func(n *corev1.Node) { delete(n.Labels, edgev1.LabelSwitch) })
 	if err := os.Remove(filepath.Join(h.dir, "etc", "node.env")); err != nil {
 		t.Fatal(err)
 	}

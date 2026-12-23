@@ -1,5 +1,5 @@
 // Command 2k8s-hub terminates edge tunnels on a core node and, on one of them, runs the
-// controllers of Sites, podCIDRs, pod autonomy and edge node upgrades.
+// controllers of Sites, podCIDRs, certificates and pod autonomy.
 package main
 
 import (
@@ -73,7 +73,6 @@ func run(ctx context.Context, args []string) error {
 	)
 	certs := certFlags(fs)
 	pods := podFlags(fs)
-	maintenance := maintenanceFlag(fs)
 	fs.Func("default-pod-cidr", "IPv4 range of the podCIDRs of edge nodes without a Site's range; they get none when empty", func(s string) (err error) {
 		if s != "" {
 			defaultRange, err = podcidr.ParseRange(s)
@@ -197,7 +196,7 @@ func run(ctx context.Context, args []string) error {
 	controllers.Go(func() {
 		leader.Run(leadCtx, leader.Config{REST: rc, Namespace: *namespace, Tunnels: h,
 			CANamespaces: certs.caNamespaces, PodSigner: *certs.podSigner, APIServer: func(ctx context.Context) (*x509.Certificate, error) { return apiserverCert(ctx, apiserverAt.Dial) },
-			DefaultRange: defaultRange, KubeletPort: int(kubelets.redirect.Port), MaintenanceTaint: *maintenance, Settle: *settle, LeaseDuration: *lease, Logger: log})
+			DefaultRange: defaultRange, KubeletPort: int(kubelets.redirect.Port), Settle: *settle, LeaseDuration: *lease, Logger: log})
 	})
 
 	select {

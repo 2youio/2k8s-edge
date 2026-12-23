@@ -19,7 +19,6 @@ import (
 	edgev1 "github.com/2youio/2k8s-edge/api/edge/v1alpha1"
 	"github.com/2youio/2k8s-edge/internal/apitest"
 	"github.com/2youio/2k8s-edge/internal/controller/controllertest"
-	"github.com/2youio/2k8s-edge/internal/controller/upgrade"
 	"github.com/2youio/2k8s-edge/internal/tunnel/tunneltest"
 )
 
@@ -104,9 +103,6 @@ func TestKubeEdgeComesAndGoes(t *testing.T) {
 	var granted atomic.Bool
 	api.Authorize = func(r apitest.Request) bool { return r.Group != apitest.KubeEdge || granted.Load() }
 	start(t, api, 0)
-	count := func() bool {
-		return api.Get(apitest.ConfigMaps, "2k8s-edge", upgrade.CountName, &corev1.ConfigMap{})
-	}
 	zone := func() string {
 		var n corev1.Node
 		api.Get(apitest.Nodes, "", "edge-1", &n)
@@ -115,26 +111,25 @@ func TestKubeEdgeComesAndGoes(t *testing.T) {
 	tunneltest.Eventually(t, func() bool { return holder(api) != "" })
 	time.Sleep(300 * time.Millisecond)
 	for _, r := range api.Requests() {
-		if r.Group == apitest.KubeEdge || r.Resource == "jobs" || r.Name == upgrade.CountName {
+		if r.Group == apitest.KubeEdge {
 			t.Fatalf("%s without KubeEdge", r)
 		}
 	}
 	api.Serve(apitest.KubeEdge, true)
 	time.Sleep(300 * time.Millisecond)
 	for _, r := range api.Requests() {
-		if r.Verb == "watch" && r.Group == apitest.KubeEdge || r.Name == upgrade.CountName {
+		if r.Verb == "watch" && r.Group == apitest.KubeEdge {
 			t.Fatalf("%s without the rights", r)
 		}
 	}
 	granted.Store(true)
-	tunneltest.Eventually(t, func() bool { return count() && zone() == "berlin" })
+	tunneltest.Eventually(t, func() bool { return zone() == "berlin" })
 	api.Serve(apitest.KubeEdge, false)
 	time.Sleep(300 * time.Millisecond)
-	api.Delete(apitest.ConfigMaps, "2k8s-edge", upgrade.CountName)
-	api.Delete(apitest.Nodes, "", "edge-1")
+	apitest.Edit(api, apitest.Nodes, "", "edge-1", func(n *corev1.Node) { delete(n.Labels, corev1.LabelTopologyZone) })
 	time.Sleep(300 * time.Millisecond)
-	if count() {
-		t.Error("still counted without KubeEdge")
+	if zone() != "" {
+		t.Error("goes on without KubeEdge")
 	}
 }
 

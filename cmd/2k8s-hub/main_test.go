@@ -36,7 +36,6 @@ import (
 	"github.com/2youio/2k8s-edge/internal/apitest/policy"
 	"github.com/2youio/2k8s-edge/internal/castore"
 	"github.com/2youio/2k8s-edge/internal/clustercheck"
-	"github.com/2youio/2k8s-edge/internal/controller/convert"
 	"github.com/2youio/2k8s-edge/internal/controller/leader"
 	"github.com/2youio/2k8s-edge/internal/controller/nodes"
 	"github.com/2youio/2k8s-edge/internal/hub"
@@ -290,12 +289,9 @@ func TestRBAC(t *testing.T) {
 	if _, body := c.get("/metrics"); !strings.Contains(body, `edge_hub_cluster_check{check="edge.2you.io/KubeletAccess"} 0`) {
 		t.Error("the check is not in the metrics")
 	}
-	c.api.Put(&edgev1.EdgeNodeUpgrade{ObjectMeta: metav1.ObjectMeta{Name: "u"}, Spec: edgev1.EdgeNodeUpgradeSpec{
-		Build: "b", Versions: edgev1.Versions{Kubelet: "v1.34.0", KubeAPI: "0.9.0"}}})
-	tunneltest.Eventually(t, func() bool { // at the second poll
-		return slices.ContainsFunc(c.api.Requests(), func(r apitest.Request) bool { return r.Subresource == "eviction" })
-	})
-	c.api.Put(edgeNode("edge-2")) // gets no podCIDR, which makes an event
+	old := edgeNode("edge-2") // gets no podCIDR, which makes an event
+	old.CreationTimestamp = metav1.NewTime(time.Now().Add(-time.Hour))
+	c.api.Put(old)
 	tunneltest.Eventually(t, func() bool {
 		return slices.ContainsFunc(c.api.Requests(), func(r apitest.Request) bool { return r.Group == "events.k8s.io" })
 	})
@@ -332,7 +328,7 @@ func TestRBAC(t *testing.T) {
 	}
 }
 
-// TestRBACWithKubeEdge converts a node, allowed no more than deploy/kubeedge/rbac.yaml grants beside
+// TestRBACWithKubeEdge has KubeEdge nodes, allowed no more than deploy/kubeedge/rbac.yaml grants beside
 // the hub's own rights.
 func TestRBACWithKubeEdge(t *testing.T) {
 	c := newCore(t)
@@ -347,9 +343,6 @@ func TestRBACWithKubeEdge(t *testing.T) {
 		}
 		return ok
 	}
-	c.api.Put(&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "2k8s-edge", Name: convert.SettingsName},
-		Data: map[string]string{"image": "convert:1", "hub-url": "wss://hub.example:443/tunnel", "renew-pod-cidrs": "true"}})
-	c.api.Put(&edgev1.Site{ObjectMeta: metav1.ObjectMeta{Name: "berlin"}, Spec: edgev1.SiteSpec{PodCIDR: "10.65.0.0/24"}})
 	kubeEdge := func(name string) {
 		c.api.Put(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{edgev1.LabelEdgeRole: "", edgev1.LabelSite: "berlin"}},
 			Spec: corev1.NodeSpec{PodCIDR: "10.244.1.0/24"},
@@ -358,59 +351,14 @@ func TestRBACWithKubeEdge(t *testing.T) {
 	}
 	kubeEdge("edge-1")
 	c.start()
-	c.api.Put(&edgev1.EdgeNodeUpgrade{ObjectMeta: metav1.ObjectMeta{Name: "u"}, Spec: edgev1.EdgeNodeUpgradeSpec{
-		Mode: edgev1.ModeConvert, Build: "b", Versions: edgev1.Versions{Kubelet: "v1.34.0", KubeAPI: "0.9.0"}, Nodes: []string{"edge-1"}}})
-	did := func(verb, resource string) func() bool {
+	did := func(verb string) func() bool {
 		return func() bool {
-			return slices.ContainsFunc(c.api.Requests(), func(r apitest.Request) bool { return r.Verb == verb && r.Resource == resource })
+			return slices.ContainsFunc(c.api.Requests(), func(r apitest.Request) bool { return r.Verb == verb && r.Resource == "nodegroups" })
 		}
 	}
-	tunneltest.Eventually(t, did("create", "nodegroups"))
-	kubeEdge("edge-2")                                              // joins the group of the first
-	tunneltest.EventuallyWithin(t, time.Minute, did("get", "jobs")) // some polls later
-	n := c.node("edge-1")
-	n.Status.NodeInfo.KubeletVersion = "v1.34.0"
-	if n.Spec.PodCIDR != "10.65.0.0/26" || n.Status.NodeInfo.Architecture != "arm64" { // the cache does not have it
-		t.Errorf("podCIDR %s, status %+v", n.Spec.PodCIDR, n.Status)
-	}
-	c.api.Put(n)
-	tunneltest.Eventually(t, func() bool { return nodes.IsEdge(c.node("edge-1")) })
-	if unused := grants.Unused(); len(unused) > 0 {
-		t.Errorf("granted and not used:\n%s", strings.Join(unused, "\n"))
-	}
-}
-
-// TestRBACWithHostStep runs a host step, allowed no more than deploy/host-step/rbac.yaml grants beside
-// the hub's own rights.
-func TestRBACWithHostStep(t *testing.T) {
-	c := newCore(t)
-	sa := rbacv1.Subject{Kind: rbacv1.ServiceAccountKind, Namespace: "2k8s-edge", Name: "2k8s-hub"}
-	own := apitest.LoadGrants(t, "../../deploy/hub/rbac.yaml", sa)
-	grants := apitest.LoadGrants(t, "../../deploy/host-step/rbac.yaml", sa)
-	c.api.Authorize = func(r apitest.Request) bool {
-		ok := grants.Allow(r) || own.Allow(r)
-		if !ok {
-			t.Errorf("not granted: %s", r)
-		}
-		return ok
-	}
-	for _, o := range apitest.Decode(t, "../../deploy/host-step/example.yaml") {
-		if tmpl, ok := o.(*corev1.PodTemplate); ok {
-			c.api.Put(tmpl)
-		}
-	}
-	versions := edgev1.Versions{Kubelet: "v1.34.0", KubeAPI: "0.9.0"}
-	n := edgeNode("edge-1")
-	n.Annotations = map[string]string{edgev1.AnnotationVersion: nodes.Encode(versions)}
-	n.Status.Conditions = []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}
-	c.api.Put(n)
-	c.start()
-	c.tunnel("edge-1", "")
-	c.api.Put(&edgev1.EdgeNodeUpgrade{ObjectMeta: metav1.ObjectMeta{Name: "u"}, Spec: edgev1.EdgeNodeUpgradeSpec{
-		Build: "b", Versions: versions, HostStep: &edgev1.HostStep{Revision: "1", WithoutDrain: true}}})
-	tunneltest.EventuallyWithin(t, time.Minute, func() bool {
-		return slices.ContainsFunc(c.api.Requests(), func(r apitest.Request) bool { return r.Verb == "get" && r.Resource == "jobs" })
-	})
+	tunneltest.Eventually(t, did("create"))
+	kubeEdge("edge-2") // joins the group of the first
+	tunneltest.Eventually(t, did("patch"))
 	if unused := grants.Unused(); len(unused) > 0 {
 		t.Errorf("granted and not used:\n%s", strings.Join(unused, "\n"))
 	}
@@ -454,9 +402,6 @@ func TestRunBadFiles(t *testing.T) {
 	}
 	if err := run(context.Background(), []string{"-name", "a", "-apiserver", "x:1", "-kubelet-proxy-listen", ":0"}); err == nil || !strings.Contains(err.Error(), "kubelet-proxy-user") {
 		t.Fatalf("a kubelet proxy for everyone: %v", err)
-	}
-	if err := run(context.Background(), []string{"-maintenance-taint", "a b"}); err == nil || !strings.Contains(err.Error(), "maintenance-taint") {
-		t.Fatalf("a taint that no node can have: %v", err)
 	}
 	if err := run(context.Background(), []string{"-default-pod-cidr", "10.0.0.0/30"}); err == nil {
 		t.Fatal("a range without room accepted")

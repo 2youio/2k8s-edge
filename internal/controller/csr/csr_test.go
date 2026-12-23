@@ -446,15 +446,14 @@ func TestEdgeRole(t *testing.T) {
 	}
 }
 
-// TestConversion: a KubeEdge node gets the certificates of a 2k8s-edge node once it is being converted.
+// TestConversion: a node of KubeEdge gets its certificates once it has the label of a 2k8s-edge node, also
+// if it has asked before.
 func TestConversion(t *testing.T) {
 	for _, q := range []request{kubelet(asNode("a", "10.1.0.8")), kubeAPI(func(q *request) { q.user, q.cn = "system:node:a", edgev1.KubeAPINamePrefix+"a" })} {
-		for label, want := range map[string]bool{edgev1.LabelConversion: true, edgev1.LabelEdgeRole: false} {
-			csr, _ := newEnv(t, node("a", "10.1.0.8", label)).answer(t, q)
-			c := csr.Status.Conditions
-			if approved := len(c) == 1 && c[0].Type == certv1.CertificateApproved; approved != want {
-				t.Errorf("%s, %s: %+v", q.signer, label, c)
-			}
+		e := newEnv(t, node("a", "10.1.0.8", edgev1.LabelEdgeRole))
+		csr, again := e.answer(t, q)
+		if len(csr.Status.Conditions) > 0 || again == 0 {
+			t.Errorf("%s: %+v, %v", q.signer, csr.Status.Conditions, again)
 		}
 	}
 }

@@ -95,6 +95,9 @@ type Agent struct {
 	// leaves the host's alone.
 	Files    fs.FS
 	UnitsDir string
+	// Switching is a directory that is there while deploy/kubeedge/convert.sh switches the host. The
+	// agent starts nothing then: the script looks whether the units keep running.
+	Switching string
 	// Try checks settings of the cluster beside the tunnel that is there; nil leaves the host's alone.
 	Try func(context.Context, Settings) error
 	CAs CAFiles
@@ -118,12 +121,14 @@ type Agent struct {
 }
 
 // Defaults of the Agent's times. Interval plus a restart stays within 5 minutes, and
-// FetchTimeout within the time an EdgeNodeUpgrade gives a node.
+// FetchTimeout within the time that upgrade-node.sh gives a node.
 const (
 	DefaultHealthTimeout = 5 * time.Minute
 	DefaultHealthPoll    = 2 * time.Second
 	DefaultFetchTimeout  = 15 * time.Minute
 	DefaultInterval      = 2 * time.Minute
+	// switchInterval is how often it looks whether a switch has ended.
+	switchInterval = 5 * time.Second
 )
 
 // Run reconciles at the start, on each wake-up and every Interval, until ctx ends.
@@ -133,13 +138,22 @@ func (a *Agent) Run(ctx context.Context, wake <-chan struct{}) error {
 		if err := a.Reconcile(ctx); err != nil && ctx.Err() == nil {
 			log.FromContext(ctx).Error(err, "node agent")
 		}
+		again := a.Interval
+		if a.switching() {
+			again = switchInterval
+		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-wake:
-		case <-a.Clock.After(wait.Jitter(a.Interval, 0.2)): // nodes that started together spread out
+		case <-a.Clock.After(wait.Jitter(again, 0.2)): // nodes that started together spread out
 		}
 	}
+}
+
+func (a *Agent) switching() bool {
+	_, err := os.Stat(a.Switching)
+	return err == nil
 }
 
 // verdict is why the EdgeSoftwareCurrent condition is not True.
@@ -160,6 +174,9 @@ func (a *Agent) Reconcile(ctx context.Context) error {
 	}
 	if err != nil || a.restarting || st.Pending != nil { // the last: a rollback has gone on from there
 		return a.reportError(ctx, err)
+	}
+	if a.switching() {
+		return nil
 	}
 	var n corev1.Node
 	if err := a.Client.Get(ctx, client.ObjectKey{Name: a.NodeName}, &n); err != nil {
@@ -248,7 +265,7 @@ func (a *Agent) applyVersions(ctx context.Context, n *corev1.Node, st *state) (*
 		return &verdict{edgev1.ReasonInstallFailed, err.Error()}, nil
 	}
 	current := running == target.Versions
-	// A failure is reported until the next attempt; 2k8s-hub's revert, with no upgrade, is none.
+	// A failure is reported until the next attempt; the way back, with no upgrade, is none.
 	if st.Attempt != nil && current || st.Failure != nil && (!current || target.Upgrade != "") {
 		st.Failure = nil
 		if current {
@@ -290,7 +307,7 @@ func (a *Agent) applyVersions(ctx context.Context, n *corev1.Node, st *state) (*
 			return &verdict{edgev1.ReasonFetchFailed, fmt.Sprintf("%s %s: %v", art.Component, art.Version, err)}, ctx.Err()
 		}
 	}
-	// The downloads took time: 2k8s-hub may have given up on this target.
+	// The downloads took time: the upgrade may have been given up.
 	var now corev1.Node
 	if err := a.Client.Get(ctx, client.ObjectKeyFromObject(n), &now); err != nil {
 		return &verdict{edgev1.ReasonInstalling, fmt.Sprintf("downloaded; the target is to be read again: %v", err)}, ctx.Err()
@@ -561,7 +578,7 @@ func (a *Agent) waitHealthy(ctx context.Context, c Component, timeout time.Durat
 }
 
 // report writes the condition, the running versions, the digest of the settings in use, "" for others than
-// the cluster's, and the failed target. The condition goes first: 2k8s-hub reads its reason when it sees
+// the cluster's, and the failed target. The condition goes first: upgrade-node.sh reads its reason when it sees
 // the failed target.
 func (a *Agent) report(ctx context.Context, n *corev1.Node, st *state, settings string, problem *verdict) error {
 	running, err := a.Running()

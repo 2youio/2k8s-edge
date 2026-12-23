@@ -3,7 +3,6 @@
 package apitest
 
 import (
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -100,7 +99,6 @@ var resources = []resource{
 	{nodegroup.Resource, "NodeGroup", false},
 	{gvr("reliablesyncs.kubeedge.io", "v1alpha1", "clusterobjectsyncs"), "ClusterObjectSync", false},
 	{edgev1.SchemeGroupVersion.WithResource("sites"), "Site", false},
-	{edgev1.SchemeGroupVersion.WithResource("edgenodeupgrades"), "EdgeNodeUpgrade", false},
 }
 
 func gvr(g, v, r string) schema.GroupVersionResource {
@@ -129,8 +127,6 @@ type Write struct {
 	Request
 	Resource    schema.GroupVersionResource
 	Object, Old *unstructured.Unstructured
-	// Get returns an object of the server, or nil.
-	Get func(res schema.GroupVersionResource, namespace, name string) *unstructured.Unstructured
 }
 
 // admit asks Admit; s.mu is held.
@@ -138,10 +134,7 @@ func (s *Server) admit(res resource, req Request, obj, old *unstructured.Unstruc
 	if s.Admit == nil {
 		return nil
 	}
-	err := s.Admit(Write{Request: req, Resource: res.GroupVersionResource, Object: obj, Old: old,
-		Get: func(res schema.GroupVersionResource, namespace, name string) *unstructured.Unstructured {
-			return s.objs[res][namespace+"/"+name]
-		}})
+	err := s.Admit(Write{Request: req, Resource: res.GroupVersionResource, Object: obj, Old: old})
 	if _, ok := errors.AsType[*apierrors.StatusError](err); err != nil && !ok {
 		return apierrors.NewForbidden(res.GroupResource(), req.Name, err)
 	}
@@ -488,12 +481,6 @@ func (s *Server) answer(r *http.Request, res resource, req Request) (any, error)
 		return s.replace(res, old, u, req)
 	}
 	u.SetNamespace(req.Namespace)
-	if values, _, _ := unstructured.NestedStringMap(u.Object, "stringData"); res.GroupVersionResource == Secrets && len(values) > 0 {
-		for k, v := range values {
-			_ = unstructured.SetNestedField(u.Object, base64.StdEncoding.EncodeToString([]byte(v)), "data", k)
-		}
-		delete(u.Object, "stringData")
-	}
 	if err := s.admit(res, req, u, nil); err != nil {
 		return nil, err
 	}
@@ -519,9 +506,6 @@ func (s *Server) answer(r *http.Request, res resource, req Request) (any, error)
 	}
 	if s.objs[res.GroupVersionResource][req.Namespace+"/"+u.GetName()] != nil {
 		return nil, apierrors.NewAlreadyExists(res.GroupResource(), u.GetName())
-	}
-	if r.URL.Query().Has("dryRun") {
-		return u, nil
 	}
 	if res.Group == edgev1.GroupName {
 		delete(u.Object, "status")

@@ -29,11 +29,9 @@ jobs:
       - run: go test -race -count=1 ./...
       - run: shellcheck hack/*.sh deploy/node/*.sh deploy/kubeedge/*.sh deploy/scripts/*.sh deploy/packages/2k8s-edge-node tests/cluster/*.sh tests/packages/*.sh
       - run: hack/publish_test.sh
-      - name: Build the release's files and the images
+      - name: Build the release's files and the image
         run: |
           hack/build.sh 0.0.0-test
           hack/package.sh 0.0.0-test
           docker build --platform linux/amd64 -t 2k8s-hub .
-          docker build --platform linux/amd64 -t 2k8s-edge-convert -f Dockerfile.convert .
-          docker run --rm --entrypoint sh 2k8s-edge-convert -c 'nsenter --help 2>&1 | grep -q -- -m && /opt/convert/2k8s-kube-api version'
       - run: tests/packages/run.sh 0.0.0-test

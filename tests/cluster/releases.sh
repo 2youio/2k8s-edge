@@ -38,36 +38,28 @@ END
 
 node() { kubectl get node edge-1 -o "jsonpath={$1}"; }
 uncordoned() { cordoned=$(node .spec.unschedulable) && [ -z "$cordoned" ]; }
-# is_well: edge-1 is Ready and takes pods. The hub writes that an upgrade is complete before it uncordons.
+# is_well: edge-1 is Ready and takes pods.
 is_well() {
     wait_for 180 kubectl wait --for=condition=Ready node/edge-1 --timeout=5s
-    wait_for 60 uncordoned
+    uncordoned || fail "edge-1 is cordoned"
 }
 
-end_of() { kubectl get edgenodeupgrade "$1" -o 'jsonpath={.status.conditions[?(@.type=="Complete")].reason}'; }
-has_ended() {
-    [ -z "$(kubectl get edgenodeupgrade "$1" -o 'jsonpath={.status.conditions[?(@.type=="Invalid")].reason}')" ] || return 0 # refused
-    case $(end_of "$1") in Succeeded | NodesFailed | Stopped) ;;
-    *)
-        kubectl get edgenodeupgrade "$1" -o 'jsonpath={.status}' # what wait_for shows in the end
-        return 1
-        ;;
-    esac
+# ends_with <exit code> <command>... runs one of the scripts for a node. What it says is in $said.
+ends_with() {
+    want=$1
+    shift
+    said=$("$@") && got=0 || got=$?
+    echo "$said"
+    [ "$got" = "$want" ] || fail "$1 $2 ended with $got, not $want"
 }
-
-# completes <EdgeNodeUpgrade> <reason> waits until it is complete, for this reason.
-completes() {
-    wait_for 1320 has_ended "$1"
-    got=$(end_of "$1")
-    [ "$got" = "$2" ] || {
-        kubectl get edgenodeupgrade "$1" -o yaml
-        fail "$1 ended with $got, not $2"
-    }
+# because <pattern>: why the last one of them ended so.
+because() {
+    # shellcheck disable=SC2254 # a pattern
+    case $(printf '%s\n' "$said" | sed -n 's/^reason=//p') in $1) ;; *) fail "it ended so for another reason" ;; esac
 }
-failure_of() { kubectl get edgenodeupgrade "$1" -o 'jsonpath={.status.failed[0].reason}'; }
 
 collect_more() {
-    save upgrades kubectl get edgenodeupgrades,jobs,nodes,configmaps -n 2k8s-edge -o yaml
+    save nodes kubectl get nodes,configmaps -n 2k8s-edge -o yaml
     save host-steps kubectl get podtemplates,jobs,pods -n 2k8s-edge-host -o yaml
     save releases docker logs "$releases"
     save "$edge-convert" on_edge sh -c 'cd /var/lib/2k8s-edge-convert && ls -lR . && tail -n +1 log result'

@@ -23,14 +23,9 @@ const (
 	// LabelEdgeAgent marks 2k8s-edge nodes with the value EdgeAgent2k8sEdge.
 	LabelEdgeAgent    = "capability.2you.io/edge-agent"
 	EdgeAgent2k8sEdge = "2k8s-edge"
-	// LabelBuild is the node's 2k8s build, set by 2k8s-hub when the node reports the target.
+	// LabelBuild is the node's 2k8s build, set by deploy/scripts/upgrade-node.sh once the node runs it.
 	LabelBuild = "2you.io/version"
 
-	// AnnotationUpgradeCordon marks a cordon as an upgrade's; its value names the upgrade.
-	AnnotationUpgradeCordon = "2you.io/upgrade-cordon"
-	// TaintMaintenance keeps the pods of DaemonSets off a node while it is worked on. 2k8s-hub's
-	// --maintenance-taint can name another.
-	TaintMaintenance = "edge.2you.io/maintenance"
 	// AnnotationTargetVersion is the JSON Target the agent installs.
 	AnnotationTargetVersion = "edge.2you.io/target-version"
 	// AnnotationVersion is the JSON Versions the agent runs.
@@ -40,12 +35,6 @@ const (
 	// AnnotationSettings is a hash of the cluster's settings and CAs that the node works with. It is the
 	// same on all nodes that have the current ones.
 	AnnotationSettings = "edge.2you.io/settings"
-	// AnnotationUpgrade is 2k8s-hub's JSON record of the upgrade working on the node.
-	AnnotationUpgrade = "edge.2you.io/upgrade"
-
-	// AnnotationConversion is 2k8s-hub's JSON record of a node that is or was converted from
-	// KubeEdge, with what a revert takes off it again.
-	AnnotationConversion = "edge.2you.io/conversion"
 	// AnnotationNodeGroup is the KubeEdge NodeGroup that the node's site was last in step with.
 	AnnotationNodeGroup = "edge.2you.io/nodegroup"
 
@@ -64,18 +53,8 @@ const (
 	LabelClusterDNS = "edge.2you.io/cluster-dns"
 	LabelNodeIP     = "edge.2you.io/node-ip"
 
-	// LabelConversion marks a node that was given to a conversion from KubeEdge. It is a hash of
-	// AnnotationConversion, which a kubelet could write: a record with another hash is not used.
-	// It ends in -switching while the node may change sides.
-	LabelConversion = "edge.2you.io.node-restriction.kubernetes.io/conversion"
-
-	// LabelSwitch is the UID of the EdgeNodeUpgrade that is switching the node. It vouches for
-	// AnnotationUpgrade, which a kubelet could write to get a bootstrap token. Once the Job may
-	// work, "." and the Unix time follow by when the host has decided.
-	LabelSwitch = "edge.2you.io.node-restriction.kubernetes.io/switch"
-
-	// LabelHostStep is the revision of the last host step that has succeeded on the node. Only 2k8s-hub
-	// can write it: a node cannot say itself that it had the step.
+	// LabelHostStep is the revision of the last host step that has succeeded on the node, set by
+	// upgrade-node.sh. A node cannot write it, and so not say itself that it had the step.
 	LabelHostStep = "edge.2you.io.node-restriction.kubernetes.io/host-step"
 
 	// TaintPodCIDRPending keeps pods off a node until 2k8s-hub has set its podCIDR.
@@ -149,8 +128,14 @@ const (
 
 // Target is the value of AnnotationTargetVersion.
 type Target struct {
-	// Upgrade is the UID of the EdgeNodeUpgrade, so that a second try is a new target.
+	// Upgrade names the upgrade, so that a second try is a new target. Without it this is the way back.
 	Upgrade string `json:"upgrade,omitempty"`
 	Build   string `json:"build"`
 	Versions
+}
+
+// Versions names the edge software of a build.
+type Versions struct {
+	Kubelet string `json:"kubelet"`
+	KubeAPI string `json:"kubeApi"`
 }

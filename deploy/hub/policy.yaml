@@ -1,4 +1,4 @@
-# 2k8s-hub may patch pods, for their tolerations: not to give a Job's pod another image.
+# 2k8s-hub may patch pods, for their tolerations: not to give a privileged pod another image.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:

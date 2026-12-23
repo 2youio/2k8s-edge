@@ -157,11 +157,3 @@ func TestWithoutKubeEdgeNodes(t *testing.T) {
 		t.Error(got)
 	}
 }
-
-func TestSettled(t *testing.T) {
-	for labels, want := range map[string]bool{"": true, "a/a/a": true, "a/a/": true, "a//a": false, "/a/a": false, "a/a/b": false, "/x/": true} {
-		if got := Settled(node("n", labels+strings.Repeat("/", 2-strings.Count(labels, "/")), "")); got != want {
-			t.Errorf("%q: %t", labels, got)
-		}
-	}
-}

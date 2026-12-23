@@ -162,11 +162,11 @@ func (r *Reconciler) check(ctx context.Context, csr *certv1.CertificateSigningRe
 		return nil, errNotOurs // others may use the signer
 	}
 	ours := csr.Spec.SignerName == edgev1.SignerKubeAPIServing
-	if !ours && (node == nil || !isEdge(node)) {
+	if !ours && (node == nil || !nodes.IsEdge(node)) {
 		if parseErr != nil {
 			return nil, errNotOurs
 		}
-		if err := r.checkOther(ctx, csr, cr, isNode && node == nil); err != nil {
+		if err := r.checkOther(ctx, csr, cr, isNode && (node == nil || nodes.IsAnyEdge(node))); err != nil {
 			return nil, err
 		}
 	}
@@ -175,7 +175,10 @@ func (r *Reconciler) check(ctx context.Context, csr *certv1.CertificateSigningRe
 		return nil, deny("%q is not a node", csr.Spec.Username)
 	case node == nil:
 		return nil, waiting{fmt.Errorf("Node %s does not exist yet", name)}
-	case !isEdge(node):
+	case !nodes.IsEdge(node) && nodes.IsAnyEdge(node):
+		// One that is being converted gets the label a little after its kubelet has started.
+		return nil, waiting{fmt.Errorf("node %s is no 2k8s-edge node yet", name)}
+	case !nodes.IsEdge(node):
 		return nil, deny("node %s is not a 2k8s-edge node", name)
 	case parseErr != nil:
 		return nil, denied{parseErr}
@@ -292,16 +295,13 @@ func (r *Reconciler) checkOther(ctx context.Context, csr *certv1.CertificateSign
 	switch {
 	case err != nil:
 		return err
-	case about != nil && isEdge(about):
+	case about != nil && nodes.IsEdge(about):
 		return deny("%q may not request a certificate for node %s", csr.Spec.Username, name)
 	case !newNode:
 		return errNotOurs
 	}
 	return nil
 }
-
-// isEdge counts in a node that is being converted: its kubelet needs certificates to become one.
-func isEdge(n *corev1.Node) bool { return nodes.IsEdge(n) || nodes.IsConversion(n) }
 
 // checkUsages allows what a server's certificate needs, and nothing else.
 func checkUsages(usages []certv1.KeyUsage) error {

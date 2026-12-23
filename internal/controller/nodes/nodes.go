@@ -96,27 +96,20 @@ func IsKubeEdge(n *corev1.Node) bool {
 	return strings.Contains(n.Status.NodeInfo.KubeletVersion, "-kubeedge-")
 }
 
-// IsConversion reports whether a node was given to a conversion from KubeEdge. Its kubelet asks
-// for certificates before the node counts as a 2k8s-edge node.
-func IsConversion(n *corev1.Node) bool {
-	_, ok := n.Labels[edgev1.LabelConversion]
-	return ok
-}
-
 // HasEdgeRole reports whether a node has the role of edge nodes of every kind.
 func HasEdgeRole(n *corev1.Node) bool {
 	_, ok := n.Labels[edgev1.LabelEdgeRole]
 	return ok
 }
 
-// IsAnyEdge reports whether a node is an edge node of any kind, or is becoming one.
+// IsAnyEdge reports whether a node is an edge node of any kind.
 func IsAnyEdge(n *corev1.Node) bool {
-	return HasEdgeRole(n) || IsEdge(n) || IsConversion(n) || IsKubeEdge(n)
+	return HasEdgeRole(n) || IsEdge(n) || IsKubeEdge(n)
 }
 
 // NotEdgeSelector selects the nodes that are not IsAnyEdge, as far as labels tell.
 var NotEdgeSelector = func() client.MatchingLabelsSelector {
-	s, err := labels.Parse("!" + edgev1.LabelEdgeRole + ",!" + edgev1.LabelConversion + "," + edgev1.LabelEdgeAgent + "!=" + edgev1.EdgeAgent2k8sEdge)
+	s, err := labels.Parse("!" + edgev1.LabelEdgeRole + "," + edgev1.LabelEdgeAgent + "!=" + edgev1.EdgeAgent2k8sEdge)
 	utilruntime.Must(err)
 	return client.MatchingLabelsSelector{Selector: s}
 }()
@@ -149,42 +142,10 @@ func SetCondition(n *corev1.Node, want corev1.NodeCondition, now metav1.Time) (c
 	return true
 }
 
-// HasTaint reports whether a node has a taint of the same key and effect.
-func HasTaint(n *corev1.Node, t *corev1.Taint) bool {
-	return slices.ContainsFunc(n.Spec.Taints, func(o corev1.Taint) bool { return o.MatchTaint(t) })
-}
-
-// AddTaint adds a taint unless the node has one of the same key and effect.
-func AddTaint(n *corev1.Node, t *corev1.Taint) {
-	if !HasTaint(n, t) {
-		n.Spec.Taints = append(n.Spec.Taints, *t)
-	}
-}
-
-// RemoveTaint removes the taint of the same key and effect.
-func RemoveTaint(n *corev1.Node, t *corev1.Taint) {
-	n.Spec.Taints = slices.DeleteFunc(n.Spec.Taints, func(o corev1.Taint) bool { return o.MatchTaint(t) })
-}
-
 // IsReady reports whether a node's Ready condition is True.
 func IsReady(n *corev1.Node) bool {
 	c := Condition(n, corev1.NodeReady)
 	return c != nil && c.Status == corev1.ConditionTrue
-}
-
-// Reported returns the versions the node's agent reports running, if any.
-func Reported(n *corev1.Node) (edgev1.Versions, bool) {
-	return Decode[edgev1.Versions](n, edgev1.AnnotationVersion)
-}
-
-// Decode reads a JSON annotation; ok is false when it is missing or malformed.
-func Decode[T any](n *corev1.Node, key string) (v T, ok bool) {
-	s, found := n.Annotations[key]
-	if !found || json.Unmarshal([]byte(s), &v) != nil {
-		var zero T
-		return zero, false
-	}
-	return v, true
 }
 
 // Older reports whether a was created before b; the name decides between equals.

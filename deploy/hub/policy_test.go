@@ -17,14 +17,14 @@ func TestPodPolicy(t *testing.T) {
 	tolerant.Spec.Tolerations = []corev1.Toleration{{Operator: corev1.TolerationOpExists}}
 	other.Spec.Containers[0].Image = "b"
 	init.Spec.InitContainers = other.Spec.Containers
-	if got := refusal(policy.HubUser, tolerant, nil, old); got != "" {
+	if got := refusal(policy.HubUser, tolerant, old); got != "" {
 		t.Error(got)
 	}
 	for _, p := range []*corev1.Pod{other, init} {
-		if refusal(policy.HubUser, p, nil, old) == "" {
+		if refusal(policy.HubUser, p, old) == "" {
 			t.Errorf("%+v is allowed", p.Spec)
 		}
-		if got := refusal("admin", p, nil, old); got != "" {
+		if got := refusal("admin", p, old); got != "" {
 			t.Errorf("another user is refused: %s", got)
 		}
 	}
@@ -35,18 +35,18 @@ func TestNodeInputPolicy(t *testing.T) {
 	for name, refused := range map[string]bool{edgev1.NodeSettingsName: true, edgev1.ArtifactsName: true, edgev1.KubeletConfigName: true, "kube-root-ca.crt": true,
 		"2k8s-hub-ca": false, "2k8s-kube-api-ca": false} {
 		cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: edgev1.Namespace, Name: name}}
-		if got := refusal(policy.HubUser, cm, nil); (got != "") != refused {
+		if got := refusal(policy.HubUser, cm); (got != "") != refused {
 			t.Errorf("%s: %q", name, got)
 		}
-		if got := refusal("admin", cm, nil); got != "" {
+		if got := refusal("admin", cm); got != "" {
 			t.Errorf("%s: another user is refused: %s", name, got)
 		}
 	}
 	clients := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: metav1.NamespaceSystem, Name: "extension-apiserver-authentication"}}
-	if refusal(policy.HubUser, clients, nil) == "" || refusal("system:apiserver", clients, nil) != "" {
+	if refusal(policy.HubUser, clients) == "" || refusal("system:apiserver", clients) != "" {
 		t.Error("the CA of clients is not only the apiserver's to make")
 	}
-	if clients.Name = "2k8s-kube-api-ca"; refusal(policy.HubUser, clients, nil) != "" {
+	if clients.Name = "2k8s-kube-api-ca"; refusal(policy.HubUser, clients) != "" {
 		t.Error("the hub's own CA is refused")
 	}
 }

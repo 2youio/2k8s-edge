@@ -1,4 +1,4 @@
-// Package v1alpha1 holds the edge.2you.io/v1alpha1 API: Site and EdgeNodeUpgrade.
+// Package v1alpha1 holds the edge.2you.io/v1alpha1 API: Site.
 // +kubebuilder:object:generate=true
 // +groupName=edge.2you.io
 package v1alpha1

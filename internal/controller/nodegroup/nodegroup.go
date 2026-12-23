@@ -46,13 +46,6 @@ const labelBelongingTo = "apps.kubeedge.io/belonging-to"
 // batch is how long changes are gathered for a pass: one conversion makes several.
 const batch = time.Second
 
-// Settled reports whether a node's site and zone are those of its NodeGroup. They are what
-// 2k8s-kube-api goes by, so a node must not be converted before.
-func Settled(n *corev1.Node) bool {
-	site, group := n.Labels[edgev1.LabelSite], n.Labels[labelBelongingTo]
-	return (group == "" || group == site) && (site == "" || n.Labels[corev1.LabelTopologyZone] == site)
-}
-
 // Reconciler puts each edge node of a site into the NodeGroup of the same name, and gives each
 // member of a NodeGroup the site and the zone of that name. What changed since they were last
 // the same, by AnnotationNodeGroup, wins; between two that never were, the site does.

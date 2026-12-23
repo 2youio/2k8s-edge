@@ -107,7 +107,7 @@ func wasEdge(o client.Object) bool {
 	if !ok {
 		return false
 	}
-	return nodes.HasEdgeRole(n) || isEdge(n)
+	return nodes.HasEdgeRole(n) || nodes.IsEdge(n)
 }
 
 // SetupWithManager registers the controller.

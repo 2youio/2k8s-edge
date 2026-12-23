@@ -68,7 +68,7 @@ func (a *Agent) envPath() string { return filepath.Join(a.Dir, "etc", "node.env"
 // here. What the cluster does not have stays. digest is of those in use, "" unless they are all the
 // cluster's. A problem with them does not keep the rest of the agent from working.
 func (a *Agent) applySettings(ctx context.Context, n *corev1.Node, st *state) (digest string, problem *verdict, err error) {
-	if a.Try == nil || n.Labels[edgev1.LabelSwitch] != "" { // the latter as in applyFiles
+	if a.Try == nil {
 		return "", nil, nil
 	}
 	env, err := os.ReadFile(a.envPath())

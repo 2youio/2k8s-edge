@@ -12,10 +12,6 @@ type FakeEdgeV1alpha1 struct {
 	*testing.Fake
 }
 
-func (c *FakeEdgeV1alpha1) EdgeNodeUpgrades() v1alpha1.EdgeNodeUpgradeInterface {
-	return newFakeEdgeNodeUpgrades(c)
-}
-
 func (c *FakeEdgeV1alpha1) Sites() v1alpha1.SiteInterface {
 	return newFakeSites(c)
 }

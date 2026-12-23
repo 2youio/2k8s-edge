@@ -33,11 +33,12 @@ func release(version string) fstest.MapFS {
 // of the first release.
 type unitHost struct {
 	*host
-	files map[string]fs.FS // by version
+	files     map[string]fs.FS // by version
+	switching string
 }
 
 func newUnitHost(t *testing.T, target *edgev1.Target) *unitHost {
-	h := &unitHost{newHost(t, target), map[string]fs.FS{newVersions.KubeAPI: release(newVersions.KubeAPI)}}
+	h := &unitHost{host: newHost(t, target), files: map[string]fs.FS{newVersions.KubeAPI: release(newVersions.KubeAPI)}}
 	h.units = t.TempDir()
 	for name, f := range release(oldVersions.KubeAPI) {
 		if strings.HasSuffix(name, ".service") {
@@ -60,7 +61,7 @@ func (h *unitHost) setUnit(name, content string) {
 
 func (h *unitHost) agent() *Agent {
 	a := h.host.agent()
-	a.Files, a.UnitsDir = h.files[a.Version], h.units
+	a.Files, a.UnitsDir, a.Switching = h.files[a.Version], h.units, h.switching
 	return a
 }
 
@@ -470,12 +471,14 @@ func TestLockEnds(t *testing.T) {
 func TestFilesDuringAConversion(t *testing.T) {
 	h := newUnitHost(t, nil)
 	h.files[oldVersions.KubeAPI] = release("other")
-	h.setNode(func(n *corev1.Node) { n.Labels[edgev1.LabelSwitch] = "u.1" })
+	h.switching = t.TempDir()
 	h.settle()
 	if len(h.restarts) > 0 {
 		t.Fatalf("restarts %v", h.restarts)
 	}
-	h.setNode(func(n *corev1.Node) { delete(n.Labels, edgev1.LabelSwitch) })
+	if err := os.Remove(h.switching); err != nil {
+		t.Fatal(err)
+	}
 	h.settle()
 	h.runs("other")
 }
@@ -530,7 +533,7 @@ func TestFilesErrors(t *testing.T) {
 	if err := a.Reconcile(t.Context()); err == nil {
 		t.Fatal("no error")
 	}
-	if got, _ := nodes.Reported(h.node()); got == newVersions {
+	if got, _ := decode[edgev1.Versions](h.node(), edgev1.AnnotationVersion); got == newVersions {
 		t.Error("the versions are reported without the files")
 	}
 	h.reload = nil

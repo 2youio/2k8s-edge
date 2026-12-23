@@ -37,7 +37,7 @@ func TestWrite(t *testing.T) {
 	for _, f := range files {
 		names = append(names, f.Name())
 	}
-	if want := []string{"2k8s-edge-daemonsets.yaml", "2k8s-edge-deploy-1.2.3.tar.gz", "2k8s-edge-host-step.yaml", "2k8s-edge-kubeedge.yaml", "2k8s-edge.yaml"}; !slices.Equal(names, want) {
+	if want := []string{"2k8s-edge-daemonsets.yaml", "2k8s-edge-deploy-1.2.3.tar.gz", "2k8s-edge-kubeedge.yaml", "2k8s-edge.yaml"}; !slices.Equal(names, want) {
 		t.Fatalf("%v, want %v", names, want)
 	}
 	core, _ := os.ReadFile(filepath.Join(dir, "2k8s-edge.yaml"))
@@ -73,7 +73,7 @@ func TestWrite(t *testing.T) {
 		}
 		modes[h.Name] = h.Mode
 	}
-	if modes["x/node/join.sh"] != 0o755 || modes["x/keep-off-edge.yaml"] != 0o644 || modes["x/node/node_test.go"] != 0 {
+	if modes["x/node/join.sh"] != 0o755 || modes["x/scripts/upgrade-node.sh"] != 0o755 || modes["x/kubeedge/node.sh"] != 0o755 || modes["x/kubeedge/convert.sh"] != 0o755 || modes["x/keep-off-edge.yaml"] != 0o644 || modes["x/node/node_test.go"] != 0 {
 		t.Errorf("archive %v", modes)
 	}
 }

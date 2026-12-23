@@ -6,8 +6,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
-
-	edgev1 "github.com/2youio/2k8s-edge/api/edge/v1alpha1"
 )
 
 func node(labels, annotations map[string]string) *corev1.Node {
@@ -54,19 +52,6 @@ func TestSiteLocal(t *testing.T) {
 	}
 	if on, ok := SiteLocal(node(map[string]string{k: "false"}, map[string]string{k: "true"})); on || !ok {
 		t.Error("label does not override the site")
-	}
-}
-
-func TestReported(t *testing.T) {
-	if _, ok := Reported(node(nil, nil)); ok {
-		t.Error("no annotation, but reported")
-	}
-	if _, ok := Reported(node(nil, map[string]string{edgev1.AnnotationVersion: "{"})); ok {
-		t.Error("bad annotation reported")
-	}
-	want := edgev1.Versions{Kubelet: "v1", KubeAPI: "2"}
-	if v, ok := Reported(node(nil, map[string]string{edgev1.AnnotationVersion: Encode(want)})); !ok || v != want {
-		t.Errorf("got %v %v", v, ok)
 	}
 }
 

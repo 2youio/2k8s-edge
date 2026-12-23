@@ -95,20 +95,6 @@ kubectl apply -f dist/2k8s-edge-kubeedge.yaml # 2k8s-hub looks for KubeEdge once
 wait_for 180 in_site
 wait_for 60 kubectl get site site-1
 kubectl patch site site-1 --type=merge -p '{"spec": {"podCIDR": "10.201.0.0/24"}}'
-count() { [ "$(kubectl -n 2k8s-edge get configmap kubeedge-nodes -o 'jsonpath={.data.count}')" = "$1" ]; }
-wait_for 60 count 1
-
-step "the policies for the hub's Jobs"
-as_hub=--as=system:serviceaccount:2k8s-edge:2k8s-hub
-# only_there <namespace>: without its parameter a policy refuses the hub's Jobs there, and nobody's elsewhere.
-only_there() {
-    no_parameter() { kubectl -n "$1" create job x --image=x --dry-run=server "$as_hub" 2>&1 | grep -q 'no params found'; }
-    wait_for 60 no_parameter "$1" # until then the policy is not in force
-    kubectl -n default create job x --image=x --dry-run=server || fail "without its parameter, the policy of $1 refuses the Jobs of others"
-}
-only_there 2k8s-edge # there is no convert-settings yet
-kubectl apply -f dist/2k8s-edge-host-step.yaml
-only_there 2k8s-edge-host # nor a PodTemplate
 
 step "applications on KubeEdge"
 kubectl apply -f "$here/kubeedge-workload.yaml"
@@ -138,50 +124,111 @@ is_kubeedge() {
 }
 is_kubeedge
 
-step "a conversion that fails"
-docker build --quiet --platform "linux/$arch" -f Dockerfile.convert -t 2k8s-edge-convert:test .
-docker save 2k8s-edge-convert:test | docker exec -i "$edge" ctr -n k8s.io images import - >/dev/null
+step "a conversion of a wrong build"
 docker cp -q "$edge:/usr/bin/kubelet" "$work/kubelet"
 kubelet_version=$(on_edge /usr/bin/kubelet --version | sed 's/.* //')
+join_files
+cp deploy/kubeedge/convert.sh "$work/join/" # it finds the files of node/ in its own directory too
 {
     add_release "kubelet-$kubelet_version" "kubelet-$kubelet_version" "$work/kubelet"
     add_release "v$version" "2k8s-kube-api-$version" "dist/2k8s-kube-api-$version-linux-$arch"
-} >"$work/sums"
-sed '/  kubelet-/s/^......../00000000/' "$work/sums" >"$work/sums-broken"
+} >"$work/join/sums"
+sed '/  kubelet-/s/^......../00000000/' "$work/join/sums" >"$work/join/sums-broken"
 serve_releases "$edge"
-kubectl -n 2k8s-edge create configmap edge-artifacts --from-file=test="$work/sums" --from-file=broken="$work/sums-broken"
-kubectl -n 2k8s-edge create configmap convert-settings --from-literal=image=docker.io/library/2k8s-edge-convert:test \
-    --from-literal=hub-url="wss://$gateway:10443/tunnel" --from-literal=releases-url="$releases_url" \
-    --from-literal=renew-pod-cidrs=true
-# convert <name> <build>
-convert() {
-    kubectl apply -f - <<END
-apiVersion: edge.2you.io/v1alpha1
-kind: EdgeNodeUpgrade
-metadata: {name: $1}
-spec:
-  mode: Convert
-  build: $2
-  versions: {kubelet: $kubelet_version, kubeApi: $version}
-  nodes: [edge-1]
-  settleTime: 10s
-  drainTimeout: 3m
-  nodeTimeout: 15m
+kubectl -n 2k8s-edge create configmap edge-artifacts --from-file=test="$work/join/sums"
+for sums in sums sums-broken; do
+    cat >"$work/join/values-$sums" <<END
+NODE_NAME=edge-1
+HUB_URL=wss://$gateway:10443/tunnel
+HUB_CA=hub-ca.crt
+CLUSTER_CA=cluster-ca.crt
+CLIENT_CA=client-ca.crt
+KUBELET_VERSION=$kubelet_version
+KUBELET_CONFIG=kubelet-config.yaml
+RELEASES_URL=$releases_url
+SUMS=$sums
 END
+done
+docker cp -q "$work/join" "$edge:/root/join"
+# on_host <option of docker exec or ""> <arguments of convert.sh>...
+on_host() {
+    input=$1
+    shift
+    # shellcheck disable=SC2086 # nothing if it is empty
+    docker exec $input "$edge" sh /root/join/convert.sh "$@"
 }
+with_token() { printf '%s\n' "$token" | on_host -i "$@"; }
 edgecore_pid() { on_edge systemctl show -p MainPID edgecore.service; }
 pid=$(edgecore_pid)
-convert broken broken
-completes broken NodesFailed
-case $(failure_of broken) in *sha256*) ;; *) fail "broken failed for another reason: $(failure_of broken)" ;; esac
+new_token
+ends_with 2 with_token check 2k8s-edge -f /root/join/values-sums-broken
+because '*sha256*'
+ends_with 2 on_host "" check kubeedge # it never was a 2k8s-edge node
+ends_with 0 with_token check 2k8s-edge -f /root/join/values-sums
 [ "$(edgecore_pid)" = "$pid" ] || fail "edgecore was restarted"
-# A new Node under KubeEdge, the only one of this test: it needs a podCIDR of the site.
-[ "$(node .metadata.uid)" != "$node_uid" ] || fail "edge-1 still has its old Node"
-node_uid=$(node .metadata.uid)
-cidr=$(node .spec.podCIDR)
-case $cidr in 10.201.0.*/26) ;; *) fail "the podCIDR of edge-1 is $cidr" ;; esac
 is_kubeedge
-wait_for 60 count 1
+
+# node_sh <exit code> <command> <option>...
+node_sh() {
+    code=$1 command=$2
+    shift 2
+    ends_with "$code" sh deploy/kubeedge/node.sh "$command" --node edge-1 "$@"
+}
+taint=example.com/maintenance
+agent_left() { [ -z "$(kubectl get pods -l app=agent -o name)" ]; }
+# empty_node takes the pods off, those of DaemonSets too.
+empty_node() {
+    kubectl cordon edge-1
+    kubectl drain edge-1 --ignore-daemonsets --delete-emptydir-data --timeout=180s
+    kubectl taint node edge-1 "$taint=:NoExecute" --overwrite
+    wait_for 120 agent_left
+}
+fill_node() {
+    kubectl taint node edge-1 "$taint:NoExecute-"
+    kubectl uncordon edge-1
+}
+has_stopped() { # the old side; or all has ended
+    phase=$(on_host "" status | sed -n 's/^phase=//p')
+    echo "$phase"
+    [ "$phase" != prepare ]
+}
+# begin <2k8s-edge|kubeedge> <id> starts a switch, and tells the cluster.
+begin() {
+    to=$1
+    new_token
+    ends_with 4 with_token start "$to" -f /root/join/values-sums --id "$2" --until "$(($(date +%s) + 900))"
+    wait_for 600 has_stopped
+    node_sh 0 "$to"
+}
+# switch <2k8s-edge|kubeedge> <id> ["kill the hub"]
+switch() {
+    empty_node
+    begin "$1" "$2"
+    if [ "${3:-}" = "kill the hub" ]; then
+        kubectl -n 2k8s-edge delete pod -l app.kubernetes.io/name=2k8s-hub --grace-period=0 --force
+    fi
+    ends_with 0 on_host "" status --wait 900
+    ends_with 0 on_host "" status # again
+    fill_node
+}
+
+step "another podCIDR"
+empty_node
+timeout -s KILL 2 sh deploy/kubeedge/node.sh renew --node edge-1 --copy default/edge-1-renew || : # killed, or done
+node_sh 0 renew --copy default/edge-1-renew
+[ "$(node .metadata.uid)" != "$node_uid" ] || fail "edge-1 still has its old Node"
+[ -z "$(node .spec.podCIDR)" ] || fail "edge-1 has a podCIDR"
+node_uid=$(node .metadata.uid)
+
+step "a conversion that is killed"
+begin 2k8s-edge killed
+wait_for 300 on_edge systemctl is-active kubelet.service
+on_edge systemctl kill -s KILL 2k8s-edge-convert.service
+ends_with 3 on_host "" status --wait 900
+node_sh 0 kubeedge
+fill_node
+is_kubeedge
+case $(node .spec.podCIDR) in 10.201.0.*/26) ;; *) fail "the podCIDR of edge-1 is $(node .spec.podCIDR)" ;; esac
 
 is_converted() {
     is_node "$kubelet_version" kubelet edgecore
@@ -196,48 +243,29 @@ is_converted() {
         kubectl exec "$pod" -- echo hello | grep -q hello || fail "no exec in $pod"
         kubectl logs --tail=1 "$pod" | grep -q '^tick' || fail "no logs of $pod"
     done
-    wait_for 60 count 0
 }
 
 step "the conversion"
-convert there test
-completes there Succeeded
+switch 2k8s-edge there
 is_converted
+ends_with 0 sh deploy/scripts/upgrade-node.sh --node edge-1 --build test --kubelet "$kubelet_version" --kube-api "$version"
+[ "$(node '.metadata.labels.2you\.io/version')" = test ] || fail "edge-1 has not the label of its build"
 
 step "the way back"
-revert() {
-    kubectl apply -f - <<END
-apiVersion: edge.2you.io/v1alpha1
-kind: EdgeNodeUpgrade
-metadata: {name: $1}
-spec: {mode: Revert, nodes: [edge-1], settleTime: 10s, drainTimeout: 3m, nodeTimeout: 15m}
-END
-}
-revert back
-completes back Succeeded
+switch kubeedge back
 is_kubeedge
-wait_for 60 count 1
 
 step "once more"
-convert again test
-completes again Succeeded
+switch 2k8s-edge again
 is_converted
 
-# Each begins as soon as the hub says that the one before has ended, whatever the host still does.
-# In the second round the hub is killed while the host switches, once the other kubelet has started: before
-# that a hub that is away has the host stay as it is.
-kill_hub() { # <the service that starts>
-    wait_for 300 on_edge systemctl is-active "$1.service"
-    kubectl -n 2k8s-edge delete pod -l app.kubernetes.io/name=2k8s-hub --grace-period=0 --force
-}
+# In the second round the hub is killed while the host switches.
 step "back and forth without a pause"
 for i in 1 2 3; do
-    revert "back-$i"
-    if [ "$i" = 2 ]; then kill_hub edgecore; fi
-    completes "back-$i" Succeeded
-    convert "there-$i" test
-    if [ "$i" = 2 ]; then kill_hub kubelet; fi
-    completes "there-$i" Succeeded
+    kill=
+    [ "$i" != 2 ] || kill="kill the hub"
+    switch kubeedge "back-$i" "$kill"
+    switch 2k8s-edge "there-$i" "$kill"
 done
 is_converted
 echo "=== passed: a conversion from KubeEdge $keadm_version"

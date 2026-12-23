@@ -3,7 +3,9 @@
 #
 #   join.sh [-f <file>] [KEY=value ...]
 #   join.sh reset [--keep-pods]
-#   join.sh stop     stops all units of the node, for deploy/kubeedge/convert.sh
+# and for deploy/kubeedge/convert.sh:
+#   join.sh verify [-f <file>] [KEY=value ...]     checks the values, and changes nothing
+#   join.sh stop                                   stops all units of the node
 #
 # It can run again at any time: a node that has joined keeps the versions and the kubelet config
 # that the node agent has installed since.
@@ -128,7 +130,8 @@ check() {
     HTTPS_PROXY=$HTTPS_PROXY NO_PROXY=$NO_PROXY "$KUBE_API" check "$@"
 }
 
-join() {
+# verify reads the values of a join, and checks them.
+verify() {
     NODE_NAME='' HUB_URL='' HUB_CA='' CLUSTER_CA='' CLIENT_CA='' TOKEN_FILE='' KUBELET='' KUBE_API=''
     NODE_LABELS='' NODE_TAINTS='node-role.kubernetes.io/edge:NoSchedule'
     KUBELET_CONFIG=$src/kubelet-config.yaml RESOLV_CONF='' POD_SIGNER='' RELEASES_URL='' HTTPS_PROXY='' NO_PROXY=''
@@ -168,7 +171,10 @@ join() {
     fi
     kubelet_version=$("$KUBELET" --version) || die "$KUBELET does not run"
     kube_api_version=$("$KUBE_API" version) || die "$KUBE_API does not run"
+}
 
+join() {
+    verify "$@"
     joined=
     if [ -e "$client_cert" ]; then
         joined=yes
@@ -303,6 +309,10 @@ case ${1:-} in
 reset)
     shift
     reset "$@"
+    ;;
+verify)
+    shift
+    verify "$@"
     ;;
 stop)
     stop_units kubelet.service

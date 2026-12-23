@@ -1,11 +1,11 @@
 # shellcheck shell=sh disable=SC2154 # the variables are run.sh's
 # Read by run.sh --with upgrade: gives edge-1 other settings, a new 2k8s-kube-api with new units, one whose
-# unit does not work, one that does not start, and then host steps.
+# unit does not work, one that does not start, then host steps, and last the version of before.
 
 # shellcheck source=/dev/null
 . "$here/releases.sh"
 
-step "a release with a good version and two that do not work"
+step "releases: a good version, two that do not work, and the one that is there"
 good=0.0.1-test
 broken=0.0.2-test
 bad_unit=0.0.3-test
@@ -29,8 +29,15 @@ with_units "$bad_unit" "$work/bad-unit" 2k8s-kube-api.service EnvironmentFile=/n
 add_release "v$good" "2k8s-kube-api-$good" "$work/good" >"$work/sums-good"
 add_release "v$broken" "2k8s-kube-api-$broken" "$work/broken" >"$work/sums-broken"
 add_release "v$bad_unit" "2k8s-kube-api-$bad_unit" "$work/bad-unit" >"$work/sums-bad-unit"
+add_release "v$version" "2k8s-kube-api-$version" "dist/2k8s-kube-api-$version-linux-$arch" >"$work/sums-old"
+kubelet_version=$(node .status.nodeInfo.kubeletVersion)
+# The kubelet is there already, from the join: this one is not downloaded.
+docker cp -q "$edge:/usr/bin/kubelet" "$work/kubelet"
+add_release "kubelet-$kubelet_version" "kubelet-$kubelet_version" "$work/kubelet" >"$work/sum-kubelet"
+for build in good broken bad-unit old; do cat "$work/sum-kubelet" >>"$work/sums-$build"; done
 serve_releases "$edge"
-kubectl -n 2k8s-edge create configmap edge-artifacts --from-file=good="$work/sums-good" --from-file=broken="$work/sums-broken" --from-file=bad-unit="$work/sums-bad-unit"
+kubectl -n 2k8s-edge create configmap edge-artifacts --from-file=good="$work/sums-good" --from-file=broken="$work/sums-broken" \
+    --from-file=bad-unit="$work/sums-bad-unit" --from-file=old="$work/sums-old"
 # A drain does not take pods that nobody would make again.
 kubectl delete -f "$here/workload.yaml" -f "$here/from-core.yaml"
 
@@ -75,21 +82,15 @@ wait_for 360 has_new "HUB_URL=wss://new-$gateway:10443/tunnel"
 wait_for 120 kubectl wait --for=condition=EdgeSoftwareCurrent node/edge-1 --timeout=5s
 is_well
 
-kubelet_version=$(node .status.nodeInfo.kubeletVersion)
-# upgrade <build> <2k8s-kube-api version>
+# upgrade <exit code> <build> <2k8s-kube-api version> <option>...
 upgrade() {
-    kubectl apply -f - <<END
-apiVersion: edge.2you.io/v1alpha1
-kind: EdgeNodeUpgrade
-metadata: {name: $1}
-spec:
-  build: $1
-  versions: {kubelet: $kubelet_version, kubeApi: $2}
-  nodes: [edge-1]
-  drainTimeout: 3m
-  nodeTimeout: 10m # more than the rollback takes
-END
+    code=$1 build=$2 kube_api=$3
+    shift 3
+    ends_with "$code" sh deploy/scripts/upgrade-node.sh --node edge-1 --build "$build" --kubelet "$kubelet_version" --kube-api "$kube_api" \
+        --drain-timeout 3m --node-timeout 10m --settle 5s "$@" # 10m: more than the rollback takes
+    [ "$code" != 0 ] || has_build "$build" || fail "edge-1 has not the label of build $build"
 }
+has_build() { [ "$(node '.metadata.labels.2you\.io/version')" = "$1" ]; }
 runs_good() { on_edge /opt/2k8s-edge/bin/2k8s-kube-api version | grep -qxF "$good"; }
 # same_containers: the node is well, on the good version, with the containers of before.
 same_containers() {
@@ -102,8 +103,8 @@ same_containers() {
 }
 
 step "a new version"
-upgrade good "$good"
-completes good Succeeded
+upgrade 2 good "$bad_unit" # no version of this build
+upgrade 0 good "$good" --drain --id one
 same_containers
 
 # has_units: the running processes were started with the units of the good version.
@@ -117,21 +118,18 @@ has_units || fail "edge-1 has not the units of 2k8s-kube-api $good"
 on_edge test -x /opt/2k8s-edge/share/join.sh || fail "edge-1 has no join.sh"
 
 step "a version whose unit does not work"
-upgrade bad-unit "$bad_unit"
-completes bad-unit NodesFailed
-echo "it failed: $(failure_of bad-unit)"
-case $(failure_of bad-unit) in *RolledBack*"units of its release"*) ;; *) fail "bad-unit failed for another reason" ;; esac
+upgrade 3 bad-unit "$bad_unit" --drain
+because '*RolledBack*units of its release*'
+has_build good || fail "edge-1 has the label of a build that has failed"
 same_containers
 has_units || fail "edge-1 has not gone back to the units of $good"
 
 step "a version that does not start"
-upgrade broken "$broken"
-completes broken NodesFailed
-echo "it failed: $(failure_of broken)"
-case $(failure_of broken) in *RolledBack*) ;; *) fail "broken failed for another reason" ;; esac
+upgrade 3 broken "$broken" --drain
+because '*RolledBack*'
 same_containers
 
-kubectl apply -f dist/2k8s-edge-host-step.yaml
+kubectl create namespace 2k8s-edge-host
 # host_step <revision> <script, one line> makes the PodTemplate.
 host_step() {
     kubectl apply -f - <<END
@@ -160,21 +158,6 @@ template:
     volumes: [{name: run, hostPath: {path: /run}}]
 END
 }
-# step_upgrade <name> <build> <2k8s-kube-api version> <revision> <without a drain: true|false>
-step_upgrade() {
-    kubectl apply -f - <<END
-apiVersion: edge.2you.io/v1alpha1
-kind: EdgeNodeUpgrade
-metadata: {name: $1}
-spec:
-  build: $2
-  versions: {kubelet: $kubelet_version, kubeApi: $3}
-  nodes: [edge-1]
-  drainTimeout: 3m
-  nodeTimeout: 5m
-  hostStep: {revision: "$4", withoutDrain: $5}
-END
-}
 had_step() { [ "$(node '.metadata.labels.edge\.2you\.io\.node-restriction\.kubernetes\.io/host-step')" = "$1" ]; }
 step_runs() { on_edge cat /run/host-step-test; }
 
@@ -182,40 +165,55 @@ step "a host step alone"
 # shellcheck disable=SC2016 # for the shell of the step
 host_step r1 'echo "$REVISION" >>/host/host-step-test && [ "$DEADLINE" -gt "$(date +%s)" ]'
 containers >"$work/before"
-step_upgrade step-1 good "$good" r1 true
-completes step-1 Succeeded
+upgrade 0 good "$good" --host-step r1
 had_step r1 || fail "edge-1 has no label of the step"
 [ "$(step_runs)" = r1 ] || fail "the step has run otherwise: $(step_runs)"
 same_containers
 
-step "what 2k8s-hub may run as a host step"
-as_hub=--as=system:serviceaccount:2k8s-edge:2k8s-hub
-job=$(kubectl -n 2k8s-edge-host get jobs -o 'jsonpath={.items[0].metadata.name}')
-# changed <jq program> has the apiserver judge the hub's Job with a change, as if the hub made it.
-changed() {
-    kubectl -n 2k8s-edge-host get job "$job" -o json | jq "{apiVersion, kind, metadata: {name: \"x\", namespace: .metadata.namespace}, spec} |
-        del(.spec.selector, .spec.template.metadata.labels[\"controller-uid\", \"job-name\", \"batch.kubernetes.io/controller-uid\", \"batch.kubernetes.io/job-name\"]) | $1" |
-        kubectl create --dry-run=server "$as_hub" -f - 2>&1
-}
-changed . || fail "the hub's own Job is refused"
-for change in '.spec.template.spec.containers[0].image = "x"' '.spec.template.spec.hostPID = true' '.spec.completionMode = "Indexed"'; do
-    if refused=$(changed "$change"); then fail "2k8s-hub may have $change"; fi
-    case $refused in *2k8s-hub-host-steps*) ;; *) fail "$change is refused for another reason: $refused" ;; esac
-done
-if kubectl -n 2k8s-edge-host create configmap x --dry-run=server "$as_hub"; then fail "2k8s-hub may create ConfigMaps for the host step"; fi
-kubectl annotate node edge-1 test=x --dry-run=server "$as_hub" || fail "the policies for the host step keep 2k8s-hub off Nodes"
-
 step "the same step again"
-step_upgrade step-2 good "$good" r1 true
-completes step-2 Succeeded
+upgrade 0 good "$good" --host-step r1
 [ "$(step_runs)" = r1 ] || fail "the step has run again: $(step_runs)"
 
 step "a host step that fails"
 host_step r2 'echo "no such table" && exit 3'
-step_upgrade step-3 broken "$broken" r2 false
-completes step-3 NodesFailed
-echo "it failed: $(failure_of step-3)"
-case $(failure_of step-3) in "host step: no such table") ;; *) fail "step-3 failed for another reason" ;; esac
+upgrade 2 good "$good" --host-step r1 # it is of revision r2 now
+upgrade 3 broken "$broken" --drain --host-step r2
+because 'host step: no such table'
 had_step r1 || fail "edge-1 has the label of a step that has failed"
 same_containers
+
+step "a run that is killed, and the next one"
+kubectl apply -f - <<END
+apiVersion: apps/v1
+kind: DaemonSet
+metadata: {name: agent}
+spec:
+  selector: {matchLabels: {app: agent}}
+  template:
+    metadata: {labels: {app: agent}}
+    spec:
+      nodeSelector: {capability.2you.io/edge-agent: 2k8s-edge}
+      tolerations: [{key: node-role.kubernetes.io/edge, operator: Exists}]
+      terminationGracePeriodSeconds: 1
+      containers: [{name: agent, image: "$curl_image", command: [sleep, "86400"]}]
+END
+kubectl rollout status daemonset/agent --timeout=180s
+agent() { kubectl get pods -l app=agent -o 'jsonpath={.items[*].metadata.uid}'; }
+agent_was=$(agent)
+taint=edge.2you.io/maintenance
+has_taint() { [ -n "$(node ".spec.taints[?(@.key==\"$taint\")].effect")" ]; }
+sh deploy/scripts/upgrade-node.sh --node edge-1 --build old --kubelet "$kubelet_version" --kube-api "$version" \
+    --drain --evict-daemonsets "$taint" --id last >/dev/null &
+running=$!
+wait_for 120 has_taint
+kill -9 "$running" || fail "it has ended before it was killed"
+wait "$running" || :
+! uncordoned || fail "edge-1 is not cordoned"
+upgrade 0 old "$version" --drain --evict-daemonsets "$taint" --id last
+on_edge /opt/2k8s-edge/bin/2k8s-kube-api version | grep -qxF "$version" || fail "edge-1 does not run 2k8s-kube-api $version"
+is_well
+! has_taint || fail "edge-1 has the taint still"
+[ "$(agent)" != "$agent_was" ] || fail "the pod of the DaemonSet has not left"
+kubectl rollout status daemonset/agent --timeout=10s
+ends_with 0 sh deploy/scripts/upgrade-node.sh release --node edge-1 --id last
 echo "=== passed: upgrades of a node"

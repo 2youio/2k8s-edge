@@ -1,5 +1,12 @@
 # An example of a host step, see README.md: it sets a kernel parameter.
 apiVersion: v1
+kind: Namespace
+metadata:
+  name: 2k8s-edge-host
+  labels:
+    pod-security.kubernetes.io/enforce: privileged
+---
+apiVersion: v1
 kind: ConfigMap
 metadata:
   name: host-step-1

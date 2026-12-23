@@ -1,5 +1,5 @@
 #!/bin/sh
-# Makes this host a 2k8s-edge node, or takes it out again: join.sh with the files of this package.
+# Makes this host a 2k8s-edge node, or takes it out again, with the scripts and files of this package.
 set -eu
 
 share=/usr/lib/2k8s-edge
@@ -7,8 +7,10 @@ usage() {
     cat >&2 <<END
 usage: 2k8s-edge-node join [-f <file>] KEY=value ...
        2k8s-edge-node reset [--keep-pods]
+       2k8s-edge-node convert check|start 2k8s-edge|kubeedge ..., or convert status: from KubeEdge, or back
        2k8s-edge-node version
-The keys are in /usr/share/doc/2k8s-edge-node/README.md. KUBELET and those of the cluster are required.
+The keys of a join are in /usr/share/doc/2k8s-edge-node/README.md, and KUBELET and those of the cluster are
+required. For convert see README.kubeedge.md there.
 END
     exit 2
 }
@@ -22,6 +24,7 @@ reset)
     [ ! -r /opt/2k8s-edge/share/join.sh ] || share=/opt/2k8s-edge/share
     exec sh "$share/join.sh" reset "$@"
     ;;
+convert) exec sh $share/convert.sh "$@" ;;
 version) exec $share/2k8s-kube-api version ;;
 *) usage ;;
 esac

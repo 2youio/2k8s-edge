@@ -2,6 +2,4 @@
 
 package v1alpha1
 
-type EdgeNodeUpgradeExpansion interface{}
-
 type SiteExpansion interface{}

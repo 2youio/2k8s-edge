@@ -30,6 +30,9 @@ const HostFiles Component = "share"
 // UnitsDir is where join.sh installs the units.
 const UnitsDir = "/etc/systemd/system"
 
+// SwitchDir is the Agent's Switching: $run of deploy/kubeedge/convert.sh.
+const SwitchDir = "/run/2k8s-edge-convert"
+
 // filesRetry is when files that did not work are tried again, as a broken link looks the same. It
 // doubles each time, as a try interrupts the node.
 const filesRetry = 6 * time.Hour
@@ -76,7 +79,7 @@ func readFiles(from fs.FS) (map[string][]byte, error) {
 // applyFiles puts the files of this 2k8s-kube-api's release on the host. Units that have changed, or
 // were edited, are replaced, and what they start is restarted; drop-ins stay.
 func (a *Agent) applyFiles(ctx context.Context, n *corev1.Node, st *state) error {
-	if a.Files == nil || n.Labels[edgev1.LabelSwitch] != "" { // deploy/kubeedge/convert.sh watches the units
+	if a.Files == nil {
 		return nil
 	}
 	files, err := readFiles(a.Files)

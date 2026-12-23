@@ -3,6 +3,7 @@ package agent
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -256,7 +257,7 @@ func (h *host) setNode(f func(*corev1.Node)) {
 func (h *host) want(versions edgev1.Versions, status corev1.ConditionStatus, reason, msg string) {
 	h.t.Helper()
 	n := h.node()
-	if got, _ := nodes.Reported(n); got != versions {
+	if got, _ := decode[edgev1.Versions](n, edgev1.AnnotationVersion); got != versions {
 		h.t.Errorf("reported %+v, want %+v", got, versions)
 	}
 	if h.kubelet != versions.Kubelet || h.linked(Kubelet) != versions.Kubelet || h.linked(KubeAPI) != versions.KubeAPI {
@@ -667,7 +668,7 @@ func TestVersionNotReportedWhileASwitchIsPending(t *testing.T) {
 	if err := h.agent().report(t.Context(), h.node(), st, "", &verdict{edgev1.ReasonInstallFailed, "I/O error"}); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := nodes.Reported(h.node()); got != oldVersions {
+	if got, _ := decode[edgev1.Versions](h.node(), edgev1.AnnotationVersion); got != oldVersions {
 		t.Fatalf("reported %+v", got)
 	}
 }
@@ -716,4 +717,9 @@ func TestKubeletRestoreInterrupted(t *testing.T) {
 	if files, _ := filepath.Glob(filepath.Join(h.dir, "bin", "kubelet-*")); len(files) != 1 {
 		t.Fatalf("kubelets %v", files)
 	}
+}
+
+// decode reads a JSON annotation; ok is false when it is missing or malformed.
+func decode[T any](n *corev1.Node, key string) (v T, ok bool) {
+	return v, json.Unmarshal([]byte(n.Annotations[key]), &v) == nil
 }

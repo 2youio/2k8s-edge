@@ -16,6 +16,8 @@ if 2k8s-edge-node join NODE_NAME=x 2>/tmp/out; then exit 1; fi
 grep -q "HUB_URL is required" /tmp/out
 if 2k8s-edge-node 2>/tmp/out; then exit 1; fi
 grep -q ^usage: /tmp/out
+2k8s-edge-node convert status >/tmp/out && exit 1 || [ $? = 2 ]
+grep -qx state=none /tmp/out
 command -v containerd ip iptables umount cmp >/dev/null
 grep -qs "path-exclude.*/doc" /etc/dpkg/dpkg.cfg.d/* || [ -s /usr/share/doc/2k8s-edge-node/README.md ]
 grep -qs "path-exclude.*/doc" /etc/dpkg/dpkg.cfg.d/* || [ -s /usr/share/doc/2k8s-edge-node/licenses/go/LICENSE ]

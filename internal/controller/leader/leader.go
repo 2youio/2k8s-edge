@@ -31,15 +31,12 @@ import (
 	edgev1 "github.com/2youio/2k8s-edge/api/edge/v1alpha1"
 	"github.com/2youio/2k8s-edge/internal/castore"
 	"github.com/2youio/2k8s-edge/internal/controller/autonomy"
-	"github.com/2youio/2k8s-edge/internal/controller/convert"
 	"github.com/2youio/2k8s-edge/internal/controller/csr"
-	"github.com/2youio/2k8s-edge/internal/controller/hoststep"
 	"github.com/2youio/2k8s-edge/internal/controller/kubeletaddress"
 	"github.com/2youio/2k8s-edge/internal/controller/nodegroup"
 	"github.com/2youio/2k8s-edge/internal/controller/nodes"
 	"github.com/2youio/2k8s-edge/internal/controller/podcidr"
 	"github.com/2youio/2k8s-edge/internal/controller/site"
-	"github.com/2youio/2k8s-edge/internal/controller/upgrade"
 	"github.com/2youio/2k8s-edge/internal/pki"
 	"github.com/2youio/2k8s-edge/internal/tunnel"
 )
@@ -48,11 +45,8 @@ import (
 const LeaseName = "2k8s-hub-controllers"
 
 const (
-	upgradePoll        = 5 * time.Second
-	upgradePendingPoll = 30 * time.Second
-	sitePeriod         = 30 * time.Second
-	podCIDRRetry       = time.Minute
-	kubeEdgeCount      = 5 * time.Minute
+	sitePeriod   = 30 * time.Second
+	podCIDRRetry = time.Minute
 	// stopTimeout is how long reconciles may take to end before the Lease is released.
 	stopTimeout = 10 * time.Second
 )
@@ -76,8 +70,6 @@ type Config struct {
 	DefaultRange netip.Prefix
 	// KubeletPort is the port that the kubelets of all edge nodes should have.
 	KubeletPort int
-	// MaintenanceTaint is the key of the taint that takes DaemonSets off a node; it has a default.
-	MaintenanceTaint string
 	// Settle delays the first start: to a hub that has just started, edges on their way back
 	// to it, and those its peers hold, look disconnected. Certificates wait for it too.
 	Settle time.Duration
@@ -168,23 +160,12 @@ func (cfg Config) setup(mgr ctrl.Manager, crds discovery.DiscoveryInterface, kub
 	})); err != nil {
 		return err
 	}
-	upgrades := &upgrade.Reconciler{
-		Client: mgr.GetClient(), Pods: mgr.GetAPIReader(), Clock: clock.RealClock{}, Tunnels: cfg.Tunnels,
-		Recorder: mgr.GetEventRecorder("edgenodeupgrade"), Poll: upgradePoll, PendingPoll: upgradePendingPoll,
-		MaintenanceTaint: cfg.MaintenanceTaint,
-		HostStep:         &hoststep.Jobs{Client: mgr.GetClient(), Reader: mgr.GetAPIReader()},
-	}
 	reserved := podcidr.CalicoPools(mgr.GetAPIReader(), clock.RealClock{})
-	podCIDRs := &podcidr.Allocator{
-		Client: mgr.GetClient(), Recorder: mgr.GetEventRecorder("edge-podcidr"),
-		DefaultRange: cfg.DefaultRange, Reserved: reserved, Retry: podCIDRRetry,
-	}
-	upgrades.PodCIDRs = podCIDRs
 	reconcilers := []interface{ SetupWithManager(ctrl.Manager) error }{
-		upgrades,
 		&site.StatusReconciler{Client: mgr.GetClient(), Tunnels: cfg.Tunnels, Reserved: reserved, Period: sitePeriod},
 		&site.SettingsReconciler{Client: mgr.GetClient()},
-		podCIDRs,
+		&podcidr.Allocator{Client: mgr.GetClient(), Recorder: mgr.GetEventRecorder("edge-podcidr"),
+			DefaultRange: cfg.DefaultRange, Reserved: reserved, Retry: podCIDRRetry},
 		&autonomy.Reconciler{Nodes: mgr.GetClient(), Pods: pods, MinBackoff: time.Second, MaxBackoff: time.Minute},
 		&kubeletaddress.Reconciler{Client: mgr.GetClient(), Recorder: mgr.GetEventRecorder("edge-kubelet-address"), Port: cfg.KubeletPort},
 		&csr.Reconciler{Client: mgr.GetClient(), CA: ca.Load, APIServer: cfg.APIServer,
@@ -192,12 +173,8 @@ func (cfg Config) setup(mgr ctrl.Manager, crds discovery.DiscoveryInterface, kub
 		&csr.NodeReconciler{Client: mgr.GetClient(), Tunnels: cfg.Tunnels},
 	}
 	if kubeEdge {
-		upgrades.Convert = &convert.Jobs{Client: mgr.GetClient(), Reader: mgr.GetAPIReader()}
 		reconcilers = append(reconcilers,
-			&convert.NodeReconciler{Client: mgr.GetClient()},
-			&nodegroup.Reconciler{Client: mgr.GetClient(), Groups: mgr.GetCache(), Recorder: mgr.GetEventRecorder("edge-nodegroup")},
-			&upgrade.CountReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Clock: clock.RealClock{}, Period: kubeEdgeCount},
-		)
+			&nodegroup.Reconciler{Client: mgr.GetClient(), Groups: mgr.GetCache(), Recorder: mgr.GetEventRecorder("edge-nodegroup")})
 	}
 	if err := mgr.Add(manager.RunnableFunc(func(ctx context.Context) error { return cfg.watchKubeEdge(ctx, crds, kubeEdge) })); err != nil {
 		return err
@@ -253,20 +230,15 @@ func (cfg Config) watchKubeEdge(ctx context.Context, crds discovery.DiscoveryInt
 	}
 }
 
-// checkCRDs returns an error unless both CRDs are served. Without the check a leader would
-// hold the Lease and list every Node only to time out on the missing kinds.
+// checkCRDs returns an error unless the CRD is served. Without the check a leader would hold the
+// Lease and list every Node only to time out on the missing kind.
 func checkCRDs(crds discovery.DiscoveryInterface) error {
-	for _, resource := range []string{"sites", "edgenodeupgrades"} {
-		gvr := edgev1.SchemeGroupVersion.WithResource(resource)
-		ok, err := discovery.IsResourceEnabled(crds, gvr)
-		if err != nil {
-			return err
-		}
-		if !ok {
-			return fmt.Errorf("the CRD of %s is not installed", gvr.GroupResource())
-		}
+	gvr := edgev1.SchemeGroupVersion.WithResource("sites")
+	ok, err := discovery.IsResourceEnabled(crds, gvr)
+	if err == nil && !ok {
+		err = fmt.Errorf("the CRD of %s is not installed", gvr.GroupResource())
 	}
-	return nil
+	return err
 }
 
 var stripManagedFields = cache.TransformStripManagedFields()

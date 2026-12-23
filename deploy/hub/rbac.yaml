@@ -30,8 +30,8 @@ rules:
     resources: [signers]
     resourceNames: [edge.2you.io/kube-api-serving]
     verbs: [sign]
-  # Cordons, target versions, podCIDRs, Site settings, the edge role; on the hub's own Node a mark
-  # by which it sees that it knows all changes.
+  # PodCIDRs, Site settings, the edge role; on the hub's own Node a mark by which it sees that it
+  # knows all changes.
   - apiGroups: [""]
     resources: [nodes]
     verbs: [get, list, watch, patch]
@@ -39,21 +39,15 @@ rules:
   - apiGroups: [""]
     resources: [nodes/status]
     verbs: [patch]
-  # Drains; tolerations of pods on edge nodes. policy.yaml keeps their images as they are.
+  # Tolerations of pods on edge nodes. policy.yaml keeps their images as they are.
   - apiGroups: [""]
     resources: [pods]
     verbs: [get, list, watch, patch]
-  - apiGroups: [""]
-    resources: [pods/eviction]
-    verbs: [create]
   - apiGroups: [edge.2you.io]
     resources: [sites]
     verbs: [list, watch, create]
   - apiGroups: [edge.2you.io]
-    resources: [edgenodeupgrades]
-    verbs: [list, watch]
-  - apiGroups: [edge.2you.io]
-    resources: [sites/status, edgenodeupgrades/status]
+    resources: [sites/status]
     verbs: [patch]
   # Ranges that Sites must not overlap.
   - apiGroups: [crd.projectcalico.org]
@@ -154,7 +148,7 @@ rules:
     resources: [services]
     resourceNames: [kubernetes]
     verbs: [get]
-  # Events about Nodes and EdgeNodeUpgrades: those of cluster-scoped objects are in default.
+  # Events about Nodes: those of cluster-scoped objects are in default.
   - apiGroups: [events.k8s.io]
     resources: [events]
     verbs: [create, patch]

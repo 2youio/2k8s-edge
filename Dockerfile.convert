@@ -1,9 +1,0 @@
-# The image of the Jobs that convert KubeEdge nodes, see deploy/kubeedge; hack/build.sh makes
-# 2k8s-kube-api first. Alpine has the shell and nsenter, which the script needs.
-FROM alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
-ARG TARGETARCH
-LABEL org.opencontainers.image.source=https://github.com/2youio/2k8s-edge
-COPY dist/2k8s-kube-api-*-linux-${TARGETARCH} /opt/convert/2k8s-kube-api
-COPY dist/licenses /licenses
-COPY deploy/kubeedge/convert.sh deploy/node/join.sh deploy/node/kubelet-config.yaml deploy/node/*.service /opt/convert/
-ENTRYPOINT ["/bin/sh", "/opt/convert/convert.sh"]

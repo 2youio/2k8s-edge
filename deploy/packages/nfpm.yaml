@@ -29,6 +29,9 @@ contents:
   - src: deploy/node/join.sh
     dst: /usr/lib/2k8s-edge/join.sh
     file_info: {mode: 0755}
+  - src: deploy/kubeedge/convert.sh
+    dst: /usr/lib/2k8s-edge/convert.sh
+    file_info: {mode: 0755}
   - src: deploy/node/kubelet-config.yaml
     dst: /usr/lib/2k8s-edge/kubelet-config.yaml
     file_info: {mode: 0644}
@@ -40,6 +43,9 @@ contents:
     file_info: {mode: 0755}
   - src: deploy/node/README.md
     dst: /usr/share/doc/2k8s-edge-node/README.md
+    file_info: {mode: 0644}
+  - src: deploy/kubeedge/README.md
+    dst: /usr/share/doc/2k8s-edge-node/README.kubeedge.md
     file_info: {mode: 0644}
   - src: LICENSE
     dst: /usr/share/doc/2k8s-edge-node/copyright

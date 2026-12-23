@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/netip"
 	"slices"
-	"sync"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -32,11 +31,8 @@ type Allocator struct {
 	// Retry is the requeue interval of a node left without a podCIDR.
 	Retry time.Duration
 
-	mu sync.Mutex // of the two below: Renew is called from another controller
 	// assumed holds blocks given to nodes that the cache may not show yet.
 	assumed nodes.Assumed[netip.Prefix]
-	// renewed holds blocks for Nodes that are made anew, until Release.
-	renewed nodes.Assumed[netip.Prefix]
 }
 
 // eventGrace is how old a node without a podCIDR gets before an event says so: its Site may be
@@ -54,7 +50,7 @@ func (a *Allocator) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resul
 	}
 	orig := n.DeepCopy()
 	if n.Spec.PodCIDR == "" {
-		cidr, problem, err := a.take(ctx, &n, &a.assumed)
+		cidr, problem, err := a.take(ctx, &n)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
@@ -80,17 +76,15 @@ func wantsPodCIDR(n *corev1.Node) bool {
 
 func isPending(t corev1.Taint) bool { return t.Key == edgev1.TaintPodCIDRPending }
 
-// take picks a block for a node and holds it in held, or returns the problem that leaves the node
-// without one.
-func (a *Allocator) take(ctx context.Context, n *corev1.Node, held *nodes.Assumed[netip.Prefix]) (netip.Prefix, string, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if cidr, ok := held.Get(n); ok {
+// take picks a block for a node and assumes that it has it, or returns the problem that leaves the
+// node without one.
+func (a *Allocator) take(ctx context.Context, n *corev1.Node) (netip.Prefix, string, error) {
+	if cidr, ok := a.assumed.Get(n); ok {
 		return cidr, "", nil
 	}
 	cidr, problem, err := a.pick(ctx, n)
 	if err == nil && problem == "" {
-		held.Put(n, cidr)
+		a.assumed.Put(n, cidr)
 	}
 	return cidr, problem, err
 }
@@ -109,7 +103,7 @@ func (a *Allocator) pick(ctx context.Context, n *corev1.Node) (netip.Prefix, str
 		return netip.Prefix{}, "", err
 	}
 	shown := func(o *corev1.Node, _ netip.Prefix) bool { return o.Spec.PodCIDR != "" }
-	used := slices.Concat(Used(all.Items), a.assumed.Others(n, all.Items, shown), a.renewed.AllOthers(n), r.others)
+	used := slices.Concat(Used(all.Items), a.assumed.Others(n, all.Items, shown), r.others)
 	cidr, ok := Next(r.Prefix, r.mask, used)
 	if !ok {
 		return netip.Prefix{}, fmt.Sprintf("no free /%d in %s (%s)", r.mask, r.name, r), nil
@@ -159,36 +153,6 @@ func (a *Allocator) rangeOf(ctx context.Context, n *corev1.Node) (nodeRange, str
 		}
 	}
 	return nodeRange{Prefix: a.DefaultRange, mask: int(edgev1.DefaultNodeCIDRMaskSize), name: "the default edge range", others: others}, "", nil
-}
-
-// Misfit says why a node's podCIDR is not one that it would get here, "" if it is, or if it would
-// get none; or it returns the problem that leaves its range unknown.
-func (a *Allocator) Misfit(ctx context.Context, n *corev1.Node) (why, problem string, err error) {
-	if n.Spec.PodCIDR == "" {
-		return "", "", nil
-	}
-	r, problem, err := a.rangeOf(ctx, n)
-	if err != nil || problem != "" || !r.IsValid() {
-		return "", problem, err
-	}
-	own, ok := NodeCIDR(n)
-	if ok && r.Bits() <= own.Bits() && r.Contains(own.Addr()) && !slices.ContainsFunc(r.others, own.Overlaps) {
-		return "", "", nil
-	}
-	return fmt.Sprintf("its podCIDR %s is not of %s (%s)", n.Spec.PodCIDR, r.name, r), "", nil
-}
-
-// Renew picks the podCIDR for a Node that takes the place of n, or returns the problem that leaves
-// it without one. No other node gets it until Release, even while neither Node is there.
-func (a *Allocator) Renew(ctx context.Context, n *corev1.Node) (netip.Prefix, string, error) {
-	return a.take(ctx, n, &a.renewed)
-}
-
-// Release ends Renew, when the cache shows the new Node, or there will be none.
-func (a *Allocator) Release(n *corev1.Node) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.renewed.Drop(n)
 }
 
 // SetupWithManager registers the allocator, one node at a time.

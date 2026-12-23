@@ -1,23 +1,13 @@
-# What 2k8s-hub may do beside deploy/hub/rbac.yaml on a cluster with KubeEdge. policy.yaml limits
-# the rights to create and to delete. cmd/2k8s-hub's TestRBACWithKubeEdge fails on a missing or an
-# unused rule.
+# What 2k8s-hub may do beside deploy/hub/rbac.yaml on a cluster with KubeEdge: keep Sites and
+# NodeGroups in step. cmd/2k8s-hub's TestRBACWithKubeEdge fails on a missing or an unused rule.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
   name: 2k8s-hub-kubeedge
 rules:
-  # Sites and NodeGroups are kept in step.
   - apiGroups: [apps.kubeedge.io]
     resources: [nodegroups]
     verbs: [list, watch, create, patch]
-  # A Node is made anew to change its podCIDR. policy.yaml allows it for KubeEdge's nodes only.
-  - apiGroups: [""]
-    resources: [nodes]
-    verbs: [create, delete]
-  # Between the two, KubeEdge must forget the old one.
-  - apiGroups: [reliablesyncs.kubeedge.io]
-    resources: [clusterobjectsyncs]
-    verbs: [get]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -31,70 +21,3 @@ subjects:
   - kind: ServiceAccount
     name: 2k8s-hub
     namespace: 2k8s-edge
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: Role
-metadata:
-  name: 2k8s-hub-kubeedge
-  namespace: 2k8s-edge
-rules:
-  # The Jobs that switch nodes.
-  - apiGroups: [batch]
-    resources: [jobs]
-    verbs: [create, get]
-  - apiGroups: [""]
-    resources: [configmaps]
-    resourceNames: [convert-settings]
-    verbs: [get]
-  # How many KubeEdge nodes are left.
-  - apiGroups: [""]
-    resources: [configmaps]
-    resourceNames: [kubeedge-nodes]
-    verbs: [get, update]
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: RoleBinding
-metadata:
-  name: 2k8s-hub-kubeedge
-  namespace: 2k8s-edge
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: Role
-  name: 2k8s-hub-kubeedge
-subjects:
-  - kind: ServiceAccount
-    name: 2k8s-hub
-    namespace: 2k8s-edge
----
-# The bootstrap tokens of the nodes to be converted.
-apiVersion: rbac.authorization.k8s.io/v1
-kind: Role
-metadata:
-  name: 2k8s-hub-kubeedge
-  namespace: kube-system
-rules:
-  - apiGroups: [""]
-    resources: [secrets]
-    verbs: [create]
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: RoleBinding
-metadata:
-  name: 2k8s-hub-kubeedge
-  namespace: kube-system
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: Role
-  name: 2k8s-hub-kubeedge
-subjects:
-  - kind: ServiceAccount
-    name: 2k8s-hub
-    namespace: 2k8s-edge
----
-# The Jobs' own, without any right.
-apiVersion: v1
-kind: ServiceAccount
-metadata:
-  name: 2k8s-edge-convert
-  namespace: 2k8s-edge
-automountServiceAccountToken: false

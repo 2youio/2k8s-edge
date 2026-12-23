@@ -12,17 +12,12 @@ import (
 
 type EdgeV1alpha1Interface interface {
 	RESTClient() rest.Interface
-	EdgeNodeUpgradesGetter
 	SitesGetter
 }
 
 // EdgeV1alpha1Client is used to interact with features provided by the edge.2you.io group.
 type EdgeV1alpha1Client struct {
 	restClient rest.Interface
-}
-
-func (c *EdgeV1alpha1Client) EdgeNodeUpgrades() EdgeNodeUpgradeInterface {
-	return newEdgeNodeUpgrades(c)
 }
 
 func (c *EdgeV1alpha1Client) Sites() SiteInterface {
