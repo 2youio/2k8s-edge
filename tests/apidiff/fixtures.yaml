@@ -1,0 +1,115 @@
+apiVersion: v1
+kind: Namespace
+metadata: {name: apidiff}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: reader, namespace: apidiff}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: narrow, namespace: apidiff}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: reader, namespace: apidiff}
+rules:
+  - apiGroups: [""]
+    resources: [configmaps, configmaps/status, configmaps/none, endpoints, nones, pods, pods/log, pods/proxy, pods/status, services]
+    verbs: [get, list, watch]
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [create, update, patch]
+  - apiGroups: [apps]
+    resources: [deployments, deployments/scale]
+    verbs: [get, list, watch]
+  - apiGroups: [discovery.k8s.io]
+    resources: [endpointslices]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: narrow, namespace: apidiff}
+rules:
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [a]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: reader, namespace: apidiff}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: reader}
+subjects: [{kind: ServiceAccount, name: reader, namespace: apidiff}]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: narrow, namespace: apidiff}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: narrow}
+subjects: [{kind: ServiceAccount, name: narrow, namespace: apidiff}]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: apidiff}
+rules:
+  - apiGroups: [edge.2you.io]
+    resources: [sites, sites/status]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: apidiff}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: apidiff}
+subjects: [{kind: ServiceAccount, name: reader, namespace: apidiff}]
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: a, namespace: apidiff, labels: {tier: front, weight: "9"}}
+data: {greeting: "<hello> & \u00fc"}
+binaryData: {bytes: AAEC/w==}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: b, namespace: apidiff, labels: {tier: back, weight: "1"}}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: c, namespace: apidiff, annotations: {note: no labels}}
+data: {empty: ""}
+---
+apiVersion: v1
+kind: Secret
+metadata: {name: secret, namespace: apidiff}
+stringData: {password: none}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: address, namespace: apidiff}
+spec: {ports: [{port: 80}]}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: headless, namespace: apidiff}
+spec: {clusterIP: None, ports: [{port: 80}]}
+---
+apiVersion: discovery.k8s.io/v1
+kind: EndpointSlice
+metadata: {name: address, namespace: apidiff, labels: {kubernetes.io/service-name: address}}
+addressType: IPv4
+ports: [{port: 80}]
+endpoints: [{addresses: [192.0.2.1], conditions: {ready: true}}]
+---
+# No scheduler takes it, so it stays as it is.
+apiVersion: v1
+kind: Pod
+metadata: {name: waiting, namespace: apidiff}
+spec:
+  schedulerName: none
+  serviceAccountName: reader
+  automountServiceAccountToken: false
+  containers: [{name: waiting, image: none}]
+---
+apiVersion: edge.2you.io/v1alpha1
+kind: Site
+metadata: {name: apidiff}
+spec: {autonomySeconds: 60}

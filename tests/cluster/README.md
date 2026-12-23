@@ -4,6 +4,8 @@
 node, and checks a pod, a Service, `exec`, `logs -f`, `attach`, `port-forward`, `kubectl top`, a client in a pod with in-cluster config, a webhook and an aggregated API in a pod on the edge, that a restart of the kubelet leaves
 the containers alone, an outage, the reconnect and the removal. During the outage reads, in-cluster config, `kubectl api-resources` and `explain`, DNS and the
 Service must work, also after the end of a container, a restart of the node's services and one of its host.
+Online and offline, `tests/apidiff` sends the same requests to the apiserver and to `2k8s-kube-api`, and fails at a difference that its list
+does not have.
 
 ```sh
 tests/cluster/run.sh kind 1.37
@@ -18,6 +20,7 @@ tests/cluster/run.sh --with kubeedge kind 1.32
 It needs Linux or a Linux VM with Docker, Go, `kubectl`, `openssl`, `curl`, and [kind](https://kind.sigs.k8s.io) for `kind`;
 about 6 GB of memory, and more for `--with hubs`. The versions it knows are in the script. `--keep` leaves the working cluster, without
 the test of the removal, and its kubeconfig in `dist/kubeconfig`; `run.sh clean` removes it.
+`CLUSTER_NAME` names the containers and networks, for two runs on one host, each in a checkout of its own.
 
 | | |
 |---|---|

@@ -27,7 +27,7 @@ while :; do
     esac
     shift
 done
-name=2k8s-edge-test
+name=${CLUSTER_NAME:-2k8s-edge-test} # a name of its own keeps two runs on one host apart
 edge_net=$name-edge
 edge=$name-edge
 gateway=$name-gateway # the only way from the edge to the core
@@ -672,12 +672,19 @@ wait_for 60 read_config
 wait_for 60 read_node
 wait_for 60 in_cluster
 wait_for 90 discovers_all
+# api_diff compares the answers of the node's API with the apiserver's.
+api_diff() { "$work/apidiff" -edge-ca "$work/api-ca.crt" -via "docker exec -i $edge /root/apidiff pipe 127.0.0.1:10550" "$@"; }
+on_edge cat /root/api-ca.crt >"$work/api-ca.crt"
+CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -o "$work/apidiff" ./tests/apidiff
+docker cp -q "$work/apidiff" "$edge:/root/apidiff"
+api_diff
 docker pause "$gateway" >/dev/null # what is sent vanishes, as on a broken link
 wait_for 180 read_config
 wait_for 60 read_node
 wait_for 60 offline_web
 wait_for 60 in_cluster
 wait_for 60 discovers
+api_diff -offline
 # The core's calls to a pod there fail at once, and the hub says of which node.
 fails_at_once() {
     began=$(date +%s)
