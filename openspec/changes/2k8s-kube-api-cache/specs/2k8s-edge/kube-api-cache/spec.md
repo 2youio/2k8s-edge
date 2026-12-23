@@ -33,7 +33,8 @@ disk. An identity SHALL never be answered from another identity's entries.
 ### Requirement: Local watches are served from one upstream watch
 For each identity and selection, `2k8s-kube-api` SHALL hold at most one upstream watch and fan its
 events out to every local watcher, with bookmarks when the client asks for them. A local watch
-from a resourceVersion older than the cache holds SHALL get `410 Gone`.
+from a resourceVersion older than the cache holds SHALL end with an `ERROR` event of code 410, as the
+apiserver's.
 
 #### Scenario: Ten watchers
 - **WHEN** ten local clients with the same identity watch Services

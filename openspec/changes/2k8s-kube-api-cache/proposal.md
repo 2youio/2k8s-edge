@@ -22,7 +22,7 @@ and every watch crosses the WAN once per client.
   (bbolt, `/var/lib/2k8s-kube-api/cache.db`). Identities never share entries.
 - **Watches served from the cache**: one upstream watch per identity and resource selection,
   fanned out to local watchers, with bookmarks; a local watch from a resourceVersion older than
-  the cache holds gets `410 Gone`, as from the apiserver.
+  the cache holds ends with an `ERROR` event of code 410, as from the apiserver.
 - **Resume, else re-list, on reconnect**: each upstream watch resumes from its last
   resourceVersion; when the apiserver answers `410 Gone` (the gap is longer than its watch
   window), the selection is re-listed and the stored set replaced by the list. Either way an

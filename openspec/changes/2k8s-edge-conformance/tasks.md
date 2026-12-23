@@ -11,7 +11,7 @@
 - [x] 2.2 Profiles `quick`, `conformance`, `serial`; timeouts; results and logs kept
 - [x] 2.3 Exceptions file and its checks
 - [x] 2.4 Report and comparison of runs, with KubeEdge's skips marked
-- [ ] 2.5 The names of `quick` for newer suites than 1.34's: that of 1.37 has 9 of the 25, the other 16 do not run
+- [x] 2.5 The names of `quick` for newer suites than 1.34's, whose tags differ (`untagged`): the jobs "kind 1.34, conformance" and "kind 1.37, conformance" have 27 passed, 0 not run
 
 ## 3. Tests without a cluster
 

@@ -14,4 +14,4 @@
 
 - [x] 3.1 Unit tests for each scenario against the apiserver's own handlers, with client-go's discovery, a RESTMapper and kubectl's disk cache
 - [x] 3.2 On CI's clusters: `kubectl get` in a pod on the edge, which needs discovery, online and offline, also in a container started offline
-- [ ] 3.3 On CI's clusters: `kubectl api-resources` and `kubectl explain`, online and offline
+- [x] 3.3 On CI's clusters: `kubectl api-resources` and `kubectl explain`, online and offline (`discovers` in `tests/cluster/run.sh`, in every job of the workflow `cluster` that is not `--with` something)

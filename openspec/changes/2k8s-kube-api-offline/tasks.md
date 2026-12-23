@@ -2,7 +2,7 @@
 
 ## 1. Checks first
 
-- [ ] 1.1 On a cluster: a token that the node sees for the first time offline is accepted (its keys are read as the node, by `deploy/node/rbac.yaml`)
+- [x] 1.1 On a cluster: a token that the node sees for the first time offline is accepted (its keys are read as the node, by `deploy/node/rbac.yaml`; `tests/cluster/outage.sh`, passed on a build host with kind 1.37; in CI it is the job "kind 1.37, outage", which has not run yet)
 - [x] 1.2 On CI's clusters: pods of the pod network get addresses from `host-local` offline, after a restart of the host
 - [x] 1.3 On CI's clusters: a default token's `exp` is far away while its TokenRequest status says 1 hour (after an offline restart of the host its pods get their tokens again, which are given out only with more than 1 hour left)
 
@@ -26,5 +26,5 @@
 
 - [x] 4.1 With a simulated clock: 1 hour to 60 days with restarts, the reconnect, and 366 days, when tokens have expired (`TestLongOffline`)
 - [x] 4.2 On CI's clusters, in an outage of a few minutes: a container that dies, restarts of the node's services and of its host; reads, DNS, the Service and in-cluster config work; after it the same pods, `exec` and `logs`
-- [ ] 4.3 On a cluster: an outage long enough for an eviction, more than 5 minutes after the node is `NotReady`, after which no pod was replaced
-- [ ] 4.4 On a cluster: a node whose kubelet certificate has expired comes back with a new token, and its pods were not restarted
+- [x] 4.3 On a cluster: an outage long enough for an eviction, more than 5 minutes after the node is `NotReady`, after which no pod was replaced (`tests/cluster/outage.sh`, passed on a build host with kind 1.37; in CI it is the job "kind 1.37, outage", which has not run yet)
+- [x] 4.4 On a cluster: a node whose kubelet certificate has expired comes back with a new token, and its pods were not restarted (`tests/cluster/outage.sh`, passed on a build host with kind 1.37; in CI it is the job "kind 1.37, outage", which has not run yet)

@@ -467,7 +467,7 @@ all passed.
 | Stage | State |
 |---|---|
 | S2, S14 | built, and verified on clusters; what was not is in their `tasks.md` |
-| S1, S3, S4, S5, S6, S7, S8 | built, and used by CI's clusters. Left, on a cluster: several hubs (S1); `attach` and metrics-server (S3); a comparison with a real apiserver, and a memory budget (S4); `kubectl explain` (S5); two nodes in one site (S6); a token first seen offline, a long outage, an expired certificate (S7); the first release, a new kubelet, the scripts (S8) |
+| S1, S3, S4, S5, S6, S7, S8 | built, and used by CI's clusters. Left, on a cluster: the first release, a new kubelet, the scripts (S8) |
 | S9 | built. Left, on a cluster: the scripts, a site with nodes of both kinds |
 | S13 | built; the full suite passes on 1.34 and 1.37 but for the listed exceptions, see `docs/conformance.md` |
 | S15 | edge pods reach `kubernetes.default`: built, in CI. The apiserver to edge pods: see the change |

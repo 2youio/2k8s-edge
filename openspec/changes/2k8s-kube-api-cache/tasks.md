@@ -24,7 +24,7 @@
 
 - [x] 4.1 Unit tests of the spec's scenarios against a fake apiserver, and with client-go's informers
 - [x] 4.2 Delete during a cut, reconnect, no row left (`TestDeleteWhileOffline…`)
-- [ ] 4.3 Differences from a real apiserver: refused and offline reads, field selectors, Tables, subresources, access reviews and watches sent to it and through `2k8s-kube-api`, online and offline; every difference is fixed or listed
+- [x] 4.3 Differences from a real apiserver: refused and offline reads, field selectors, Tables, subresources, access reviews and watches sent to it and through `2k8s-kube-api`, online and offline; every difference is fixed or listed (`tests/apidiff`: 142 requests, in `tests/cluster/run.sh`; design C6)
 
 ## 5. On a cluster
 
@@ -32,4 +32,4 @@
 
 ## 6. Budget
 
-- [ ] 6.1 Memory and disk on a node with a usual set of DaemonSets; set limits in the unit
+- [x] 6.1 Memory and disk on a node with a usual set of DaemonSets; set limits in the unit (`TestBudget`, design C7)
