@@ -250,7 +250,7 @@ or ConfigMap already carries.
 | Need | Where it lives | Why |
 |---|---|---|
 | Site settings and status | **CRD `Site`** (`edge.2you.io/v1alpha1`, cluster-scoped), named as the site label (S8) | autonomy, site-local and the pod CIDR range per site; a per-site summary (nodes, Ready, tunnels) without listing 10 000 Nodes |
-| The versions of a node | annotation `edge.2you.io/target-version` on the Node, written by a script for one node (S8) | the node agent does the work and reports on the Node. A CRD `EdgeNodeUpgrade` with groups and progress was built and is given up, 2026-12-23: whoever has many nodes has a rolling upgrade already (D12) |
+| The versions of a node | annotation `edge.2you.io/target-version` on the Node, written by a script for one node (S8) | the node agent does the work and reports on the Node. A CRD `EdgeNodeUpgrade` with groups and progress was built and given up, 2026-12-23: whoever has many nodes has a rolling upgrade already (D12) |
 | Site membership | node label `topology.2you.io/site`, with the same value in `topology.kubernetes.io/zone` | the EndpointSlice controller and CNIs read node labels; a CRD would need a controller to copy it there anyway |
 | Per-node overrides (autonomy, site-local, cluster DNS, node address) | node labels | one value per node, next to the node |
 | Kubelet settings | ConfigMap `2k8s-edge/kubelet-config` | a `KubeletConfiguration` has its own schema; a CRD would wrap it |
@@ -268,7 +268,7 @@ protobuf).
 a new cluster (S9):
 
 - **Installing 2k8s-edge changes no node.** 2k8s-hub and its CRD are beside cloudcore.
-- **Nodes convert one by one, by a script on the host** (decided 2026-12-23; so far an `EdgeNodeUpgrade` and a privileged Job do it). The
+- **Nodes convert one by one, by a script on the host** (decided 2026-12-23). The
   caller, such as a rolling upgrade, drains the node and takes its DaemonSets' pods off; the script has the host switch; the caller uncordons
   the node once it is Ready on 2k8s-edge under the same name and labels. If that fails, the host runs edgecore again. The script also goes
   back while cloudcore is up.
@@ -291,7 +291,7 @@ KubeEdge supports older Kubernetes versions than 2k8s-edge: see D16.
 
 2k8s-edge has no API of its own for operators and no admin endpoint on 2k8s-hub. What it runs is read and changed with the
 Kubernetes API (S8). Changed 2026-12-23: 2k8s-edge does not walk over nodes. Where several steps on one node belong together, there is a
-script for that node (change `2k8s-edge-node-scripts`); until it is built, `EdgeNodeUpgrade` and its controllers in 2k8s-hub do it.
+script for that node (change `2k8s-edge-node-scripts`).
 
 - **Host access once**, for `join.sh`: the first binaries and a bootstrap token. After that no ssh is needed for the kubelet,
   its config and `2k8s-kube-api`. containerd and the rest of the host stay the owner's.
@@ -448,7 +448,7 @@ in-cluster config, are part of what a conformant cluster does.
 | S5 | Discovery and OpenAPI from the cache | R5 | S4 | [`2k8s-kube-api-discovery`](../../changes/2k8s-kube-api-discovery/) |
 | S6 | Site-local endpoint filter | R8 | S4 | [`2k8s-kube-api-site-local`](../../changes/2k8s-kube-api-site-local/) |
 | S7 | Disconnected operation: offline tokens, no eviction, offline restart | R7 | S4 | [`2k8s-kube-api-offline`](../../changes/2k8s-kube-api-offline/) |
-| S8 | Node lifecycle: the node agent, the CRD `Site`, kubelet config from a ConfigMap; a script that upgrades one node, for a rolling upgrade to call, with an optional host step of the cluster's owner | R13, R15 | S2 | [`2k8s-edge-node-scripts`](../../changes/2k8s-edge-node-scripts/), [`2k8s-edge-lifecycle`](../../changes/2k8s-edge-lifecycle/), [`2k8s-edge-host-step`](../../changes/2k8s-edge-host-step/), [`2k8s-edge-host-software`](../../changes/2k8s-edge-host-software/) |
+| S8 | Node lifecycle: the node agent, the CRD `Site`, kubelet config from a ConfigMap; a script that upgrades one node, for a rolling upgrade to call, with an optional host step of the cluster's owner | R13, R15 | S2 | [`2k8s-edge-node-scripts`](../../changes/2k8s-edge-node-scripts/), [`2k8s-edge-lifecycle`](../../changes/2k8s-edge-lifecycle/), [`2k8s-edge-host-software`](../../changes/2k8s-edge-host-software/) |
 | S9 | Upgrade from KubeEdge: 2k8s-edge beside KubeEdge, nodes converted one by one by a script on the host, KubeEdge removed after the last | R12 | S3, S5, S6, S7, S8 | [`2k8s-edge-node-scripts`](../../changes/2k8s-edge-node-scripts/), [`2k8s-edge-upgrade`](../../changes/2k8s-edge-upgrade/) |
 | S10 | Capacity: simulated edges, 1000 then 10 000 | R10 | S4 (S6, S7 for the full load) | [`2k8s-edge-scale`](../../changes/2k8s-edge-scale/) |
 | S11 | Managed control planes, not built: private node addresses for kubelet access; EKS Hybrid Nodes identity; GKE and AKS through an impersonating hub, each after its spike. Also the option of a kubelet port per node | R14 | S2, S3, S7 | [`2k8s-edge-managed-planes`](../../changes/2k8s-edge-managed-planes/) |
@@ -466,8 +466,8 @@ all passed.
 | Stage | State |
 |---|---|
 | S2, S14 | built, and verified on clusters; what was not is in their `tasks.md` |
-| S1, S3, S4, S5, S6, S7, S8 | built, and used by CI's clusters. Left, on a cluster: several hubs (S1); `attach` and metrics-server (S3); a comparison with a real apiserver, and a memory budget (S4); `kubectl explain` (S5); two nodes in one site (S6); a token first seen offline, a long outage, an expired certificate (S7); the first release, a new kubelet, the scripts in place of `EdgeNodeUpgrade` (S8) |
-| S9 | built with `EdgeNodeUpgrade`, and in CI: conversions and reverts in turn, also with the hub killed in the middle. Left: the script for a host in its place, a site with nodes of both kinds |
+| S1, S3, S4, S5, S6, S7, S8 | built, and used by CI's clusters. Left, on a cluster: several hubs (S1); `attach` and metrics-server (S3); a comparison with a real apiserver, and a memory budget (S4); `kubectl explain` (S5); two nodes in one site (S6); a token first seen offline, a long outage, an expired certificate (S7); the first release, a new kubelet, the scripts (S8) |
+| S9 | built. Left, on a cluster: the scripts, a site with nodes of both kinds |
 | S13 | built; the full suite passes on 1.34 and 1.37 but for the listed exceptions, see `docs/conformance.md` |
 | S15 | edge pods reach `kubernetes.default`: built, in CI. The apiserver to edge pods: see the change |
 | S10, S11 | not started |

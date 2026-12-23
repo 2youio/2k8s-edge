@@ -59,10 +59,8 @@ Not goals: device management and IoT protocols, a network between sites, a Kuber
 Nodes are managed with the CRD `Site`, ConfigMaps for the kubelet's config and for the sums of the binaries, and labels and
 annotations of the Node. A cluster with KubeEdge can [convert its nodes](deploy/kubeedge/README.md) one by one, and back.
 
-**About to change:** today a CRD `EdgeNodeUpgrade` and `2k8s-hub` walk over the nodes to upgrade or convert them. Before the first
-release two scripts for one node each [replace them](openspec/changes/2k8s-edge-node-scripts/proposal.md): one with kubectl that
-upgrades a node through its agent, one on the host that converts it from KubeEdge or back. A pipeline, an installer or a loop calls
-them.
+Scripts for one node each do the rest, called by a pipeline, an installer or a loop: one with kubectl that [upgrades a
+node](docs/releases.md#upgrading-a-node) through its agent, and one on the host that converts it from KubeEdge or back.
 
 ## How long a node can stay disconnected
 
@@ -115,6 +113,8 @@ everything that runs on them, and keep doing so without the core.
 | `api/` | CRD types and generated clients |
 | `cmd/`, `internal/` | the two binaries |
 | `deploy/` | CRDs, RBAC, the hub, joining a node, DaemonSets of the edge |
+| `deploy/scripts/` | upgrades a node, with kubectl |
+| `deploy/kubeedge/` | converts a node of KubeEdge, or back |
 | `deploy/packages/` | the deb and the rpm of an edge node's files |
 | `docs/requirements.md` | what 2k8s-edge needs of a cluster, its CNI and an edge node |
 | `docs/install.md` | install on a cluster, the first edge node, removal |

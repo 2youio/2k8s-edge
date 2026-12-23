@@ -1,51 +1,136 @@
 # Converting the nodes of KubeEdge
 
-> **About to change:** `EdgeNodeUpgrade` will be replaced by scripts for one node before the first release, see
-> [the proposal](../../openspec/changes/2k8s-edge-node-scripts/proposal.md). This page describes what is built today.
-
-`2k8s-hub` switches nodes from KubeEdge's `edgecore` to the upstream kubelet and `2k8s-kube-api`, and back, on
-clusters with KubeEdge's CRDs and the RBAC of this directory. Elsewhere none of this runs. A node keeps its name,
-labels, taints and site; its pods are made again, and it may get another podCIDR.
+Two scripts switch one node from KubeEdge's `edgecore` to the upstream kubelet and `2k8s-kube-api`, or back: `convert.sh` on the
+host, and `node.sh` with kubectl for its Node. The node keeps its name, labels, taints and site; its pods are made again, and it
+may get another podCIDR. Which nodes, and when to stop, is up to you.
 
 ## The cluster, once
 
-1. Install 2k8s-edge ([install.md](../../docs/install.md)) beside KubeEdge, and `2k8s-edge-kubeedge.yaml`: this
-   directory's RBAC and admission policies. They let `2k8s-hub` make privileged Jobs, but only those described here,
-   and delete and create Nodes, but only those of KubeEdge.
+1. Install 2k8s-edge ([install.md](../../docs/install.md)) beside KubeEdge, and `2k8s-edge-kubeedge.yaml`: it lets `2k8s-hub`
+   keep [sites and NodeGroups](#sites) in step.
 2. Put the build into the ConfigMap `edge-artifacts` ([releases.md](../../docs/releases.md)).
-3. DaemonSets that a node needs for its network must tolerate the [taint for
-   maintenance](../../docs/releases.md#upgrades-that-restart-containers), and run on nodes of both kinds: with
-   `capability.2you.io/edge-agent: 2k8s-edge` in their node selector they start only after the switch.
-4. Say what a joining node gets, in the ConfigMap `2k8s-edge/convert-settings`. An unknown key is an error.
+3. Select the nodes of each DaemonSet that is for one kind only by the label `capability.2you.io/edge-agent`: nodes of 2k8s-edge have it with the
+   value `2k8s-edge`, those of KubeEdge do not. A DaemonSet that a node needs for its network must tolerate the taint of step 2 below.
 
-| Key | Value, as in [join.sh](../node/README.md) |
+## One node
+
+`convert.sh` needs the files of `node/`, in `../node` as in `2k8s-edge-deploy-<version>.tar.gz`, or in its own directory. The
+[package](../node/README.md#with-the-package) has all of them: there it is `2k8s-edge-node convert`. Its values are in a file:
+
+```
+NODE_NAME=edge-0001
+HUB_URL=wss://edge.example.com:10443/tunnel
+HUB_CA=hub-ca.crt
+CLUSTER_CA=cluster-ca.crt
+CLIENT_CA=client-ca.crt
+KUBE_API=2k8s-kube-api
+KUBELET_VERSION=v1.34.2
+SUMS=sums
+```
+
+They are those of [join.sh](../node/README.md), with paths relative to the file. `NODE_NAME` must be the name that the host has as a node of KubeEdge. And:
+
+| Key | |
 |---|---|
-| `image` | required: the line in the release's `2k8s-edge-convert-image.txt` |
-| `hub-url` | required: `HUB_URL` |
-| `node-labels`, `node-taints` | `NODE_LABELS` and `NODE_TAINTS`. Labels that the node has already stay as they are |
-| `resolv-conf`, `pod-signer`, `https-proxy`, `no-proxy` | `RESOLV_CONF`, `POD_SIGNER`, `HTTPS_PROXY`, `NO_PROXY`. The proxy is for the downloads too |
-| `renew-pod-cidrs` | `true` allows a new podCIDR, as below |
-| `client-ca.crt` | the certificates of `CLIENT_CA`, if the cluster has another CA for clients |
-| `releases-url` | a mirror of the releases, with a certificate that the hosts trust |
+| `SUMS` | required: the sums of the build, as in `edge-artifacts`. Both binaries must be in it |
+| `KUBE_API` | the binary; not needed with the package, which has it |
+| `KUBELET` or `KUBELET_VERSION` | the binary, or the version to download, from `RELEASES_URL` if that is set |
+| `KUBELET_CONFIG` | the ConfigMap `kubelet-config`, if yours is another than that of the release |
 
-After the conversion a node takes `hub-url`, `pod-signer` and `releases-url` from the ConfigMap
-[`node-settings`](../node/README.md#another-hub-address-signer-mirror-or-ca), if they are there: keep both the same.
+`NODE_LABELS` and `NODE_TAINTS` have no effect on a Node that is there: give them to `node.sh`. The bootstrap token, [one for each
+node](../../docs/install.md#4-the-first-edge-node), comes on stdin, and is deleted from the host at every end.
 
-The kubelet's config is that of the ConfigMap `kubelet-config`, as for every node.
+```sh
+# 1. On the host, as root, while edgecore runs. This changes nothing that runs.
+./convert.sh check 2k8s-edge -f values <token
+
+# 2. With kubectl: all pods off, those of DaemonSets too. Any NoExecute taint of yours will do. Wait until they have left.
+kubectl cordon edge-0001
+kubectl drain edge-0001 --ignore-daemonsets --delete-emptydir-data
+kubectl taint node edge-0001 example.com/maintenance=:NoExecute
+./node.sh renew --node edge-0001 --copy 2k8s-edge/renew-edge-0001 # only for another podCIDR, see below
+
+# 3. On the host. It returns at once with 4, and the switch goes on without the shell.
+./convert.sh start 2k8s-edge -f values --id convert-1 --until $(($(date +%s) + 1200)) <token
+
+# 4. With kubectl, as soon as "convert.sh status" has another phase than "prepare".
+./node.sh 2k8s-edge --node edge-0001
+
+# 5. On the host, until it ends with another code than 4.
+./convert.sh status --wait 60
+
+# 6. With kubectl. If 5 ended with 3, first: ./node.sh kubeedge --node edge-0001
+kubectl taint node edge-0001 example.com/maintenance:NoExecute-
+kubectl uncordon edge-0001
+
+# 7. With kubectl: the label with the build, and your host step, if you have one.
+./upgrade-node.sh --node edge-0001 --build 2027.01 --kubelet v1.34.2 --kube-api 26.12.0
+```
+
+**Without step 4 the node does not become `Ready`**: `2k8s-hub` gives it no certificates, and the host goes back in the end.
+
+**The way back** is the same with `kubeedge` in place of `2k8s-edge` in 1, 3 and 4, without a token, values, step 7 and `renew`, while `cloudcore`
+is there. If it fails, the host stays with 2k8s-edge: `node.sh 2k8s-edge` then.
+
+### `convert.sh`
+
+The switch downloads the binaries, checks their sums, and tries the hub with the token, all while `edgecore` still runs. Then it stops the
+old side, starts the new one and waits until the node is `Ready`. If that fails, or the host reboots half way, the host runs
+the side of before again. `--until`, in seconds since 1970, is the end of all this and has 5 minutes for the way back in it: give a slow link more.
+`check` keeps the kubelet that it has downloaded, for `start`.
+
+`status` tells how the last switch stands, after a reboot too. `start` with the `--id` of the last switch does the same and starts nothing: to try
+again, take a new one.
+
+On stdout there are only lines `key=value`; ignore keys that you do not know.
+
+| Key | |
+|---|---|
+| `side` | what the host runs: `kubeedge`, `2k8s-edge` or `none` |
+| `state` | `checked`, `running`, `done`, `refused`, `failed`, `none` if there was no switch, or `unknown` |
+| `phase` | while it runs: `prepare`, `stopped`, `join`, `ready`, `settle`, or `back` on the way back after a failure |
+| `to`, `id`, `reason` | of the last switch |
+
+| Exit code | |
+|---|---|
+| 0 | done, or it was so already; or the check found nothing |
+| 1 | anything else, such as a host that has switched but whose kubelet does not run on: see `side` and `reason` |
+| 2 | refused, nothing was changed |
+| 3 | failed, and the host runs the side of before |
+| 4 | still at work |
+
+### `node.sh`
+
+```
+node.sh renew     --node <name> --copy <namespace>/<ConfigMap> [--timeout 10m]
+node.sh 2k8s-edge --node <name> [--labels <a=b,...>] [--taints <a=b:NoSchedule,...>]
+node.sh kubeedge  --node <name>
+```
+
+Its exit codes and output are those of [`upgrade-node.sh`](../../docs/releases.md#upgrading-a-node); it has no 3. Each command can be stopped at any point and run
+again, on another machine too.
+
+- **`2k8s-edge`** sets the labels and taints of a 2k8s-edge node, and yours. Labels that the node has already stay as they are. Without `--taints` it is
+  `node-role.kubernetes.io/edge:NoSchedule`, as for a node that joins.
+- **`kubeedge`** takes off again what `2k8s-edge` has set, and what only a 2k8s-edge node has. A label that you have changed since stays.
+
+It needs the rights to get and patch `nodes`, `nodes/status` for `kubeedge`; and for `renew` to create and delete `nodes`, get `clusterobjectsyncs`, list `pods` in all
+namespaces, and all for the ConfigMap.
 
 ## podCIDRs
 
 If `2k8s-hub` gives podCIDRs, a converted node needs one of its `Site`'s range, or of `--default-pod-cidr`. That
-of a KubeEdge node is often from kube-controller-manager, and nobody can change the podCIDR of a Node. So
-`2k8s-hub` deletes the Node when its pods are gone, just before the Job, waits until `cloudcore` has forgotten it, and
-creates it with a free podCIDR and all else it had. Without `renew-pod-cidrs: "true"` such a node is not converted.
+of a KubeEdge node is often from kube-controller-manager, and nobody can change the podCIDR of a Node. `node.sh renew` puts a new
+Node without one in the place of the old, with all else that it had, and `2k8s-hub` gives it one after step 4.
 
-- Set it only when kube-controller-manager runs with `--allocate-node-cidrs=false`. With podCIDRs outside of its
+- Use it only when kube-controller-manager runs with `--allocate-node-cidrs=false`. With podCIDRs outside of its
   `--cluster-cidr` it **does not start again** otherwise.
+- The node must be drained, and `edgecore` and `cloudcore` must run: `cloudcore` has to forget the old Node before there is a new one. If its
+  `ClusterObjectSync` `<node>.<UID of the old Node>` stays, delete that.
+- **While `renew` has not ended with 0, only the ConfigMap of `--copy` has the Node.** Run it again until it has.
 - The Node has another UID. Kubernetes makes the Lease and the CSINode again; other objects that a Node owns are
   deleted, and their controllers must make them again.
-- The node keeps the new podCIDR when the conversion fails and after a revert. KubeEdge does not use it, but a CNI
-  may. A second conversion leaves the Node as it is.
+- A Node that got no other podCIDR gets the old one back with `node.sh kubeedge`; else it keeps the new one. KubeEdge does not use it, but a CNI may.
 
 ## Sites
 
@@ -56,80 +141,34 @@ group, so all of a site see the same endpoints. `topologyEnabled` is set in ever
 deleted while nodes are in its site is made again: take the label off the nodes. A node chosen by a group's
 `matchLabels` cannot be moved by its site label; an event says so.
 
-## Converting
-
-```yaml
-apiVersion: edge.2you.io/v1alpha1
-kind: EdgeNodeUpgrade
-metadata: {name: convert-1}
-spec:
-  mode: Convert
-  build: "2027.01"
-  versions: {kubelet: v1.34.2, kubeApi: 0.9.0}
-  nodes: [edge-0001, edge-0002]   # or groups, with selectors
-  concurrency: 2
-```
-
-For each node: cordon, drain, and take the pods of DaemonSets off with the taint for maintenance; then a Job on
-the node switches it. When it is Ready with the new kubelet, the taint goes, the DaemonSets that were Ready
-before must be so again, and after `settleTime` the node is uncordoned and the next one starts. A node that fails
-stops its group.
-
-The Job downloads the binaries, checks their sums, and tries the hub with a bootstrap token that expires with
-`nodeTimeout`, all while `edgecore` still runs. Then a systemd unit on the host does the switch: the end of the Job's
-pod does not stop it, and a pod that is started again waits for it. If another switch is still at work on the host, the Job
-waits for that one first. If the node is not Ready in time, or the host reboots half way, the host runs `edgecore` again.
-`nodeTimeout`, 20 minutes when unset and 10 at the least, includes the way back; raise it for slow links.
-
-A selector had better not name a label that a switch changes, such as `capability.2you.io/edge-agent` or
-`2you.io/version`: a node that is done would no longer be counted.
-
-The message of the condition `Complete` says what each node in progress waits for, such as pods that do not leave, or a
-Job whose pod the node has not started. `status.failed` has the reason of each node that failed.
-
-| What a node waits for | Until it fails | It is then |
-|---|---|---|
-| its pods, and those of DaemonSets, to leave | `drainTimeout` for each | as before |
-| something that the cluster refuses `2k8s-hub`: `status.blocked` says what, and since when | `nodeTimeout` since then, but not while its host switches | as before, or switched if only the end could not be noted, once `2k8s-hub` may write the Node |
-| its new Node | `nodeTimeout` | as before, or without a Node until `cloudcore` lets `2k8s-hub` make it: `2k8s-hub` goes on |
-| its switch | `nodeTimeout` | what its host runs: the old one, unless the host could not go back |
-| the DaemonSets to be Ready again | `nodeTimeout` | switched, uncordoned |
-
-A node that is not Ready, or whose zone is not yet that of its site, is in `status.pending` until it is.
-
-`mode: Revert`, without `build` and `versions`, goes back, while `cloudcore` is there. It starts `edgecore` with the
-files saved on the host; if the new node does not become Ready, 2k8s-edge stays.
+Do not convert a node whose zone is not that of its site yet: its pods would see the wrong endpoints.
 
 ## When KubeEdge can go
 
-The ConfigMap `2k8s-edge/kubeedge-nodes` has `count`, the nodes that run `edgecore`, may go back to it or are being
-switched, `nodes`, the first 100 of them, `noneSince`, when the count became 0, and `checked`. Without a `checked` of
-the last 10 minutes nobody counts. From a count of 0 on, `2k8s-hub` leaves the `NodeGroup`s alone.
+When no node runs it, and none may have to go back:
+
+```sh
+kubectl get nodes -o wide | grep -e -kubeedge-
+```
+
+From then on `2k8s-hub` leaves the `NodeGroup`s alone. Then delete `2k8s-edge-kubeedge.yaml`.
 
 ## Limits
 
 - Every new `cloudcore` pod takes the next port from 10351 on, kept in ConfigMap `kubeedge/tunnelport`, and its iptables
   rules lead that port to it on the control plane's hosts. After about a hundred of them it would be one of `2k8s-hub`'s:
   10443 to 10450. Look at the ConfigMap before you install `2k8s-edge`, and now and then while KubeEdge is there.
-- The host needs systemd, and containerd as `containerd.service`.
+- The host needs systemd, containerd as `containerd.service`, and 600 MiB free in `/var/lib`.
 - With `cgroupDriver` in the kubelet's config, containerd must have the same. If it has not, the switch changes
-  `SystemdCgroup` in its config and restarts it, and a revert or a failure gives the old config back. A host is
+  `SystemdCgroup` in its config and restarts it, and the way back or a failure gives the old config back. A host is
   refused, before anything is changed there, when containerd has containers of others too, such as Docker's, or when
   the setting is in an imported file or in a config of version 1. What you change in the config later stays
-  after a revert.
-- `/var/lib/2k8s-edge-convert` on the host keeps `edgecore`'s binary, unit, config and certificates for a revert, and
-  containerd's config. Files that its config names elsewhere are not saved. When no revert is wanted any more,
+  after the way back.
+- `/var/lib/2k8s-edge-convert` on the host keeps `edgecore`'s binary, unit, config and certificates for the way back, and
+  containerd's config. Files that its config names elsewhere are not saved. When no way back is wanted any more,
   delete `saved` in it, and nothing else: the rest says which kubelet may start.
-- A revert works as long as the certificate of `edgecore` is valid; nothing renews it meanwhile.
-- After a reboot in the middle of a conversion, parts of the new node stay on the host until the next switch. If
-  2k8s-edge's own DaemonSets had started, one is `/etc/cni/net.d/10-2k8s-edge.conflist`, which containerd would use:
-  delete it if `/var/lib/2k8s-edge-convert/own-cni` exists.
+- The way back works as long as the certificate of `edgecore` is valid; nothing renews it meanwhile. `check kubeedge` looks, if the host has `openssl`.
+- After a reboot in the middle of a conversion, parts of the new node stay on the host until the next switch. None of them runs.
 - If 2k8s-edge's own DaemonSets run on KubeEdge's nodes too, but did not yet when a node was converted, delete their
-  pods on that node after a revert.
-- Do not delete an `EdgeNodeUpgrade` at work; set `spec.stop`. While a Node is made anew, only `status.renewing`
-  of the `EdgeNodeUpgrade` has it, and that waits while `cloudcore` does not run, also after the node has failed: `Complete` stays `False`, and other
-  `EdgeNodeUpgrade`s for its nodes are refused, until the Node is there. If
-  `cloudcore` runs and its `ClusterObjectSync` `<node>.<UID of the old Node>` stays, delete that. A node that it has left cordoned or tainted, and that
-  may still count for KubeEdge, is put right by the next one that covers it.
-- A Node that is deleted and joins again after its conversion is an ordinary 2k8s-edge node: it has no revert.
-- The image comes from a registry without credentials, or from those of the ServiceAccount `2k8s-edge-convert`.
+  pods on that node after the way back.
+- A Node that is deleted and joins again after its conversion is an ordinary 2k8s-edge node: it has no way back.

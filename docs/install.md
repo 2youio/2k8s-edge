@@ -6,9 +6,8 @@ First see [what it needs](requirements.md). A release has:
 |---|---|
 | `2k8s-edge.yaml` | everything for the core, the same for every cluster |
 | `2k8s-edge-daemonsets.yaml` | CNI config, kube-proxy and DNS of the edge nodes |
-| `2k8s-edge-kubeedge.yaml` | only to [convert the nodes of KubeEdge](../deploy/kubeedge/README.md) |
-| `2k8s-edge-host-step.yaml` | only to [run a step of your own on the hosts](../deploy/host-step/README.md) during upgrades |
-| `2k8s-edge-deploy-<version>.tar.gz` | the sources of these, for kustomize, the files below, and `node/`, with which a host joins |
+| `2k8s-edge-kubeedge.yaml` | only for a cluster [with nodes of KubeEdge](../deploy/kubeedge/README.md) |
+| `2k8s-edge-deploy-<version>.tar.gz` | the sources of these, for kustomize, the files below, `node/`, with which a host joins, and the scripts that [upgrade a node](releases.md#upgrading-a-node) or [convert one from KubeEdge](../deploy/kubeedge/README.md) |
 | `2k8s-kube-api-<version>-linux-<arch>` | the binary of the edge nodes; `SHA256SUMS` has its sum |
 | `2k8s-edge-node_<version>_linux_<arch>.deb`, `.rpm` | that binary and `node/` [as a package](../deploy/node/README.md#with-the-package); `SHA256SUMS.packages` has the sums |
 
@@ -181,5 +180,5 @@ A node: `join.sh reset` on the host, then `kubectl delete node <name>`. Then del
 kubectl delete --ignore-not-found -f 2k8s-edge-daemonsets.yaml -f 2k8s-edge.yaml
 ```
 
-This deletes the CRDs with all `Site`s and `EdgeNodeUpgrade`s, and the hubs' CAs. The redirect is gone with the hub's
+This deletes the CRD with all `Site`s, and the hubs' CAs. The redirect is gone with the hub's
 pods. Remove the affinity from the cluster's DaemonSets or leave it: it matches no node.

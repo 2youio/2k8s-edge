@@ -111,7 +111,7 @@ kubectl -n 2k8s-edge patch configmap node-settings --type merge -p '{"data":{"hu
    ```sh
    kubectl get nodes -l capability.2you.io/edge-agent=2k8s-edge -o 'custom-columns=NAME:.metadata.name,SETTINGS:.metadata.annotations.edge\.2you\.io/settings'
    ```
-3. Change what new nodes join with: the values of your installer, and the ConfigMap `convert-settings` for
+3. Change what new nodes join with: the values of your installer, and those for the conversion of
    [KubeEdge nodes](../kubeedge/README.md).
 4. Take the old one away.
 

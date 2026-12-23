@@ -1,12 +1,12 @@
 # Proposal
 
 Part of the stages S8 and S9 of `openspec/reference/2k8s-edge/README.md` (R12, R13, R15; decisions D10, D11, D12).
-**Decided 2026-12-23, not built.** The code on `main` still has the CRD `EdgeNodeUpgrade`.
+**Decided 2026-12-23, and built;** what is left is in `tasks.md`.
 [v] checked, with how; [i] inferred; [?] open.
 
 ## Why
 
-`2k8s-hub` walks upgrades and conversions itself, from an `EdgeNodeUpgrade`: groups, order, concurrency, drains, failures, stops,
+`2k8s-hub` walked upgrades and conversions itself, from an `EdgeNodeUpgrade`: groups, order, concurrency, drains, failures, stops,
 the report. Whoever has many edge nodes has a rolling upgrade already, for the core and for what is on the hosts, and it does all
 this too. Then there are two of them, one waiting for the other.
 
@@ -32,7 +32,7 @@ Nothing has been released with the CRD, so it can go without a way over. Later i
 - **The image `2k8s-edge-convert`**, the ConfigMap `convert-settings`, and the RBAC and admission policies for these Jobs go.
 
 What stays: the node agent with its checks and its way back; the ConfigMaps `edge-artifacts` and `kubelet-config`; the CRD `Site`; NodeGroups and
-sites kept in step for clusters with nodes of both kinds [?: proposed that the hub does it, see `design.md`].
+sites kept in step for clusters with nodes of both kinds: `2k8s-hub` does that.
 
 ### What is lost
 
@@ -49,8 +49,8 @@ sites kept in step for clusters with nodes of both kinds [?: proposed that the h
 
 ### Modified Capabilities
 
-None yet: `node-lifecycle`, `host-step` and `kubeedge-upgrade` are not main specs. Their requirements about `EdgeNodeUpgrade` are replaced by those
-here, and are taken out of their changes together with the code (`tasks.md`, 1.4).
+None: `node-lifecycle` and `kubeedge-upgrade` are not main specs yet. Their requirements about `EdgeNodeUpgrade` are replaced by those
+here and are gone from their changes; the change `2k8s-edge-host-step` had no others and is gone.
 
 ## Impact
 

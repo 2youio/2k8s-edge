@@ -1,14 +1,11 @@
 # Proposal
 
-> **Changed 2026-12-23:** `EdgeNodeUpgrade` is given up for a script that upgrades one node
-> ([`2k8s-edge-node-scripts`](../2k8s-edge-node-scripts/proposal.md)). Read "an upgrade names containerd" as an option of that script.
-
 Part of stage S8 of `openspec/reference/2k8s-edge/README.md` (R13, R15, R16; decisions D12, D15). Approved by the user on 22 December 2026; part 1 is built first.
 [v] checked, with how; [i] inferred; [?] open.
 
 ## Why
 
-An `EdgeNodeUpgrade` replaces the kubelet and `2k8s-kube-api`. The rest of what a join puts on a host stays as it was on that
+An upgrade of a node replaces the kubelet and `2k8s-kube-api`. The rest of what a join puts on a host stays as it was on that
 day, unless someone runs the join again over ssh:
 
 - **The release's own files**: the systemd units, `join.sh`, `node.env`, three CA files. So a release cannot give
@@ -44,7 +41,7 @@ spec:
 | | Question | Decided | Otherwise |
 |---|---|---|---|
 | 1 | Build all three parts? | 1 first, then 3, then 2 | 1 alone already ends the need to join again for a new unit |
-| 2 | Do settings and CAs reach all nodes at once, or in the order of an upgrade? | at once, as the kubelet's config does today; each node tries them first and goes back by itself | in order: slower and safer, but needs a revision in `EdgeNodeUpgrade` |
+| 2 | Do settings and CAs reach all nodes at once, or in the order of an upgrade? | at once, as the kubelet's config does today; each node tries them first and goes back by itself | in order: slower and safer, but needs a revision in each upgrade |
 | 3 | Who publishes the containerd and runc that nodes download? | this repository's releases, unchanged from upstream and with the signatures checked, as for the kubelet | nodes load from upstream: no work with licenses, but other paths, also in each mirror |
 | 4 | Hosts whose containerd others use too, such as Docker | refused, with the reason | nothing better: a restart is not ours to decide there |
 
