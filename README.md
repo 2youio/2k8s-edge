@@ -149,7 +149,8 @@ compares 2k8s-edge as it is on `main` with the code of KubeEdge v1.23.1 and Open
 | Discovery offline | all groups, OpenAPI | what was asked before | a few fixed paths |
 | Upstream conformance tests on edge nodes | all of them are run: 422 of 424 passed on Kubernetes 1.34 and 456 of 462 on 1.37, and all of them with `autonomySeconds: 300`; [full results](docs/conformance.md) | its CI runs a part, 222 of the 424 of 1.34: those of [six test packages](https://github.com/kubeedge/kubeedge/blob/v1.23.1/build/conformance/kubernetes/kube_conformance_test.go), without the serial ones and [a list of skips](https://github.com/kubeedge/kubeedge/blob/v1.23.1/build/conformance/kubernetes/edge_skip_case.yaml) | no such run found in its repository or documentation |
 | Clusters it joins | any conformant cluster with its own control plane hosts, so not yet a managed one | any conformant cluster | kubeadm and others, with `yurtadm` |
-| exec and logs behind NAT | yes, through a port of the edge kubelets that leads to the hub | yes, through `cloudstream` | yes, through Raven |
+| `exec`, `attach` and `logs` behind NAT | yes, through a port of the edge kubelets that leads to the hub | yes, through `cloudstream` | yes, through Raven |
+| `port-forward` behind NAT | yes, the same way | no: [`cloudstream`](https://github.com/kubeedge/kubeedge/blob/v1.23.1/cloud/pkg/cloudstream/streamserver.go) has no route for it | yes, through Raven |
 | Also has | | device management, MQTT, edge-to-edge messaging | layer 3 network between sites, node pools, workload sets per pool |
 
 Choose **KubeEdge** for devices and very small nodes, **OpenYurt** for node pools and a network between
