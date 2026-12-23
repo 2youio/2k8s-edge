@@ -192,7 +192,7 @@ remember
 target edge-3 others $new $new_runc
 fails edge-3 others Refused "in the namespace other"
 on edge-3 ctr -n other task kill -s KILL theirs
-gone() { on "$1" ctr -n other task delete "$2" || on "$1" ctr -n other container delete "$2"; }
+gone() { on "$1" ctr -n other container delete "$2"; } # with its task, once that has ended
 wait_for 30 gone edge-3 theirs
 is_own edge-3 $minor
 unchanged edge-3

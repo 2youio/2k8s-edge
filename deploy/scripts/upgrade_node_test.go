@@ -331,6 +331,7 @@ func TestUpgrade(t *testing.T) {
 	}
 	// Another step takes nothing off the node.
 	c.template("r2", nil)
+	c.want(0, "", full...) // it has had r1, whatever the PodTemplate is now
 	c.want(0, "", append(slices.Clone(full), "--host-step", "r2")...)
 	if c.node().Labels[edgev1.LabelHostStep] != "r2" || strings.Contains(c.calls(), "drain") {
 		t.Errorf("calls:\n%s", c.calls())

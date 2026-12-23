@@ -176,7 +176,9 @@ upgrade 0 good "$good" --host-step r1
 
 step "a host step that fails"
 host_step r2 'echo "no such table" && exit 3'
-upgrade 2 good "$good" --host-step r1 # it is of revision r2 now
+upgrade 0 good "$good" --host-step r1 # the node has had it, whatever the PodTemplate is now
+upgrade 2 good "$good" --host-step r3
+because '*is of revision r2, not r3*'
 upgrade 3 broken "$broken" --drain --host-step r2
 because 'host step: no such table'
 had_step r1 || fail "edge-1 has the label of a step that has failed"

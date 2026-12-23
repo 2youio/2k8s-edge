@@ -16,8 +16,8 @@ and the script ends with 3.
 whichever way, on every node.** That is anyone with the ClusterRole `edit` for all namespaces, and whoever runs the script with a host step.
 
 A node gets the step once for each revision, also if its versions stay the same: the label
-`edge.2you.io.node-restriction.kubernetes.io/host-step` has the last one that has succeeded, and no node can write it. If the PodTemplate has another revision
-than the one asked for, the script refuses.
+`edge.2you.io.node-restriction.kubernetes.io/host-step` has the last one that has succeeded, and no node can write it. If a node has not had the
+revision asked for, and the PodTemplate is of another one, the script refuses.
 
 ## The PodTemplate
 
