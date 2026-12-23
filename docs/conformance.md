@@ -15,8 +15,8 @@ This is not the Certified Kubernetes mark, which is given to whole distributions
 
 ## How they were run
 
-- On 2026-12-22, commit [`6b9f322`](https://github.com/2youio/2k8s-edge/commit/6b9f322).
-  [Logs](https://github.com/2youio/2k8s-edge/actions/runs/51195356085), for 30 days.
+- On 2026-12-23, release [26.12.0-rc1](https://github.com/2youio/2k8s-edge/releases/tag/v26.12.0-rc1). Its
+  `conformance-26.12.0-rc1.tar.gz` has the reports, JUnit files and logs of all six runs. Every release has such a file.
 - With `autonomySeconds: 300` only the tests that may run beside others, 395 and 433. The other 29 of each version, which run
   one at a time, were run with the defaults only, and all passed.
 - With the upstream image `registry.k8s.io/conformance` of the cluster's own version, unchanged.
