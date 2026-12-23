@@ -26,6 +26,11 @@ removed='[ ! -e /usr/lib/2k8s-edge ] && [ ! -e /usr/sbin/2k8s-edge-node ] && [ !
 
 try() { # <image> <type> <install and remove>
 	echo "=== $1"
+	for pause in 5 20 60 0; do # registries limit anonymous pulls
+		! docker pull --quiet "$1" || break
+		[ $pause -gt 0 ] || exit 1
+		sleep $pause
+	done
 	docker run --rm -v "$PWD/dist/$name.$2:/$name.$2:ro" -e DEBIAN_FRONTEND=noninteractive "$1" \
 		sh -euc "${3%%REMOVE*}
 sh -c '$installed' sh $version
@@ -37,7 +42,7 @@ $removed" >"dist/package-test.log" 2>&1 || {
 	}
 }
 for image in debian:12 ubuntu:22.04 ubuntu:26.04; do
-	try "public.ecr.aws/docker/library/$image" deb "apt-get update
+	try "mirror.gcr.io/library/$image" deb "apt-get update
 apt-get install -y --no-install-recommends /$name.deb
 dpkg --compare-versions 26.12.0~rc1-1 lt 26.12.0-1
 REMOVE
