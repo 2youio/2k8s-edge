@@ -19,4 +19,4 @@
 
 - [x] 4.1 Unit tests for each scenario, both encodings
 - [x] 4.2 On a cluster (kind 1.37): two nodes in two sites and one in none; ten requests to a Service stay in the site
-- [ ] 4.3 On a cluster: two nodes in one site see each other's endpoints. 4.2 has one node in each, which would see its own endpoints by the node's name too
+- [x] 4.3 On a cluster: two nodes in one site see each other's endpoints. 4.2 has one node in each, which would see its own endpoints by the node's name too (CI, sites)

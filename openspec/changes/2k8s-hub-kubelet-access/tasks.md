@@ -21,4 +21,4 @@
 
 - [x] 4.1 Unit tests with a kubelet's streaming server: exec by SPDY and WebSocket, logs, port-forward of 100 MiB in two connections through a peer hub, the proxy
 - [x] 4.2 On CI's clusters, on a node behind a proxy: `exec`, `logs -f`, `port-forward`; two nodes with one address (kind 1.37)
-- [ ] 4.3 On a cluster: `attach`, and `kubectl top` with metrics-server in both of its ways
+- [x] 4.3 On a cluster: `attach`, and `kubectl top` with metrics-server in both of its ways (CI: all jobs, and hubs)

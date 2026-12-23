@@ -7,7 +7,7 @@ Part 2 goes on after 2.1 only when its result has been looked at.
 - [x] 1.1 `deploy/node` embedded into `2k8s-kube-api`; written, checked and rolled back by the agent; `/opt/2k8s-edge/share`
 - [x] 1.2 The versions are reported only after the files; a drop-in with its own `ExecStart=` is named in the condition
 - [x] 1.3 Test: a new `2k8s-kube-api` starts with the last release's units; an agent that ends at each of its writes
-- [ ] 1.4 Cluster test: a release with another unit, and one whose unit does not work. Written; CI has not run it
+- [x] 1.4 Cluster test: a release with another unit, and one whose unit does not work (CI, upgrade)
 
 ## 2. containerd and runc
 
@@ -16,7 +16,7 @@ Part 2 goes on after 2.1 only when its result has been looked at.
 - [x] 2.3 Nodes download from the releases of containerd and runc, or all from a mirror; `hack/runtime.sh` checks who made the files and prints the sums
 - [x] 2.4 The agent: refusals, switch, sandbox as the health check, rollback
 - [x] 2.5 `--containerd` and `--runc` of `upgrade-node.sh`, only with `--drain` and `--evict-daemonsets`; nodes with an older agent are refused
-- [ ] 2.6 Cluster test: a good version, one that does not start, a `runc` that does not work, a reboot half way, a revert to KubeEdge; from 1.7 and from 2.2. Written; CI has not run it
+- [x] 2.6 Cluster test: a good version, one that does not start, a `runc` that does not work, a reboot half way, a revert to KubeEdge; from 1.7 and from 2.2. (CI, containerd and kubeedge)
 - [ ] 2.7 Open checks, on real hosts: one with containerd of the distribution's package, without a config file, Ubuntu 22.04 and 26.04; Calico as the network; a power cut
   at other points than the one of the cluster test
 - [x] 2.8 No copies of `runc` are published, so the source of what is in it is upstream's matter
@@ -26,4 +26,4 @@ Part 2 goes on after 2.1 only when its result has been looked at.
 
 - [x] 3.1 ConfigMap `node-settings` in the manifest, the nodes' Role; tried first, applied, rolled back, reported
 - [x] 3.2 CAs with an overlap; docs with the order of a change, and what becomes of offline nodes
-- [ ] 3.3 Cluster test: another hub address, one that does not work. Written; CI has not run it. A new hub CA has only a Go test
+- [x] 3.3 Cluster test: another hub address, one that does not work. A new hub CA has only a Go test (CI, upgrade)

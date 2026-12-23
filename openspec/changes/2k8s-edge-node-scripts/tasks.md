@@ -11,7 +11,7 @@
 ## 2. Tests
 
 - [x] 2.1 The scripts with a real kubectl against a stand-in for the apiserver, and with one for systemd: every exit code, and a stop at each step
-- [ ] 2.2 `tests/cluster/upgrade.sh` and `kubeedge.sh` with the scripts. Written; CI has not run them
+- [x] 2.2 `tests/cluster/upgrade.sh` and `kubeedge.sh` with the scripts (CI, upgrade and kubeedge)
 
 ## 3. Documents
 

@@ -24,8 +24,8 @@
 - [x] 4.1a Unit and in-process tests for each scenario of section 3
 - [x] 4.1b The same for section 2
 - [x] 4.2a On S14's CI clusters: in-cluster config online, in the outage and after it (passed with the nodes' own CAs)
-- [ ] 4.2c The same with the certificate of the cluster (not run yet), and the conformance profile `quick`
-- [ ] 4.2b A webhook, an `APIService` and proxies to a pod on an edge (written in `tests/cluster/run.sh`, not run yet)
+- [x] 4.2c The same with the certificate of the cluster, and the conformance profile `quick`
+- [x] 4.2b A webhook, an `APIService` and proxies to a pod on an edge (written in `tests/cluster/run.sh`)
 - [x] 4.3a Remove S13's exceptions that section 3 closes
 - [x] 4.3b Those that section 2 closes hold only while it is turned off; CI runs with it on
-- [ ] 4.3c Run all conformance tests
+- [x] 4.3c Run all conformance tests (26.12.0-rc1, `docs/conformance.md`)

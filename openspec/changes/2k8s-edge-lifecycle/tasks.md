@@ -16,7 +16,7 @@
 - [x] 3.1 Download from GitHub releases (D15) with a time limit and `HTTPS_PROXY`, check against `edge-artifacts`, install, restart, report version and condition
 - [x] 3.1a Release workflows: `2k8s-kube-api` for amd64 and arm64, the upstream kubelet unchanged in `kubelet-<version>` with its signature checked, SHA-256 sums, the image to GHCR; the manifests name it by digest
 - [x] 3.1b ConfigMap `2k8s-edge/edge-artifacts`: its format (`docs/releases.md`), readable by the nodes
-- [ ] 3.1c The first release: the workflows have run only as far as `test.yaml` builds the same files
+- [x] 3.1c The first release: 26.12.0-rc0 and -rc1
 - [x] 3.2 Rollback after 5 minutes unhealthy
 - [x] 3.3 Apply `kubelet-config` and Node label changes
 

@@ -30,4 +30,4 @@
 
 - [x] 5.1 An edge behind a proxy that is its only way to the core: a pod asks the apiserver who it is, and is its own ServiceAccount (`run.sh`, "pods reach their node's API")
 - [x] 5.2 After an outage with vanishing packets the tunnel is back (`run.sh`, "reconnect")
-- [ ] 5.3 Several control plane nodes: kill the holding hub, and the edge is back within 40 s; roll the DaemonSet, and no edge is without a tunnel for more than 60 s
+- [x] 5.3 Several control plane nodes: kill the holding hub, and the edge is back within 40 s; roll the DaemonSet, and no edge is without a tunnel for more than 60 s (CI, hubs)
