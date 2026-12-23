@@ -66,6 +66,10 @@ return to the previous one without the core.
 - **WHEN** a node goes back from containerd 2.x to 1.7
 - **THEN** pods from before the change run on, those started since are started again, the condition says so, and no shim without a container stays
 
+#### Scenario: Back to another 2.x
+- **WHEN** a node goes back from containerd 2.3 to its host's own 2.2
+- **THEN** all pods run on, also those that were started since
+
 #### Scenario: Offline after the download
 - **WHEN** the node loses its tunnel after the downloads
 - **THEN** the change of containerd ends, or is undone, all the same

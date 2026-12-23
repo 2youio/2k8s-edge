@@ -86,6 +86,7 @@ From then on the node keeps them, also when an upgrade names neither. `--contain
 - **containerd 2.3 needs glibc 2.34**, as Ubuntu 22.04 and Debian 12 have.
 - **If no pod can be started** with the new ones within 5 minutes, or the new kubelet or `2k8s-kube-api` of the same upgrade fails, the node goes back to those of before by itself.
 - **Going back from 2.x to 1.7 restarts** the containers that were started since. Others run on, as they do on the way there. The node's condition says so.
+  A way back to 2.x restarts none.
 - `--node-timeout` must allow for the downloads, 46 MB more than without, and for up to 5 minutes for each way.
   When the script ends with 4, it lets the pods back, and the node may still change its containerd with them.
 

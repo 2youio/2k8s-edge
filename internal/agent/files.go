@@ -211,11 +211,16 @@ func (a *Agent) link(c Component, version string) error {
 	if _, err := os.Stat(target); err != nil {
 		return err
 	}
+	return symlink(filepath.Base(target), link)
+}
+
+// symlink makes a link, or changes it in one step.
+func symlink(target, link string) error {
 	tmp := link + ".new"
 	if err := removeFile(tmp); err != nil {
 		return err
 	}
-	if err := os.Symlink(filepath.Base(target), tmp); err != nil {
+	if err := os.Symlink(target, tmp); err != nil {
 		return err
 	}
 	if err := os.Rename(tmp, link); err != nil {
@@ -231,8 +236,8 @@ func removeFile(path string) error {
 	return nil
 }
 
-// linked returns the version a component's link points at; "" for one that has none yet, but not for a binary
-// of the node.
+// linked returns the version a component's link points at; "" for the host's own and for one that has none yet,
+// but not for a binary of the node.
 func (a *Agent) linked(c Component) (string, error) {
 	t, err := os.Readlink(a.linkPath(c))
 	if c != Kubelet && c != KubeAPI && errors.Is(err, fs.ErrNotExist) {
@@ -245,6 +250,9 @@ func (a *Agent) linked(c Component) (string, error) {
 	if !ok || v == "" {
 		return "", fmt.Errorf("%s points at %s, not at %s-<version>", a.linkPath(c), t, c)
 	}
+	if v == edgev1.HostsOwn { // see linkContainerd
+		return "", nil
+	}
 	return v, nil
 }
 
@@ -256,7 +264,9 @@ func (a *Agent) prune(ctx context.Context, c Component, keep string) {
 		return
 	}
 	files, _ := filepath.Glob(a.path(c, "*"))
-	files = slices.DeleteFunc(files, func(f string) bool { return f == a.path(c, current) || f == a.path(c, keep) })
+	files = slices.DeleteFunc(files, func(f string) bool {
+		return f == a.path(c, current) || f == a.path(c, keep) || f == a.path(c, edgev1.HostsOwn)
+	})
 	removeAll(ctx, append(files, tempFiles(filepath.Dir(a.linkPath(c)))...))
 }
 

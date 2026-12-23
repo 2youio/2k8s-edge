@@ -125,6 +125,7 @@ keeps that of its release, then delete the Node: the hub deletes its certificate
 closes its tunnel, and refuses the certificates it had. The host gets its own containerd back, if an upgrade
 had given it another. For a host that is lost, delete the Node.
 `join.sh reset --keep-pods` is for another kubelet that takes the host over: pods and their volumes stay.
+Pods that a containerd of an upgrade had started are started again when the host's own one restarts for the first time after that.
 A host that was not reset stays out; after a reset it can join again with a new token. One gap: if
 a node of the same name joins within 10 minutes, a hub that starts later, or hears of the removal
 only after that, takes the certificates that the old host got in those minutes.

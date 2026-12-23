@@ -576,7 +576,7 @@ func (a *Agent) putRuntime(ctx context.Context, v runtimeVersions, h hostCommand
 		}
 		_ = os.Remove(filepath.Dir(a.dropinPath())) // there may be others in it
 	}
-	if err := errors.Join(a.link(Containerd, v.Containerd), a.link(Runc, v.Runc)); err != nil {
+	if err := errors.Join(a.linkContainerd(v.Containerd, h), a.link(Runc, v.Runc)); err != nil {
 		return err
 	}
 	if v != (runtimeVersions{}) {
@@ -588,6 +588,41 @@ func (a *Agent) putRuntime(ctx context.Context, v runtimeVersions, h hostCommand
 		}
 	}
 	return a.Systemd.Reload(ctx)
+}
+
+// linkContainerd points the link at a version, "" for the host's own. Containerd notes for each pod the path of
+// its shim, which is through our link, and loses the pod if nothing is there when it starts. So the link stays,
+// and leads to a directory with the host's shim.
+func (a *Agent) linkContainerd(version string, h hostCommand) error {
+	if version != "" {
+		return a.link(Containerd, version)
+	}
+	if _, err := os.Lstat(a.linkPath(Containerd)); errors.Is(err, os.ErrNotExist) {
+		return nil // no pod can have it
+	}
+	shim := h.shim()
+	if shim == "" {
+		return a.link(Containerd, "")
+	}
+	dir := a.path(Containerd, edgev1.HostsOwn)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	if err := symlink(shim, filepath.Join(dir, shimName)); err != nil {
+		return err
+	}
+	return a.link(Containerd, edgev1.HostsOwn)
+}
+
+// shim finds the host's own as containerd does: in its PATH, or beside its binary.
+func (h hostCommand) shim() string {
+	for _, dir := range append(filepath.SplitList(h.Search), filepath.Dir(h.Path)) {
+		path := filepath.Join(dir, shimName)
+		if st, err := os.Stat(path); err == nil && st.Mode().IsRegular() && st.Mode()&0o111 != 0 {
+			return path
+		}
+	}
+	return ""
 }
 
 // waitRuntime waits until containerd runs as these versions and starts a sandbox.

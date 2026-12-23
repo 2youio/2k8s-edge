@@ -125,7 +125,11 @@ needs the core or a running containerd.
   and 2.3 writes `bootstrap.json`. The node's condition says so.
 - Each such pod leaves a **shim without a container**. For an hour after a change the agent ends those: only of the namespace `k8s.io`, only without a child
   process, whose sandbox does not run, and after a minute in which all this was so. First with SIGTERM, after 5 minutes with SIGKILL.
-- From 2.3 to 2.2 nothing should be started again: the database, the version of the shims and that file are the same [v, both sources; i, that this is all].
+- **From 2.3 to 2.2 nothing is started again** [v, by hand with 2.3.8 and 2.2.2, without a kubelet]: the database, the version of the shims and that file are the same.
+- That needs one thing more. containerd notes for each pod the path of its shim, `/opt/2k8s-edge/containerd/containerd-shim-runc-v2`, and gives the pod up if nothing is there
+  when it starts [v, seen in CI and by hand]. So on the way back to the host's own the link stays, and leads to a directory `containerd-host` with a link to the host's shim.
+  1.7 needs it too: without it, the pod's first process stays with its shim, and nobody ends the two [v].
+- A rollback after a failed upgrade is the same way back: it restarts pods only from 2.x to 1.7, and only those that were started since the change.
 
 **Downloads**: containerd's archive has 35 MB and runc 11 MB [v, 2.3.8 and 1.5.3 for amd64], beside 60 MB for a kubelet. On a slow
 link that is more than one try of 15 minutes. Each finished file stays, so the next try goes on; `--node-timeout` must allow for it.

@@ -25,6 +25,7 @@ type runtimeHost struct {
 	*unitHost
 	unit        ContainerdUnit
 	command     string            // of the host's own
+	bin         string            // has its shim, and is the first in its PATH
 	own         string            // its version
 	version     string            // of the containerd that runs
 	search      string            // the PATH that it was started with
@@ -66,6 +67,10 @@ func newRuntimeHost(t *testing.T, target *edgev1.Target) *runtimeHost {
 		dumps: map[string]string{"1.7.36": dumpOf("true", ""), "2.3.8": dumpOf("true", ""), "2.2.2": dumpOf("true", "")},
 		free:  4 << 30, total: 8 << 30}
 	h.files = nil
+	h.bin = h.t.TempDir()
+	if err := os.WriteFile(filepath.Join(h.bin, shimName), nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	h.startContainerd = h.start
 	if err := h.start(); err != nil {
 		t.Fatal(err)
@@ -78,7 +83,7 @@ var linksOfPath = regexp.MustCompile(`(?m)^Environment=PATH=(.*)$`)
 // start runs containerd by the drop-in, as systemd does.
 func (h *runtimeHost) start() error {
 	b, _ := os.ReadFile(h.agent().dropinPath())
-	h.version, h.search = h.own, hostPath
+	h.version, h.search = h.own, h.bin+":"+hostPath
 	if m := linksOfPath.FindStringSubmatch(string(b)); m != nil {
 		h.search = m[1]
 	}
@@ -270,7 +275,34 @@ func TestRuntimeUpgrade(t *testing.T) {
 	h.setTarget(targetOf("back", with(newVersions, "host", "host")))
 	h.settle()
 	h.runs(with(newVersions, "host", "host"), corev1.ConditionTrue, edgev1.ReasonCurrent, "")
-	if _, err := os.Lstat(filepath.Join(h.dir, "containerd")); err == nil {
+	// Containerd looks there for the shims of the pods that it has started meanwhile.
+	noted := filepath.Join(h.agent().linkPath(Containerd), shimName)
+	if got, err := filepath.EvalSymlinks(noted); err != nil || strings.HasPrefix(got, h.dir) {
+		t.Errorf("the shim of these pods is %q, %v", got, err)
+	}
+
+	h.setTarget(targetOf("runc", with(newVersions, "host", "1.5.3"))) // which the host's own must not hide
+	h.settle()
+	h.runs(with(newVersions, "host", "1.5.3"), corev1.ConditionTrue, edgev1.ReasonCurrent, "")
+	h.setTarget(targetOf("again", with(newVersions, "2.3.8", "")))
+	h.settle()
+	h.runs(with(newVersions, "2.3.8", "1.5.3"), corev1.ConditionTrue, edgev1.ReasonCurrent, "")
+	if _, err := os.Stat(noted); err != nil {
+		t.Error(err)
+	}
+}
+
+// TestHostWithoutShim: a link that leads nowhere would be the first in the PATH of the next containerd.
+func TestHostWithoutShim(t *testing.T) {
+	a := &Agent{Dir: t.TempDir()}
+	h := hostCommand{Path: filepath.Join(t.TempDir(), "containerd"), Search: t.TempDir()}
+	if err := os.Mkdir(a.path(Containerd, "2.3.8"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(a.linkContainerd("2.3.8", h), a.linkContainerd("", h)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(a.linkPath(Containerd)); err == nil {
 		t.Error("the link is left")
 	}
 }
@@ -372,6 +404,9 @@ func TestRuntimeRolledBack(t *testing.T) {
 			}
 			if len(h.sandboxes) > 20 {
 				t.Errorf("%d sandboxes", len(h.sandboxes))
+			}
+			if _, err := os.Stat(filepath.Join(h.agent().linkPath(Containerd), shimName)); err != nil {
+				t.Errorf("the shim of pods that 2.3.8 has started: %v", err)
 			}
 			c := nodes.Condition(h.node(), edgev1.ConditionEdgeSoftwareCurrent)
 			if !strings.Contains(c.Message, "what containerd 2.3.8 had started is started again") {
