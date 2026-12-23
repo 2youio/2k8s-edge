@@ -303,7 +303,8 @@ new_target() { printf '{"upgrade":"%s","build":"%s",%s}' "$id" "$build" "$(json_
 way_back() { # <build> <JSON>
     [ -n "$(field kubelet "$2")" ] && [ -n "$(field kubeApi "$2")" ] || return 0
     all_four=$(json_versions "$(field kubelet "$2")" "$(field kubeApi "$2")" "$(field containerd "$2")" "$(field runc "$2")")
-    printf '"%s"' "$(quoted "{\"build\":\"$1\",$all_four}")"
+    all_four="{\"build\":\"$1\",$all_four}" # not below, where the bash 3.2 of macOS would expand the braces
+    printf '"%s"' "$(quoted "$all_four")"
 }
 
 # note_and_set sets the target, and notes the versions of before. A note that is there stays while the node has
@@ -680,8 +681,8 @@ bring_back() {
             missing=$(printf '%s\n' "$listed" | while read -r ds; do
                 awk -v ds="$ds" '$2 == ds { made = 1 } $2 == ds && $3 == "ready" { ready = 1 } END { exit ready ? 0 : made ? 1 : 2 }' "$tmp/pods" && got=0 || got=$?
                 case $got in
-                1) echo "$ds" ;;
-                2) if [ $(($(now) - begin)) -lt "$return_grace" ]; then echo "$ds"; else log "DaemonSet $ds has no pod on the node now"; fi ;;
+                (1) echo "$ds" ;; # with both parentheses, for the bash 3.2 of macOS
+                (2) if [ $(($(now) - begin)) -lt "$return_grace" ]; then echo "$ds"; else log "DaemonSet $ds has no pod on the node now"; fi ;;
                 esac
             done | names)
             if [ -z "$missing" ]; then

@@ -172,7 +172,8 @@ become_2k8s_edge() {
     add=$({
         [ "$(v agent)" = 2k8s-edge ] || echo "edge.2you.io/pod-cidr-pending NoSchedule - -"
         printf '%s\n' "$taints" | tr ',' '\n' | while IFS=':' read -r pair effect; do
-            case $pair in *=?*) echo "${pair%%=*} $effect ${pair#*=} -" ;; ?*) echo "${pair%=} $effect - -" ;; esac
+            # with both parentheses, for the bash 3.2 of macOS
+            case $pair in (*=?*) echo "${pair%%=*} $effect ${pair#*=} -" ;; (?*) echo "${pair%=} $effect - -" ;; esac
         done
     } | while read -r key effect rest; do
         printf '%s\n' "$old" | has "$key" "$effect" || echo "$key $effect $rest"
