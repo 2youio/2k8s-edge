@@ -158,7 +158,7 @@ pid=$(edgecore_pid)
 new_token
 ends_with 2 with_token check 2k8s-edge -f /root/join/values-sums-broken
 because '*sha256*'
-ends_with 2 on_host "" check kubeedge # it never was a 2k8s-edge node
+ends_with 0 on_host "" check kubeedge # it is one already
 ends_with 0 with_token check 2k8s-edge -f /root/join/values-sums
 [ "$(edgecore_pid)" = "$pid" ] || fail "edgecore was restarted"
 is_kubeedge
