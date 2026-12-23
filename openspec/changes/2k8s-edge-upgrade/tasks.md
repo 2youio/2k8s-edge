@@ -3,7 +3,7 @@
 ## 1. Checks first
 
 - [x] 1.2 The kubelet takes over a Node of KubeEdge's with its labels (CI, kubeedge)
-- [ ] 1.3 On a cluster: cloudcore shows a KubeEdge node the endpoints on a converted member of its NodeGroup
+- [x] 1.3 On a cluster: cloudcore shows a KubeEdge node the endpoints on a converted member of its NodeGroup (kubeedge). v1.23.1 filters `Endpoints`, and `EndpointSlice`s only once a node has asked it for a custom resource
 
 ## 2. Coexistence
 
@@ -20,6 +20,6 @@
 ## 4. On a cluster
 
 - [x] 4.1 With the scripts, in CI (kind 1.32, KubeEdge v1.23.1), one node: a conversion that fails with edgecore untouched, a conversion, a revert, another conversion; labels, site and DaemonSets after each, `exec` and `logs` after the conversions.
-- [ ] 4.2 A site with nodes of both kinds: both see the same endpoints before and after a conversion and a revert
-- [ ] 4.3 A reboot of the host in the middle of a switch (`TestPowerCuts` cuts the script at each step)
+- [x] 4.2 A site with nodes of both kinds: both see the same endpoints before and after a conversion and a revert (kubeedge)
+- [x] 4.3 A reboot of the host in the middle of a switch, in both directions (kubeedge; `TestPowerCuts` cuts the script at each step)
 - [x] 4.4 The CI job is a required one

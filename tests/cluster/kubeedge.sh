@@ -1,6 +1,6 @@
 # shellcheck shell=sh disable=SC2154 # the variables are run.sh's
 # Read by run.sh --with kubeedge: makes edge-1 a node of KubeEdge, converts it, goes back, and
-# converts it again.
+# converts it again. edge-2, in the same site, stays with KubeEdge.
 
 # shellcheck source=/dev/null
 . "$here/releases.sh"
@@ -22,19 +22,17 @@ load() {
 }
 
 step "KubeEdge $keadm_version"
-curl -fsSL --proto '=https' --retry 5 -o "$work/keadm.tar.gz" \
-    "https://github.com/kubeedge/kubeedge/releases/download/$keadm_version/keadm-$keadm_version-linux-$arch.tar.gz"
-echo "$keadm_sum  $work/keadm.tar.gz" | sha256sum -c -
+fetch "https://github.com/kubeedge/kubeedge/releases/download/$keadm_version/keadm-$keadm_version-linux-$arch.tar.gz" \
+    "$keadm_sum" "$work/keadm.tar.gz"
 tar -xzf "$work/keadm.tar.gz" -C "$work"
 keadm=$work/keadm-$keadm_version-linux-$arch/keadm/keadm
 load "$core" cloudcore "$cloudcore_digest"
 load "$core" controller-manager "$controller_manager_digest"
-load "$edge" installation-package "$installation_package_digest"
 gateway_ip=$(docker inspect -f "{{(index .NetworkSettings.Networks \"$edge_net\").IPAddress}}" "$gateway")
 # Its DaemonSet with mosquitto does not tolerate the edge taint: a conversion must go on without it.
 # No iptables-manager, which is for exec and logs. --force: helm would wait for a minute only.
 "$keadm" init --kubeedge-version="$keadm_version" --kube-config="$KUBECONFIG" --advertise-address="$gateway_ip" \
-    --set iptablesManager.enable=false --set controllerManager.enable=true --force
+    --set iptablesManager.enable=false --set controllerManager.enable=true --set cloudCore.modules.dynamicController.enable=true --force
 kubectl -n kubeedge rollout status deployment/cloudcore --timeout=180s
 kubectl -n kubeedge rollout status deployment/kubeedge-controller-manager --timeout=180s
 # kube-proxy of the core is for no edge node, of whichever kind.
@@ -43,35 +41,43 @@ kubectl -n kube-system patch daemonset kube-proxy --type=strategic -p '{"spec": 
     {"key": "node-role.kubernetes.io/edge", "operator": "DoesNotExist"}]}]}}}}}}}'
 kubectl -n kube-system set image daemonset/kube-proxy-edge "kube-proxy=registry.k8s.io/kube-proxy:$(on_edge /usr/bin/kubelet --version | sed 's/.* //')"
 
-step "a KubeEdge node"
-# The cgroup driver of KubeEdge's nodes is cgroupfs, in containerd too.
-on_edge sed -i 's/SystemdCgroup = true/SystemdCgroup = false/' /etc/containerd/config.toml
-on_edge systemctl restart containerd
+step "two KubeEdge nodes"
 # is_driver <true|false>: what containerd has for SystemdCgroup.
 is_driver() {
     drivers=$(on_edge containerd config dump | grep SystemdCgroup) || fail "containerd names no cgroup driver"
     ! echo "$drivers" | grep -v "= $1\$" || fail "SystemdCgroup of containerd is not $1"
 }
-is_driver false
 has_token() { [ -n "$(kubectl -n kubeedge get secret tokensecret -o 'jsonpath={.data.tokendata}')" ]; }
 wait_for 60 has_token
-docker cp -q "$keadm" "$edge:/usr/local/bin/keadm"
-# keadm wants sudo. The rest is what run.sh gives the kubelet: a cgroup of its own, no limits of the disk.
-on_edge sh -c 'printf "#!/bin/sh\nexec \"\$@\"\n" >/usr/local/bin/sudo && chmod 755 /usr/local/bin/sudo'
-on_edge keadm join --kubeedge-version="$keadm_version" --cloudcore-ipport="$gateway_ip:10000" --edgenode-name=edge-1 \
-    --token="$(kubectl -n kubeedge get secret tokensecret -o 'jsonpath={.data.tokendata}' | base64 -d)" \
-    --labels=example.com/kept=yes \
-    --set modules.edged.tailoredKubeletConfig.cgroupRoot=/kubelet \
-    --set modules.edged.tailoredKubeletConfig.imageGCHighThresholdPercent=100 \
-    --set 'modules.edged.tailoredKubeletConfig.evictionHard={"imagefs.available":"0%","nodefs.available":"0%","nodefs.inodesFree":"0%"}'
-has_edge_cidr() { [ -n "$(kubectl get node edge-1 -o 'jsonpath={.spec.podCIDR}')" ]; }
-wait_for 120 has_edge_cidr
-# The network of KubeEdge's nodes is not KubeEdge's business.
-docker exec -i "$edge" sh -c 'cat >/etc/cni/net.d/20-test.conflist.new && mv /etc/cni/net.d/20-test.conflist.new /etc/cni/net.d/20-test.conflist' <<END
+has_edge_cidr() { [ -n "$(pod_range "$1")" ]; }
+# join_kubeedge <container> <node>
+join_kubeedge() {
+    load "$1" installation-package "$installation_package_digest"
+    # The cgroup driver of KubeEdge's nodes is cgroupfs, in containerd too.
+    docker exec "$1" sed -i 's/SystemdCgroup = true/SystemdCgroup = false/' /etc/containerd/config.toml
+    docker exec "$1" systemctl restart containerd
+    docker cp -q "$keadm" "$1:/usr/local/bin/keadm"
+    # keadm wants sudo. The rest is what run.sh gives the kubelet: a cgroup of its own, no limits of the disk.
+    docker exec "$1" sh -c 'printf "#!/bin/sh\nexec \"\$@\"\n" >/usr/local/bin/sudo && chmod 755 /usr/local/bin/sudo'
+    docker exec "$1" keadm join --kubeedge-version="$keadm_version" --cloudcore-ipport="$gateway_ip:10000" --edgenode-name="$2" \
+        --token="$(kubectl -n kubeedge get secret tokensecret -o 'jsonpath={.data.tokendata}' | base64 -d)" \
+        --labels=example.com/kept=yes \
+        --set modules.metaManager.metaServer.enable=true \
+        --set modules.edged.tailoredKubeletConfig.cgroupRoot=/kubelet \
+        --set modules.edged.tailoredKubeletConfig.imageGCHighThresholdPercent=100 \
+        --set 'modules.edged.tailoredKubeletConfig.evictionHard={"imagefs.available":"0%","nodefs.available":"0%","nodefs.inodesFree":"0%"}'
+    wait_for 120 has_edge_cidr "$2"
+    # The network of KubeEdge's nodes is not KubeEdge's business.
+    docker exec -i "$1" sh -c 'cat >/etc/cni/net.d/20-test.conflist.new && mv /etc/cni/net.d/20-test.conflist.new /etc/cni/net.d/20-test.conflist' <<END
 {"cniVersion": "0.4.0", "name": "test", "plugins": [
-  {"type": "ptp", "ipMasq": true, "ipam": {"type": "host-local", "ranges": [[{"subnet": "$(kubectl get node edge-1 -o 'jsonpath={.spec.podCIDR}')"}]], "routes": [{"dst": "0.0.0.0/0"}]}}]}
+  {"type": "ptp", "ipMasq": true, "ipam": {"type": "host-local", "ranges": [[{"subnet": "$(pod_range "$2")"}]], "routes": [{"dst": "0.0.0.0/0"}]}}]}
 END
-wait_for 180 kubectl wait --for=condition=Ready node/edge-1 --timeout=5s
+    wait_for 180 kubectl wait --for=condition=Ready "node/$2" --timeout=5s
+}
+join_kubeedge "$edge" edge-1
+is_driver false
+start_host "$edge-2" edge-2
+join_kubeedge "$edge-2" edge-2
 # With podCIDRs outside of its own range, kube-controller-manager would not start again.
 docker exec "$core" sh -c 'f=/etc/kubernetes/manifests/kube-controller-manager.yaml
     sed s/--allocate-node-cidrs=true/--allocate-node-cidrs=false/ $f >/tmp/manager.yaml && cat /tmp/manager.yaml >$f'
@@ -88,16 +94,18 @@ kubectl apply -f - <<END
 apiVersion: apps.kubeedge.io/v1alpha1
 kind: NodeGroup
 metadata: {name: site-1}
-spec: {nodes: [edge-1]}
+spec: {nodes: [edge-1, edge-2]}
 END
-in_site() { [ "$(node '.metadata.labels.topology\.2you\.io/site}/{.metadata.labels.topology\.kubernetes\.io/zone')" = site-1/site-1 ]; }
+in_site() { [ "$(kubectl get node "$1" -o 'jsonpath={.metadata.labels.topology\.2you\.io/site}/{.metadata.labels.topology\.kubernetes\.io/zone}')" = site-1/site-1 ]; }
 kubectl apply -f dist/2k8s-edge-kubeedge.yaml # 2k8s-hub looks for KubeEdge once a minute
-wait_for 180 in_site
+wait_for 180 in_site edge-1
+wait_for 60 in_site edge-2
 wait_for 60 kubectl get site site-1
 kubectl patch site site-1 --type=merge -p '{"spec": {"podCIDR": "10.201.0.0/24"}}'
 
 step "applications on KubeEdge"
 kubectl apply -f "$here/kubeedge-workload.yaml"
+reader_token=$(kubectl create token reader --duration=3h)
 none_terminating() {
     ending=$(kubectl get pods -A --field-selector spec.nodeName=edge-1 -o json |
         jq -r '.items[] | select(.metadata.deletionTimestamp) | "\(.metadata.namespace)/\(.metadata.name)"') || return 1
@@ -113,10 +121,38 @@ is_node() {
     ! on_edge systemctl is-active "$3.service" || fail "$3 runs too"
     [ "$(node .metadata.uid)" = "$node_uid" ] || fail "edge-1 is another Node now"
     [ "$(node '.metadata.labels.example\.com/kept')" = yes ] || fail "edge-1 has lost a label"
-    in_site || fail "edge-1 has left its site"
+    in_site edge-1 || fail "edge-1 has left its site"
     kubectl rollout status daemonset/agent --timeout=300s
     kubectl rollout status deployment/web --timeout=300s
+    kubectl rollout status daemonset/everywhere --timeout=300s
     wait_for 120 none_terminating # those of the other kubelet too
+    see_site edge-1 edge-2
+}
+# shows <container> <node>...: the API on this host, of either kind, has the endpoints on these nodes. Read is what
+# has the whole site there: cloudcore 1.23 does not filter EndpointSlices before a node has asked it for a custom
+# resource, and in Endpoints 2k8s-kube-api shows only the node's own.
+# shellcheck disable=SC2016 # for the shell of the host
+shows() {
+    got=$(echo "$reader_token" | docker exec -i "$1" sh -c '
+        read -r token
+        if systemctl is-active --quiet edgecore.service; then
+            curl -fsS -m 20 http://127.0.0.1:10550/api/v1/namespaces/default/endpoints
+        else
+            curl -fsS -m 20 --cacert /var/lib/2k8s-kube-api/pki/local-ca.crt -H "Authorization: Bearer $token" \
+                https://127.0.0.1:10550/apis/discovery.k8s.io/v1/namespaces/default/endpointslices?labelSelector=kubernetes.io/service-name%3Deverywhere
+        fi') || return 1
+    host=$1
+    shift
+    got=$(printf '%s' "$got" | jq -r '[.items[] | (select(.metadata.name == "everywhere") | .subsets[]?.addresses[]?),
+        (.endpoints[]? | select(.conditions.ready)) | .nodeName] | sort | join(" ")')
+    echo "$host shows endpoints on: $got"
+    [ "$got" = "$*" ]
+}
+# see_site <node>...: both nodes of the site have the endpoints on these nodes, and not the one on the core's.
+# Pods of the two kinds of node need not reach each other, so nothing is sent there.
+see_site() {
+    wait_for 120 shows "$edge" "$@"
+    wait_for 120 shows "$edge-2" "$@"
 }
 is_kubeedge() {
     is_node '*-kubeedge-*' edgecore kubelet
@@ -170,13 +206,13 @@ node_sh() {
     ends_with "$code" sh deploy/kubeedge/node.sh "$command" --node edge-1 "$@"
 }
 taint=example.com/maintenance
-agent_left() { [ -z "$(kubectl get pods -l app=agent -o name)" ]; }
+none_there() { [ -z "$(kubectl get pods --field-selector spec.nodeName=edge-1 -o name)" ]; }
 # empty_node takes the pods off, those of DaemonSets too.
 empty_node() {
     kubectl cordon edge-1
     kubectl drain edge-1 --ignore-daemonsets --delete-emptydir-data --timeout=180s
     kubectl taint node edge-1 "$taint=:NoExecute" --overwrite
-    wait_for 120 agent_left
+    wait_for 120 none_there
 }
 fill_node() {
     kubectl taint node edge-1 "$taint:NoExecute-"
@@ -192,18 +228,22 @@ reports_other() {
     reports=$(node .status.nodeInfo.kubeletVersion) || return 1
     [ "$reports" != "$version_before" ]
 }
-# begin <2k8s-edge|kubeedge> <id> starts a switch, and tells the cluster.
-begin() {
-    to=$1 version_before=$(node .status.nodeInfo.kubeletVersion)
+# begin_host <2k8s-edge|kubeedge> <id> starts a switch, which does not end before the cluster is told.
+begin_host() {
+    version_before=$(node .status.nodeInfo.kubeletVersion)
     new_token
-    ends_with 4 with_token start "$to" -f /root/join/values-sums --id "$2" --until "$(($(date +%s) + 900))"
+    ends_with 4 with_token start "$1" -f /root/join/values-sums --id "$2" --until "$(($(date +%s) + 900))"
     wait_for 600 has_stopped
+}
+# begin <2k8s-edge|kubeedge> <id> tells the cluster too.
+begin() {
+    begin_host "$@"
     if [ -n "$late" ]; then
         wait_for 300 reports_other
         sleep 30
         ends_with 4 on_host "" status # it waits for this
     fi
-    node_sh 0 "$to"
+    node_sh 0 "$1"
 }
 # switch <2k8s-edge|kubeedge> <id> ["kill the hub"]
 switch() {
@@ -232,6 +272,22 @@ wait_for 300 on_edge systemctl is-active kubelet.service
 on_edge systemctl kill -s KILL 2k8s-edge-convert.service || :
 ends_with 3 on_host "" status --wait 900
 because 'the switch was ended: signal*'
+node_sh 0 kubeedge
+fill_node
+is_kubeedge
+
+# reboots <2k8s-edge|kubeedge> <the first unit of that side> cuts the host's power while the switch to it waits for the cluster.
+reboots() {
+    empty_node
+    see_site edge-2
+    begin_host "$1" "reboot-$1"
+    wait_for 300 on_edge systemctl is-active "$2"
+    cut_power "$edge"
+    ends_with 3 on_host "" status --wait 60
+    because 'the host was started again during the switch'
+}
+step "a conversion with a reboot in the middle"
+reboots 2k8s-edge kubelet.service
 node_sh 0 kubeedge
 fill_node
 is_kubeedge
@@ -286,6 +342,12 @@ case $conditions in *Edge*) fail "the KubeEdge node has conditions of a 2k8s-edg
 
 step "once more"
 switch 2k8s-edge again
+is_converted
+
+step "a way back with a reboot in the middle"
+reboots kubeedge edgecore.service
+node_sh 0 2k8s-edge
+fill_node
 is_converted
 
 # In the second round the hub is killed while the host switches.
