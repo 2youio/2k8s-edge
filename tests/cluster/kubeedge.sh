@@ -218,8 +218,10 @@ node_uid=$(node .metadata.uid)
 step "a conversion that is killed"
 begin 2k8s-edge killed
 wait_for 300 on_edge systemctl is-active kubelet.service
-on_edge systemctl kill -s KILL 2k8s-edge-convert.service
+# An error if a process of the unit ends by itself meanwhile: how the switch has ended is what counts.
+on_edge systemctl kill -s KILL 2k8s-edge-convert.service || :
 ends_with 3 on_host "" status --wait 900
+because 'the switch was ended: signal*'
 node_sh 0 kubeedge
 fill_node
 is_kubeedge
