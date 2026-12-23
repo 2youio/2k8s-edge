@@ -1,6 +1,6 @@
 # Design
 
-[v] checked in the code, [i] inferred, [?] a decision that is open. The options of containerd and runc are not built yet.
+[v] checked in the code, [i] inferred, [?] a decision that is open.
 
 ## Who does what
 
@@ -59,7 +59,7 @@ upgrade-node.sh release --node <name> --id <id>
 stdout: `state=done|refused|failed|unfinished|unreachable|unknown`, `node=`, `id=`, `reason=`. kubectl's own options come from `KUBECONFIG`.
 
 1. **Look.** Refuses (2) what is no 2k8s-edge node, a build or version without sums in `edge-artifacts`, a PodTemplate of another revision, and
-   containerd or runc without `--drain` and `--evict-daemonsets`; also `--evict-daemonsets` without `--drain`, as the taint would take off all pods at once,
+   containerd or runc without `--drain` and `--evict-daemonsets`, with `--repair`, or on a node whose agent cannot change them; also `--evict-daemonsets` without `--drain`, as the taint would take off all pods at once,
    and `--no-wait` with `--drain`, `--repair` or `--host-step`. No tunnel, or not Ready: 5; a node that has just joined gets a minute to have `EdgeConnected`, and one that has a target of an earlier run 6 minutes, as a way back takes up to 5. An `<id>` whose target
    has failed on the node: 3 at once. If the versions and the step are current, it only sets the
    label `2you.io/version`.

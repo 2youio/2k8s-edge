@@ -1,6 +1,7 @@
 package scripts
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -233,11 +234,14 @@ func (c *cluster) work() {
 		target, ok := decode[edgev1.Target](n, edgev1.AnnotationTargetVersion)
 		have, _ := decode[edgev1.Versions](n, edgev1.AnnotationVersion)
 		switch {
-		case !ok || have == target.Versions || agent == "sleeps":
+		case !ok || have.Has(target.Versions) || agent == "sleeps":
 		case agent == "fails":
 			nodes.SetAnnotation(n, edgev1.AnnotationFailedTarget, nodes.Encode(target))
 			setCondition(n, edgev1.ConditionEdgeSoftwareCurrent, "False", "RolledBack", "it did \"not\" start\nstate=done")
 		default:
+			if have.Containerd != "" { // else its agent does not know of them
+				target.Containerd, target.Runc = cmp.Or(target.Containerd, have.Containerd), cmp.Or(target.Runc, have.Runc)
+			}
 			nodes.SetAnnotation(n, edgev1.AnnotationVersion, nodes.Encode(target.Versions))
 			setCondition(n, "Ready", "True", "", "")
 		}
@@ -392,6 +396,8 @@ func TestRefused(t *testing.T) {
 		{"must be more than 0", nil, []string{"--drain-timeout", "0"}},
 		{"unknown option --force", nil, []string{"--force", "x"}},
 		{"--id needs a value", nil, []string{"--id"}},
+		{"neither a version such as", nil, []string{"--containerd", "v2.3.8"}},
+		{"it takes no pods off", nil, []string{"--drain", "--evict-daemonsets", taint, "--containerd", "host", "--repair"}},
 		{"--no-wait goes with none", nil, []string{"--no-wait"}},
 	} {
 		t.Run(tt.want, func(t *testing.T) {
@@ -645,6 +651,61 @@ func TestTaintOfOthers(t *testing.T) {
 		n.Spec.Taints = slices.DeleteFunc(n.Spec.Taints, func(t corev1.Taint) bool { return t.Key == "theirs" })
 	})
 	c.upgraded()
+}
+
+// TestRuntime: containerd and runc change with the pods off, stay if not named, and go back to those of before.
+func TestRuntime(t *testing.T) {
+	t.Parallel()
+	c := newUpgrade(t)
+	with := func(id string, more ...string) []string {
+		return append(append(slices.Clone(basic), "--id", id, "--drain", "--evict-daemonsets", taint), more...)
+	}
+	has := func(containerd, runc string) {
+		t.Helper()
+		c.clean()
+		v, _ := decode[edgev1.Versions](c.node(), edgev1.AnnotationVersion)
+		if want := (edgev1.Versions{Kubelet: "v1.34.2", KubeAPI: "0.9.0", Containerd: containerd, Runc: runc}); v != want {
+			t.Errorf("%+v, want %+v", v, want)
+		}
+	}
+	c.api.Put(&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: edgev1.Namespace, Name: edgev1.ArtifactsName}, Data: map[string]string{
+		"new": fmt.Sprintf(sums+"%064d  containerd-2.3.8-linux-amd64.tar.gz\n%064d  containerd-2.3.9-linux-amd64.tar.gz\n%064d  runc-1.5.3-linux-amd64\n", 1, 2, 3, 4, 5)}})
+	c.want(2, "need --drain and --evict-daemonsets", append(slices.Clone(basic), "--drain", "--runc", "1.5.3")...)
+	reported := c.node().Annotations[edgev1.AnnotationVersion]
+	c.edit(func(n *corev1.Node) { delete(n.Annotations, edgev1.AnnotationVersion) })
+	c.want(5, "not reported its versions", with("a", "--containerd", "2.3.8")...)
+	c.edit(func(n *corev1.Node) { n.Annotations[edgev1.AnnotationVersion] = reported })
+	c.want(2, "cannot change containerd and runc", with("a", "--containerd", "2.3.8")...)
+	c.want(0, "", basic...)
+	c.edit(func(n *corev1.Node) {
+		v := versions("v1.34.2", "0.9.0")
+		v.Containerd, v.Runc = "host", "host"
+		nodes.SetAnnotation(n, edgev1.AnnotationVersion, nodes.Encode(v))
+	})
+	c.want(2, "no sum for runc-1.5.4-linux-amd64", with("b", "--runc", "1.5.4")...)
+	c.want(0, "", with("c", "--containerd", "2.3.8")...)
+	has("2.3.8", "host")
+	if !strings.Contains(c.calls(), "drain") {
+		t.Errorf("no drain:\n%s", c.calls())
+	}
+	c.want(0, "", with("d", "--runc", "1.5.3")...)
+	has("2.3.8", "1.5.3")
+
+	c.want(0, "", with("e")...) // names neither
+	has("2.3.8", "1.5.3")
+	if strings.Contains(c.calls(), "drain") {
+		t.Errorf("drained for nothing:\n%s", c.calls())
+	}
+
+	c.becomes("fails", "")
+	c.want(3, "RolledBack", with("f", "--containerd", "2.3.9")...)
+	has("2.3.8", "1.5.3")
+	if back, _ := decode[edgev1.Target](c.node(), edgev1.AnnotationTargetVersion); back.Upgrade != "" || back.Containerd != "2.3.8" || back.Runc != "1.5.3" {
+		t.Errorf("the target is %+v", back)
+	}
+	c.becomes("", "")
+	c.want(0, "", with("g", "--containerd", "host", "--runc", "host")...)
+	has("host", "host")
 }
 
 // TestMayNotList: without a right that a run needs, it does not wait for its time to be over.

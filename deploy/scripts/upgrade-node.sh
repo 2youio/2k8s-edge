@@ -2,6 +2,7 @@
 # Gives one 2k8s-edge node the versions of a build with kubectl, and waits until it runs them.
 #
 #   upgrade-node.sh --node <name> --build <build> --kubelet <version> --kube-api <version> [--id <id>]
+#       [--containerd <version|host>] [--runc <version|host>]
 #       [--drain] [--evict-daemonsets <taint key>] [--drain-timeout 10m] [--node-timeout 20m] [--settle 30s]
 #       [--host-step <revision>] [--host-step-template <namespace>/<name>] [--repair | --no-wait]
 #   upgrade-node.sh release --node <name> --id <id>     takes off the cordon and the taint of a run that was killed
@@ -51,7 +52,7 @@ at_exit() {
 # --- options ---
 
 usage() {
-    sed -n '4,7s/^# *//p' "$0" >&2
+    sed -n '4,8s/^# *//p' "$0" >&2
     refuse "${*:-wrong options}"
 }
 seconds() { # <option> <duration>: sets $time
@@ -67,8 +68,13 @@ check_word() { # <option> <value> <longest>: a version, a build or the like
     [ "${#2}" -le "$3" ] || usage "$1 is longer than $3"
 }
 
+check_runtime() { # <option> <version>
+    [ "$2" = host ] || printf '%s\n' "$2" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?' ||
+        usage "$1: '$2' is neither a version such as 2.3.8 nor \"host\""
+}
+
 command=upgrade
-build='' kubelet='' kube_api='' drain='' taint='' step='' template=2k8s-edge-host/host-step repair='' no_wait=''
+build='' kubelet='' kube_api='' containerd='' runc='' drain='' taint='' step='' template=2k8s-edge-host/host-step repair='' no_wait=''
 drain_timeout=600 node_timeout=1200 settle=30
 
 options() {
@@ -89,6 +95,14 @@ options() {
             --build) build=$2 ;;
             --kubelet) kubelet=$2 ;;
             --kube-api) kube_api=$2 ;;
+            --containerd)
+                check_runtime "$1" "$2"
+                containerd=$2
+                ;;
+            --runc)
+                check_runtime "$1" "$2"
+                runc=$2
+                ;;
             --evict-daemonsets) taint=$2 ;;
             --drain-timeout)
                 seconds "$1" "$2"
@@ -127,6 +141,10 @@ options() {
     if [ -n "$taint" ]; then
         case $taint in *[!A-Za-z0-9._/-]* | */*/* | [!A-Za-z0-9]* | *[!A-Za-z0-9]) usage "--evict-daemonsets must be the key of a taint" ;; esac
         [ -n "$drain" ] || usage "--evict-daemonsets needs --drain: its taint would take off all pods at once"
+    fi
+    if [ -n "$containerd$runc" ]; then
+        [ -n "$taint" ] || usage "--containerd and --runc need --drain and --evict-daemonsets"
+        [ -z "$repair" ] || usage "--repair does not go with --containerd and --runc: it takes no pods off"
     fi
     if [ -n "$no_wait" ] && [ -n "$repair$drain$step" ]; then
         usage "--no-wait goes with none of --repair, --drain and --host-step"
@@ -191,10 +209,25 @@ v() { printf '%s\n' "$node" | sed -n '/^'"$1"'=/{s/^[^=]*=//;s/^"\(.*\)"$/\1/;s/
 # field prints a field of a JSON object, but only one that can do no harm in a patch.
 field() { printf '%s\n' "$2" | sed -n 's/.*"'"$1"'" *: *"\([A-Za-z0-9._:/+-]*\)".*/\1/p'; }
 
-versions_of() { echo "$(field kubelet "$1") $(field kubeApi "$1")"; }
-is_wanted() { [ "$(versions_of "$1")" = "$kubelet $kube_api" ]; }
+# versions_of prints the four versions in a JSON object, "-" for one that is not named.
+versions_of() {
+    for c in kubelet kubeApi containerd runc; do
+        found=$(field "$c" "$1")
+        printf '%s ' "${found:--}"
+    done
+}
+is_wanted() { [ "$(versions_of "$1")" = "$(versions_of "$(new_target)")" ]; }
+# runs: the node has reported all that a target names.
+runs() { # <target>
+    have=$(v version)
+    for c in kubelet kubeApi containerd runc; do
+        want=$(field "$c" "$1")
+        case $c$want in containerd | runc) continue ;; esac # not named
+        [ "$(field "$c" "$have")" = "$want" ] || return 1
+    done
+}
 # is_current: the node runs the versions, and nothing asks it for others.
-is_current() { is_wanted "$(v version)" && { [ -z "$(v target)" ] || is_wanted "$(v target)"; }; }
+is_current() { runs "$(new_target)" && { [ -z "$(v target)" ] || runs "$(v target)"; }; }
 same_target() { [ -n "$1" ] && [ "$(field upgrade "$1") $(field build "$1") $(versions_of "$1")" = "$(field upgrade "$2") $(field build "$2") $(versions_of "$2")" ]; }
 
 # mark is the value of this run's taint: unlike an annotation, a kubelet cannot write one.
@@ -261,19 +294,23 @@ clear_daemonsets() { # <list>
 
 had_step() { printf ',"labels":{"edge.2you.io.node-restriction.kubernetes.io/host-step":"%s"}}' "$step"; }
 
-new_target() { printf '{"upgrade":"%s","build":"%s","kubelet":"%s","kubeApi":"%s"}' "$id" "$build" "$kubelet" "$kube_api"; }
+json_versions() { # <kubelet> <kubeApi> <containerd> <runc>
+    printf '"kubelet":"%s","kubeApi":"%s"%s' "$1" "$2" "${3:+,\"containerd\":\"$3\"}${4:+,\"runc\":\"$4\"}"
+}
+new_target() { printf '{"upgrade":"%s","build":"%s",%s}' "$id" "$build" "$(json_versions "$kubelet" "$kube_api" "$containerd" "$runc")"; }
 
 # way_back prints a target with the versions of a JSON object in quotes, if it has both.
 way_back() { # <build> <JSON>
     [ -n "$(field kubelet "$2")" ] && [ -n "$(field kubeApi "$2")" ] || return 0
-    printf '"%s"' "$(quoted "$(printf '{"build":"%s","kubelet":"%s","kubeApi":"%s"}' "$1" "$(field kubelet "$2")" "$(field kubeApi "$2")")")"
+    all_four=$(json_versions "$(field kubelet "$2")" "$(field kubeApi "$2")" "$(field containerd "$2")" "$(field runc "$2")")
+    printf '"%s"' "$(quoted "{\"build\":\"$1\",$all_four}")"
 }
 
 # note_and_set sets the target, and notes the versions of before. A note that is there stays while the node has
 # not reached the target of that run: what it reports may be half of each.
 note_and_set() {
     note=
-    if [ -z "$(v before)" ] || [ -z "$(v target)" ] || [ "$(versions_of "$(v version)")" = "$(versions_of "$(v target)")" ]; then
+    if [ -z "$(v before)" ] || [ -z "$(v target)" ] || runs "$(v target)"; then
         note=$(way_back "$(v build)" "$(v version)")
         note=${note:+,\"edge.2you.io/version-before\":$note}
     fi
@@ -369,9 +406,16 @@ look() {
     sums=$(k -n "$namespace" get configmap edge-artifacts -o go-template="{{range \$b, \$sums := .data}}{{if eq \$b \"$build\"}}{{\$sums}}{{end}}{{end}}" 2>"$tmp/err") ||
         say 1 unknown "cannot read ConfigMap $namespace/edge-artifacts: $(kubectl_error)"
     [ -n "$sums" ] || refuse "ConfigMap $namespace/edge-artifacts has no build $build"
-    for f in "kubelet-$kubelet" "2k8s-kube-api-$kube_api"; do
-        has_sum "$f-linux-$(v arch)" || refuse "build $build in ConfigMap $namespace/edge-artifacts has no sum for $f-linux-$(v arch)"
+    for f in "kubelet-$kubelet" "2k8s-kube-api-$kube_api" ${containerd:+"containerd-$containerd"} ${runc:+"runc-$runc"}; do
+        case $f in containerd-host | runc-host) continue ;; esac
+        f=$f-linux-$(v arch)
+        case $f in containerd-*) f=$f.tar.gz ;; esac
+        has_sum "$f" || refuse "build $build in ConfigMap $namespace/edge-artifacts has no sum for $f"
     done
+    [ -z "$containerd$runc" ] || await_report
+    if [ -n "$containerd$runc" ] && [ -z "$(field containerd "$(v version)")" ]; then
+        refuse "the 2k8s-kube-api of $name cannot change containerd and runc: upgrade it first, without them"
+    fi
     if [ -n "$step" ] && [ "$(v step)" != "$step" ]; then
         read_step
     else
@@ -396,6 +440,17 @@ look() {
     elif [ -z "$repair" ]; then
         say 5 unreachable "the node is not Ready"
     fi
+}
+
+# await_report gives a new node time to say what it runs.
+await_report() {
+    end=$(($(now) + return_grace))
+    while [ -z "$(v version)" ]; do
+        [ "$(now)" -lt "$end" ] || say 5 unreachable "the node has not reported its versions yet"
+        tell "waits for the node's versions"
+        nap "$poll"
+        read_node || :
+    done
 }
 
 await_tunnel() { # <seconds>
@@ -593,6 +648,8 @@ host_step() {
     step=
 }
 
+wanted() { echo "kubelet $kubelet and 2k8s-kube-api $kube_api${containerd:+, containerd $containerd}${runc:+, runc $runc}"; }
+
 await_target() {
     end=$(($(now) + node_timeout))
     while :; do
@@ -605,8 +662,8 @@ await_target() {
                 give_up 3 failed "${state:-the node agent could not install the target}" failed
             fi
         fi
-        [ "$(now)" -lt "$end" ] || give_up 4 unfinished "the node is not Ready on kubelet $kubelet and 2k8s-kube-api $kube_api after ${node_timeout}s: $state"
-        tell "waits for kubelet $kubelet and 2k8s-kube-api $kube_api: $state"
+        [ "$(now)" -lt "$end" ] || give_up 4 unfinished "the node is not Ready on $(wanted) after ${node_timeout}s: $state"
+        tell "waits for $(wanted): $state"
         nap "$poll"
     done
 }

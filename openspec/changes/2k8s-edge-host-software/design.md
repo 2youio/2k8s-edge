@@ -72,15 +72,18 @@ they are, as its script watches them.
 **What upstream says**
 
 - An upgrade of containerd leaves containers running: its unit has `KillMode=process` [v, docs/ops.md and the unit].
-- 1.7 to 2.3 is a supported direct step; otherwise one minor version at a time, or from one LTS to the next [v, RELEASES.md].
+- 1.7 to 2.3 is a supported direct step; otherwise one minor version at a time, or from one LTS to the next [v, RELEASES.md]. So 2.2 to 2.3 is one too. No way back is promised.
 - A config of version 2 is migrated in memory at the start [v, docs/containerd-2.0.md].
 - For Kubernetes 1.35 to 1.37 it recommends 2.3 [v]. So 2.3 LTS is what a cluster should name first.
 
-**Where they go.** Into folders of their own, `/opt/2k8s-edge/containerd/<version>`, with one link to the current ones. A drop-in of
-`containerd.service` sets `ExecStart` to the link, with the host's own arguments, and puts it first in `PATH`.
+**Where they go.** Into folders of their own, `/opt/2k8s-edge/containerd-<version>` and `runc-<version>`, with the links `containerd` and `runc`
+to the current ones, as either can change alone. A drop-in of `containerd.service` puts both links first in `PATH`, and has containerd started from
+its link, with the host's own arguments.
 
 - The files of the distribution stay untouched: its package manager sees nothing, and an update of its package does not
   replace ours. Without the drop-in the host is as before. That is also the way back.
+- The drop-in starts the host's own containerd if ours is not there. So a host whose `/opt/2k8s-edge` someone has deleted still has one.
+  It also has the host's own command and `PATH` in comments, for the agent, `join.sh reset` and `convert.sh`.
 - `PATH` names the link and not a version: a shim that runs on calls `runc` by that path for as long as its pod lives.
   A folder that is removed under it would leave pods that nobody can stop.
 - containerd finds its shim through `PATH`, or beside its own binary [v, the source of 2.3.8].
@@ -90,35 +93,46 @@ they are, as its script watches them.
 - `containerd.service` is missing, or lacks `KillMode=process`: a restart would end every pod;
 - the config names a `runc` or shim by its full path: ours would not be used;
 - the new containerd cannot read the host's config, or makes another cgroup driver of it than the kubelet has;
-- it is a step that upstream does not support, such as 1.7 to 2.4, or to an older minor version.
+- it is a step that upstream does not support, such as 1.7 to 2.4, or to an older minor version;
+- the disk is too full: 256 MiB must be free beside a tenth of the file system, below which the kubelet evicts pods. Versions that nothing
+  uses are removed first; after a change the node keeps that one and the one before it.
 
-**The applications are off**: the CRD requires `evictApplications`, so the node is drained and the pods of DaemonSets have left.
+A refusal is final for that target, with the reason `Refused`. Then the old containerd gets the **pause image** that the new one names in its config:
+the images it needs may be others than those of before, and offline nobody could get them later. If that fails, it is tried again, like a download.
+
+**The applications are off**: the script requires `--drain` and `--evict-daemonsets`, so the node is drained and the pods of DaemonSets have left.
 Containers would live through a restart. But pods that start in the old and end in the new major version are what others test
 least. The network's DaemonSets, which tolerate the taint, run on through it.
 
 **The switch**
 
-1. All files are there and checked, containerd's as an archive of which only `containerd`, its shim and `ctr` are unpacked.
+1. All files are there and checked, containerd's as an archive of which only `containerd`, its shim and `ctr` are unpacked. It is upstream's dynamic one, which
+   needs glibc 2.34 [v]; the static one contains glibc, under the LGPL. An older host is refused, as the new containerd cannot read the config there.
 2. The state file has the previous version, or "the host's". Then the link and the drop-in, `daemon-reload`, a restart.
 3. Healthy means more than an open socket, as a broken `runc` would pass that: through the CRI the agent starts and removes one
-   sandbox with the host's network, which needs containerd, the shim, `runc` and the pause image, but no CNI. The image is there, as each pod needed it [i]; without it, the agent reports that and goes back.
+   sandbox with the host's network, which needs containerd, the shim, `runc` and the pause image, but no CNI. The version that answers and the `PATH` of the
+   process must be ours too: something else, such as an `EnvironmentFile`, may set it.
 4. Then the kubelet, and the rest as today: Ready, the taint goes, the DaemonSets must be Ready again.
 
 **When the new containerd does not start**, or starts no sandbox in 5 minutes: the link goes back, containerd restarts, and the same
-check runs again. The node reports `RolledBack` with the last lines of containerd's journal, and its group stops. None of this
+check runs again. The node reports `RolledBack` with the last lines of containerd's journal, and the script ends with `failed` and the reason. None of this
 needs the core or a running containerd.
 
-**The way back from 2.3 to 1.7** is the weak point. 2.3 migrates its database from version 3 to 4 [v]. 1.7 opens a newer one without
-an error [v, read in its `Init`], but whether it still sees all sandboxes and images is open [?], and upstream promises nothing.
-So this is tried first, before the rest is built: 1.7 to 2.3 and back with pods that stayed. If it fails, the agent keeps a copy
-of the database from before the switch, for a rollback before the taint goes; after that there is no way back to 1.7.
+**The way back from 2.3 to 1.7** was the weak point, so it was tried first [v, a kind cluster in CI, 1.7.36 and 2.3.8]:
+
+- 1.7 works with the database that 2.3 has migrated. A copy from before the switch gave nothing better, so none is kept.
+- Pods that 1.7 had started live through both ways. **What 2.3 has started is started again** after the way back, as 1.7 finds a shim by the file `address`
+  and 2.3 writes `bootstrap.json`. The node's condition says so.
+- Each such pod leaves a **shim without a container**. For an hour after a change the agent ends those: only of the namespace `k8s.io`, only without a child
+  process, whose sandbox does not run, and after a minute in which all this was so. First with SIGTERM, after 5 minutes with SIGKILL.
+- From 2.3 to 2.2 nothing should be started again: the database, the version of the shims and that file are the same [v, both sources; i, that this is all].
 
 **Downloads**: containerd's archive has 35 MB and runc 11 MB [v, 2.3.8 and 1.5.3 for amd64], beside 60 MB for a kubelet. On a slow
-link that is more than one try of 15 minutes. Each finished file stays, so the next try goes on; `nodeTimeout` must allow for it.
+link that is more than one try of 15 minutes. Each finished file stays, so the next try goes on; `--node-timeout` must allow for it.
 On the disk, two versions need about 180 MB.
 
 **runc** is linked with libseccomp, under the LGPL: who publishes it must publish that source too. Upstream does [v], so our release
-takes both.
+takes both. [?] It contains glibc too, whose source upstream does not publish: to be settled before the first tag of `runc`.
 
 ### What can be used of the conversion
 
@@ -136,12 +150,12 @@ The code itself stays in the script. It runs where no agent is.
 `/opt/2k8s-edge`. Else the host has no containerd at all. This belongs to the first commit of part 3, not to a later one.
 
 **A conversion** leaves containerd's version alone, as today. The next upgrade can name one. A conversion to a kubelet that needs a newer
-containerd than the host has is refused before `edgecore` stops.
+containerd than the host has should be refused before `edgecore` stops: not built, see "Limits".
 
 ## Nodes that cannot do it yet
 
-An older agent would ignore the new versions and report the target as reached in part. So the node reports what its agent can do, and an
-upgrade that names containerd leaves the others in `status.pending` with the reason. **The first use therefore takes two
+An older agent would ignore the new versions and report the target as reached in part. So the node reports what its agent can do, and
+`upgrade-node.sh` refuses to give the others a containerd, with the reason. **The first use therefore takes two
 upgrades**: one for `2k8s-kube-api`, one for containerd. Extra lines in the sums do no harm to older agents [v, `parseSums`].
 
 ## Offline, and a reboot half way
@@ -152,7 +166,7 @@ upgrades**: one for `2k8s-kube-api`, one for containerd. Extra lines in the sums
 | the link breaks during the downloads | nothing has changed yet; they go on later |
 | the link breaks after them | the agent ends the switch by itself, or goes back. For files and settings "healthy" needs the apiserver, so a long break ends in a rollback: the safe side |
 | power cut before the link is set | the old one starts; the agent begins again |
-| power cut after it | the new one starts at boot. The agent finds the note in its state and undoes the switch, as for the kubelet today, then tries again |
+| power cut after it | the new one starts at boot. The agent finds the note in its state and undoes the switch, as for the kubelet today, then tries again; after three such breaks it gives up |
 | the new containerd does not start at boot | the same: the agent needs no containerd to start [v, its unit] |
 | power cut while files are written | each is written whole or not at all; the note says which set to restore |
 | settings while offline | the node keeps what it has |
@@ -160,6 +174,8 @@ upgrades**: one for `2k8s-kube-api`, one for containerd. Extra lines in the sums
 ## Limits
 
 - A unit that a later release drops stays on the host, and a changed `[Install]` section has no effect.
+- A revert to KubeEdge from 2.x to a host's own 1.7 starts the pods again and leaves the shims without a container: no agent is there then.
+- That the kubelet of a conversion works with the host's containerd is not checked yet.
 - A link that is gone for 5 minutes just after an upgrade takes that release back, as nothing shows that the units work.
 
 ## Security

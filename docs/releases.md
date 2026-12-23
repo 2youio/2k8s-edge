@@ -4,6 +4,7 @@
 |---|---|---|
 | `v<version>` | `release.yaml` | GitHub release with `2k8s-kube-api-<version>-linux-{amd64,arm64}`, `SHA256SUMS`, `2k8s-hub-image.txt`, `2k8s-edge-licenses-<version>.tar.gz` with the licenses of what is in the binaries, the packages `2k8s-edge-node_<version>_linux_{amd64,arm64}.{deb,rpm}` with `SHA256SUMS.packages`, the manifests that [install.md](install.md) names, and, an hour or so later, `conformance-<version>.tar.gz` with the results of the [conformance tests](conformance.md); image `ghcr.io/2youio/2k8s-hub:<version>` |
 | `kubelet-v<version>` | `kubelet.yaml` | GitHub release with the upstream kubelet as `kubelet-v<version>-linux-{amd64,arm64}`, unchanged and with its signature checked, `SHA256SUMS`, and the licenses of what is in it |
+| `containerd-<version>`, `runc-<version>` | `runtime.yaml` | the same of upstream's containerd, as `containerd-<version>-linux-{amd64,arm64}.tar.gz`, and of runc, as `runc-<version>-linux-{amd64,arm64}` with the source of the libraries in it that must have one |
 
 Versions are `<year>.<month>.<patch>`, such as 26.12.0; no part has a leading zero.
 
@@ -48,6 +49,7 @@ data:
 
 - The format is that of `sha256sum`: 64 lower-case hex digits, two spaces, the file name. An empty
   or other line, or a name that is there twice, makes the whole build invalid.
+- For a build that names containerd or runc, add the lines of their `SHA256SUMS`: they are optional.
 - A build lists one version of each binary. What upgrades a cluster can take the versions from the
   file names: `--kubelet v1.34.2` and `--kube-api 26.12.0` here.
 - Add a build before the first node gets it, and keep the old one until no node needs
@@ -61,6 +63,28 @@ The binaries of the kubelet and `2k8s-kube-api`, and with the latter the systemd
 `/opt/2k8s-edge/share`, with the `join.sh` for a reset. These files are in the binary, so its sum covers them. The node
 reports the new versions once it works with both; else it goes back to both of before. A new kubelet and a
 new `2k8s-kube-api` first start with the units of the release before, so upgrade from one release to the next, or test the step.
+
+### containerd and runc
+
+A node keeps the containerd and the runc of its host unless [`upgrade-node.sh`](#upgrading-a-node) names others, either or both. As containers may be started again, all pods go off first:
+
+```sh
+upgrade-node.sh --node edge-0001 --build 2027.03 --kubelet v1.37.2 --kube-api 27.3.0 \
+    --containerd 2.3.8 --runc 1.5.3 --drain --evict-daemonsets edge.2you.io/maintenance
+```
+
+They go beside the host's own files, and a drop-in of `containerd.service` starts them with the host's own arguments and config.
+From then on the node keeps them, also when an upgrade names neither. `--containerd host --runc host` gives it its own back.
+
+- **Two upgrades the first time**: the node agent of an earlier release cannot do it. The script refuses such a node until an upgrade without them has given it this `2k8s-kube-api`.
+- **Refused before anything stops**, with exit code 3 and the reason: a host whose containerd others use too, such as Docker; no `containerd.service`,
+  or one without `KillMode=process`; a config that the new version does not read, or in which it sees another cgroup driver, or that names `runc` or the
+  shim with a full path; a version that is neither of the same minor version nor the next one, except 1.7 to 2.0 or 2.3; a disk with less than 256 MiB free beside a tenth of its size.
+- **containerd 2.3 needs glibc 2.34**, as Ubuntu 22.04 and Debian 12 have.
+- **If no pod can be started** with the new ones within 5 minutes, or the new kubelet or `2k8s-kube-api` of the same upgrade fails, the node goes back to those of before by itself.
+- **Going back from 2.x to 1.7 restarts** the containers that were started since. Others run on, as they do on the way there. The node's condition says so.
+- `--node-timeout` must allow for the downloads, 46 MB more than without, and for up to 5 minutes for each way.
+  When the script ends with 4, it lets the pods back, and the node may still change its containerd with them.
 
 ## How nodes download
 
@@ -98,10 +122,11 @@ already only gets the label.
 | Option | |
 |---|---|
 | `--id` | names the run: 1 to 128 of `A-Z a-z 0-9 . _ : / -`. A run that was killed is taken over by any later one. With the id of a run whose target has failed on the node, the script ends with 3 at once; a new id tries it again. Without one it makes one |
-| `--drain` | `kubectl drain` first, with `--ignore-daemonsets` and `--delete-emptydir-data`, if a version changes. An upgrade restarts no container and does not need it |
+| `--drain` | `kubectl drain` first, with `--ignore-daemonsets` and `--delete-emptydir-data`, if a version changes. An upgrade without `--containerd` and `--runc` restarts no container and does not need it |
 | `--drain-timeout` | 10m; how long pods may take to leave, for PodDisruptionBudgets too |
 | `--node-timeout` | 20m; for the host step, and then again for the versions. The downloads and a way back must fit |
 | `--evict-daemonsets <key>` | takes the pods of DaemonSets off too, [as below](#work-that-restarts-containers). Needs `--drain` |
+| `--containerd <version>`, `--runc <version>` | [another containerd or runc](#containerd-and-runc) than the host's own, or `host` for that. Need `--drain` and `--evict-daemonsets`, and do not go with `--repair` |
 | `--settle` | 30s; how long those DaemonSets must then stay Ready |
 | `--host-step <revision>` | runs [a pod of yours](../deploy/host-step/README.md) on the node before it gets the versions; `--host-step-template <namespace>/<name>` if it is not `2k8s-edge-host/host-step` |
 | `--repair` | goes on with a node that has a tunnel but is not `Ready`. It then neither drains nor runs the host step first |
@@ -142,12 +167,12 @@ its namespace. Whoever may create those Jobs is root on every node.
 
 A target that has failed on a node is not tried again until it changes. The script puts back the versions of before as the target when it ends with 3. To write targets
 in another way, set the annotation `edge.2you.io/target-version` to
-`{"upgrade":"<id>","build":"<build>","kubelet":"<version>","kubeApi":"<version>"}`, and see the condition `EdgeSoftwareCurrent`.
+`{"upgrade":"<id>","build":"<build>","kubelet":"<version>","kubeApi":"<version>"}`, with `containerd` and `runc` if they are to change, and see the condition `EdgeSoftwareCurrent`.
 
 ## Work that restarts containers
 
-An upgrade restarts only the kubelet and `2k8s-kube-api`, and containers run on through that. If your host step restarts containers
-as well, for another containerd or a reboot, take all pods off first, with `--drain --evict-daemonsets edge.2you.io/maintenance`:
+An upgrade without `--containerd` and `--runc` restarts only the kubelet and `2k8s-kube-api`, and containers run on through that. If your host step restarts containers
+as well, for a reboot, take all pods off first, with `--drain --evict-daemonsets edge.2you.io/maintenance`:
 
 1. After the drain, the script lists the DaemonSets whose pods do not tolerate the taint in the node's annotation `<key>-daemonsets`, puts the
    taint `<key>:NoExecute` on, and waits until these pods have left.

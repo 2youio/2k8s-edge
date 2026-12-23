@@ -25,15 +25,13 @@ Three parts, each useful without the others, in this order:
 2. **The cluster's settings of a node come from the cluster**: a ConfigMap `2k8s-edge/node-settings` for the hub's address, the pod
    signer and the download mirror, and the CAs from where the cluster publishes them. The node agent applies them as it applies
    the kubelet's config today: it tries them first, and takes them back if they fail.
-3. **containerd and runc, only if an upgrade names them**: `spec.versions.containerd` and `spec.versions.runc`. The node agent puts
+3. **containerd and runc, only if an upgrade names them**: `--containerd` and `--runc` of `upgrade-node.sh`. The node agent puts
    them beside those of the host, points containerd's unit at them, and goes back if no pod can start. Nodes of
    upgrades that do not name them keep the host's.
 
-```yaml
-spec:
-  build: "2027.03"
-  versions: {kubelet: v1.37.2, kubeApi: 27.3.0, containerd: 2.3.8, runc: 1.5.3}   # the last two are optional
-  evictApplications: true   # required with containerd or runc
+```sh
+upgrade-node.sh --node edge-0001 --build 2027.03 --kubelet v1.37.2 --kube-api 27.3.0 \
+    --containerd 2.3.8 --runc 1.5.3 --drain --evict-daemonsets edge.2you.io/maintenance   # the last two are required with these
 ```
 
 ## Decisions of the user
@@ -59,7 +57,7 @@ spec:
 ## Impact
 
 - `internal/agent`: files of a release, settings, containerd. `deploy/node`: embedded into `2k8s-kube-api`; `join.sh reset`.
-- `api/edge/v1alpha1`: two optional versions, CRD. `internal/controller/upgrade`: which nodes can get them.
+- `api/edge/v1alpha1`: two optional versions. `deploy/scripts/upgrade-node.sh`: the options, and which nodes can get them.
 - `deploy/node/rbac.yaml`: nodes may read `node-settings` and the public CAs. The hub gets no new right.
 - `deploy/kubeedge/convert.sh`: a revert must first give containerd back to the host.
 - One more release workflow, for containerd and runc. Docs: `docs/releases.md`, `deploy/node/README.md`.
