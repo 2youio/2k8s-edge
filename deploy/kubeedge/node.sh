@@ -134,6 +134,8 @@ sealed() {
     if command -v sha256sum >/dev/null; then sum=sha256sum; else sum='shasum -a 256'; fi
     printf '%s\n%s' "$name" "$1" | $sum | cut -c 1-40
 }
+# seal prints that hash. "kubeedge" in its place is what become_kubeedge leaves.
+seal() { v seal | sed '/^kubeedge$/d'; }
 record() {
     r=$(v record)
     if [ -n "$r" ] && [ "$(v seal)" = "$(sealed "$r")" ]; then echo "$r"; fi
@@ -185,7 +187,7 @@ become_2k8s_edge() {
 
 become_kubeedge() {
     version=
-    if [ -n "$(v seal)" ]; then
+    if [ -n "$(seal)" ]; then
         build=$(record_build)
         version="\"2you.io/version\":${build:+\"}${build:-null}${build:+\"},"
     fi
@@ -198,9 +200,13 @@ become_kubeedge() {
         [ "$key" != edge.2you.io/pod-cidr-pending ] || continue
         printf '%s\n' "$drop" | grep -qxF "$key $effect" || echo "$key $effect $rest"
     done | json_taints)
-    for key in capability.2you.io/edge-agent edge.2you.io.node-restriction.kubernetes.io/conversion \
+    # A host that fails to go back becomes a 2k8s-edge node again: this lets 2k8s-edge do so until KubeEdge runs it.
+    mark=null
+    is_kubeedge || mark='"kubeedge"'
+    gone="$gone${gone:+,}\"edge.2you.io.node-restriction.kubernetes.io/conversion\":$mark"
+    for key in capability.2you.io/edge-agent \
         edge.2you.io.node-restriction.kubernetes.io/host-step edge.2you.io.node-restriction.kubernetes.io/pod-cidr; do
-        gone="$gone${gone:+,}\"$key\":null"
+        gone="$gone,\"$key\":null"
     done
     printf ',"labels":{%s%s}' "$version" "$gone"
     # All but the one that both kinds of node have.
@@ -385,12 +391,12 @@ renew)
 2k8s-edge)
     look
     is_kubeedge || [ -n "$(v seal)$(v agent)" ] || refuse "KubeEdge does not run $name"
-    if [ "$(v agent)" = 2k8s-edge ] && [ -z "$(v seal)" ]; then refuse "$name was not converted: it joined as a 2k8s-edge node"; fi
+    if [ "$(v agent)" = 2k8s-edge ] && [ -z "$(seal)" ]; then refuse "$name was not converted: it joined as a 2k8s-edge node"; fi
     change become_2k8s_edge
     ;;
 kubeedge)
     look
-    if [ -n "$(v agent)" ] && [ -z "$(v seal)" ]; then refuse "$name was not converted: it joined as a 2k8s-edge node"; fi
+    if [ -n "$(v agent)" ] && [ -z "$(seal)" ]; then refuse "$name was not converted: it joined as a 2k8s-edge node"; fi
     [ -z "$(v seal)$(v noted)" ] || change become_kubeedge
     read_node || say 1 unknown "cannot read the Node: $err"
     # shellcheck disable=SC2016

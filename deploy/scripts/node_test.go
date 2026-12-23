@@ -226,6 +226,34 @@ func TestNodeThereAndBack(t *testing.T) {
 	}
 }
 
+// TestWayBackFails: edgecore has not started, so the Node still has the version of 2k8s-edge's kubelet.
+func TestWayBackFails(t *testing.T) {
+	t.Parallel()
+	c := newKubeEdge(t)
+	c.want(0, "", convert...)
+	c.edit(func(n *corev1.Node) { n.Status.NodeInfo.KubeletVersion = "v1.34.2" })
+	back := []string{"kubeedge", "--node", "edge-1"}
+	c.want(0, "", back...)
+	c.want(0, "", back...) // keeps the build of before
+	if n := c.node(); n.Labels[edgev1.LabelBuild] != "old" || n.Labels[edgev1.LabelEdgeAgent] != "" || len(n.Spec.Taints) != 1 {
+		t.Errorf("%+v", n)
+	}
+	c.want(0, "", convert...)
+	c.converted()
+
+	c.want(0, "", back...)
+	c.edit(func(n *corev1.Node) { n.Labels[edgev1.LabelEdgeAgent] = edgev1.EdgeAgent2k8sEdge })
+	c.want(2, "was not converted", convert...)
+	c.edit(func(n *corev1.Node) {
+		delete(n.Labels, edgev1.LabelEdgeAgent)
+		n.Status.NodeInfo.KubeletVersion = kubeEdgeKubelet
+	})
+	c.want(0, "", back...)
+	if n := c.node(); n.Labels[seal] != "" {
+		t.Errorf("labels %v", n.Labels)
+	}
+}
+
 // TestForgedRecord: what a node writes into its record takes nothing off it.
 func TestForgedRecord(t *testing.T) {
 	t.Parallel()

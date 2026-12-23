@@ -70,7 +70,7 @@ kubectl uncordon edge-0001
 **Without step 4 the node does not become `Ready`**: `2k8s-hub` gives it no certificates, and the host goes back in the end.
 
 **The way back** is the same with `kubeedge` in place of `2k8s-edge` in 1, 3 and 4, without a token, values, step 7 and `renew`, while `cloudcore`
-is there. If it fails, the host stays with 2k8s-edge: `node.sh 2k8s-edge` then.
+is there. If it fails, the host stays with 2k8s-edge: `node.sh 2k8s-edge` then, with the same `--labels` and `--taints` as before.
 
 ### `convert.sh`
 
@@ -112,7 +112,8 @@ again, on another machine too.
 
 - **`2k8s-edge`** sets the labels and taints of a 2k8s-edge node, and yours. Labels that the node has already stay as they are. Without `--taints` it is
   `node-role.kubernetes.io/edge:NoSchedule`, as for a node that joins.
-- **`kubeedge`** takes off again what `2k8s-edge` has set, and what only a 2k8s-edge node has. A label that you have changed since stays.
+- **`kubeedge`** takes off again what `2k8s-edge` has set, and what only a 2k8s-edge node has. A label that you have changed since stays. While the Node
+  does not have the version of KubeEdge's kubelet yet, the label `edge.2you.io.node-restriction.kubernetes.io/conversion` is `kubeedge`, so that `2k8s-edge` works after a failure.
 
 It needs the rights to get and patch `nodes`, `nodes/status` for `kubeedge`; and for `renew` to create and delete `nodes`, get `clusterobjectsyncs`, list `pods` in all
 namespaces, and all for the ConfigMap.
