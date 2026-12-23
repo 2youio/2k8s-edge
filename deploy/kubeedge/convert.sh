@@ -104,10 +104,10 @@ ended() {
 # status says how far the last switch is.
 status() {
     id=$(value id "$last") to=$(value to "$last")
-    if ! ended; then
-        say 4 running "$(cat "$ROOT$run/phase" 2>/dev/null || echo prepare)" "$to" "$id" ""
-    elif [ -z "$id" ]; then
+    if [ -z "$id" ]; then # and systemd may not even run here
         say 2 none "" "" "" "no switch was ever started on this host"
+    elif ! ended; then
+        say 4 running "$(cat "$ROOT$run/phase" 2>/dev/null || echo prepare)" "$to" "$id" ""
     elif [ ! -e "$begun" ]; then
         say 3 failed "" "$to" "$id" "the switch did not start"
     fi

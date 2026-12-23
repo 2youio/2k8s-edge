@@ -607,8 +607,11 @@ func TestMissingFiles(t *testing.T) {
 func TestSwitchAtWork(t *testing.T) {
 	t.Parallel()
 	h := newHost(t)
-	if msg := h.call("status"); h.state != "none" {
-		t.Error(msg)
+	for _, state := range []string{"", "inactive"} { // "" without systemd, as in a container
+		h.write("root/state/switch", state)
+		if msg := h.call("status"); h.state != "none" {
+			t.Errorf("%q: %s", state, msg)
+		}
 	}
 	h.must("2k8s-edge")
 	h.write("root/state/switch", "deactivating")
