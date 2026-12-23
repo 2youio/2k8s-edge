@@ -22,7 +22,7 @@ and drain the node only if asked to, uncordon only what it has cordoned, and tak
 
 #### Scenario: The new version does not start
 - **WHEN** the node agent goes back to the versions of before
-- **THEN** the exit code says failed, the last line has the agent's reason, and the node is as before
+- **THEN** the exit code says failed, `reason=` has the agent's reason, and the target is that of before, also if another run has taken over
 
 #### Scenario: An operator's cordon
 - **WHEN** the node was cordoned before the script ran
@@ -53,10 +53,10 @@ everything and try the hub before edgecore stops. If the node does not come up i
 
 ### Requirement: A script gives a converted node its Node
 A script SHALL set on a Node what the side of its host needs, take it off again on the way back, and, if asked to, put a Node without a podCIDR in the
-place of the old one. It SHALL keep the old Node in a file from before it is deleted until the new one is there.
+place of the old one. It SHALL keep the old Node in a ConfigMap from before it is deleted until the new one is there.
 
 #### Scenario: Killed between the two
-- **WHEN** the script is killed after it has deleted the Node, and run again with the same file
+- **WHEN** the script is killed after it has deleted the Node, and run again on another machine
 - **THEN** the Node is there again with its labels, annotations and taints
 
 ### Requirement: A script can be interrupted and run again

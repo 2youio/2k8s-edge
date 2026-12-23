@@ -62,12 +62,16 @@ stdout: `state=done|refused|failed|unfinished|unreachable`, `node=`, `id=`, `rea
    containerd or runc without `--drain` and `--evict-daemonsets`. No tunnel, or not Ready: 5. If the versions and the step are current, it only sets the
    label `2you.io/version`.
 2. **Cordon**, with `2you.io/upgrade-cordon=<id>`; one without that annotation is someone else's and stays. Then `kubectl drain`, only with `--drain` and only
-   if a version changes. A pod without a controller: 3, before any pod is evicted. PodDisruptionBudgets are waited for until `--drain-timeout`.
+   if a version changes. An `<id>` has 1 to 128 of `A-Z a-z 0-9 . _ : / -`. A pod without a controller: 3, before any pod is evicted. PodDisruptionBudgets are waited for until `--drain-timeout`.
 3. **DaemonSets off**, with `--evict-daemonsets`: the NoExecute taint, and which of them were Ready in the annotation `<key>-daemonsets`.
+   If the node has the taint without that
+   annotation, it is someone else's: 2.
 4. **Host step**, if the node has not had that revision: a Job from the PodTemplate, pinned to the node, with a deadline and without a second try. The script
    checks the template as `2k8s-hub` does today, waits, and writes the label `.../host-step` only after a success; a kubelet cannot write it.
-5. **Target**, with the `<id>`, so that an older `failed-target` does not count. Waits until the node reports the versions and is Ready.
-   `RolledBack`, `FetchFailed` and `DigestMismatch` end it with the agent's reason; the target is then set back to the versions that the node reports, before the script ends.
+   Its pod tolerates every taint, and a cordon does not matter to it.
+5. **Target**. Before it, the versions that the node had are noted in an annotation, once: a run that takes over does not write it again. The target has the `<id>`, so that an older `failed-target` does not count. Waits until the node reports the versions and is Ready.
+   `RolledBack`, `FetchFailed` and `DigestMismatch` end it with the agent's reason; the target is then set back to the versions noted,
+   not to those that the node reports, which may be half of the target. The note goes when the node is done or has its old target.
 6. **Back**: the taint goes, the DaemonSets that were Ready must be so again and stay so for `--settle`, then the label with the build, then uncordon.
 
 `--repair` goes on with a node that has a tunnel but is not Ready: other versions may be what it lacks. It neither drains nor runs the host step, as nobody would
@@ -78,9 +82,10 @@ the Node at each connection]. Neither is a default. Without an `--id` the script
 |---|---|---|
 | TERM or INT before the target | nothing: it uncordons and takes the taint off; pods that were evicted are elsewhere | from the start |
 | TERM or INT after it | the target; uncordoned; the agent ends or goes back by itself | sees the versions, or waits for them |
-| KILL, or the machine is gone | the cordon and the taint with their annotations, perhaps a Job or the target | takes them over; waits for the Job that is there |
+| KILL, or the machine is gone | the cordon and the taint with their annotations, perhaps a Job, or the target and the versions of before | takes them over; waits for the Job that is there |
 
-`release` takes off the cordon and the taint of an `<id>`, and nothing else: for the last step of a pipeline.
+`release` takes off the cordon and the taint of an `<id>`, and nothing else: for the last step of a pipeline. It knows them by the script's annotations, and refuses (2) a
+node that is no 2k8s-edge node.
 
 ## `convert.sh`
 
@@ -112,14 +117,15 @@ convert.sh status [--wait <seconds>]                                          at
 What to change on a Node is more than two commands, and is knowledge of 2k8s-edge, not of the caller:
 
 ```
-node.sh renew     --node <name> --file <copy>                                                  a new Node without a podCIDR
+node.sh renew     --node <name> --copy <namespace>/<ConfigMap>                                  a new Node without a podCIDR
 node.sh 2k8s-edge --node <name> [--labels <a=b,...>] [--taints <a=b:NoSchedule,...>]             the labels of the new side
 node.sh kubeedge  --node <name>                                                                 the labels of before
 ```
 
-- **`renew`**, for a drained node that KubeEdge still runs. It writes the Node to `--file`, deletes it if it is still that one (UID and resourceVersion),
-  waits until its ClusterObjectSync is gone for a second while there is no Node, and creates it with all else it had. Run again with the same file it goes on
-  where it stopped: the file is the only copy meanwhile. The old podCIDR is noted on the Node.
+- **`renew`**, for a drained node that KubeEdge still runs. It writes the Node to the ConfigMap, deletes it if it is still that one (UID and resourceVersion),
+  waits until its ClusterObjectSync is gone for a second while there is no Node, and creates it with all else it had. Then the
+  ConfigMap goes. Run again, on any machine, with or without a Node, it goes on where it stopped; a Node that edgecore has made in between is replaced too. The old
+  podCIDR is noted in a label that a kubelet cannot write: else a node could ask for the podCIDR of another.
 - **`2k8s-edge`** notes what the node lacks, and sets it: labels, taints, `capability.2you.io/edge-agent`, and `edge.2you.io/pod-cidr-pending` until `2k8s-hub` has given a podCIDR.
 - **`kubeedge`** takes off what was added, the conditions that nobody writes any more, and what only a 2k8s-edge node has. If the node has no podCIDR, it gets the noted one again.
 
