@@ -113,7 +113,7 @@ convert.sh status [--wait <seconds>]                                          at
 | The shell or ssh, after that | the unit goes on; `status` says how it ends |
 | The unit fails, or `--until` is reached | the side of before |
 | A reboot half way | the side of before; `status` says failed, and why |
-| The cluster was not told, as the caller is gone | the host is not Ready on the new side, so it goes back at `--until` |
+| The cluster was not told, as the caller is gone | the switch waits for the Node to be of the new side, so the host goes back at `--until` |
 
 ## `node.sh`: the Node around a conversion
 
@@ -138,8 +138,9 @@ node.sh kubeedge  --node <name>                                                 
 1. Once: 2k8s-edge beside KubeEdge, the build in `edge-artifacts`. DaemonSets of either side select their nodes by `capability.2you.io/edge-agent`.
 2. A bootstrap token for this node, valid as long as `--until`. `convert.sh check`.
 3. Cordon and drain, and take the pods of DaemonSets off with a `NoExecute` taint of the caller's. `node.sh renew`, if the node needs another podCIDR.
-4. `convert.sh start`. At the phase `stopped`, `join` or `ready`: `node.sh 2k8s-edge`. Before that `2k8s-hub` keeps the node's requests for certificates
-   waiting, and looks at them again [v], so the script need not wait for a call.
+4. `convert.sh start`. At the phase `stopped`, `join` or `ready`: `node.sh 2k8s-edge`. It may come after the new kubelet has written its version: a Node of KubeEdge has the labels
+   `node-role.kubernetes.io/edge` and `node-role.kubernetes.io/agent` from KubeEdge's kubelet [v]. Before it the kubelet gets its client certificate, which Kubernetes itself signs, but `2k8s-hub` keeps the requests for the serving ones
+   waiting, and looks at them again [v]. The switch ends only when the Node is of the new side too.
 5. `convert.sh status --wait` until it has ended. 0: uncordon. 3: `node.sh kubeedge`, then uncordon.
 6. `upgrade-node.sh` with the same versions for the host step and the label with the build.
 

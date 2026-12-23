@@ -187,12 +187,22 @@ has_stopped() { # the old side; or all has ended
     echo "$phase"
     [ "$phase" != prepare ]
 }
+late= # if set, begin tells the cluster 30 s after the new kubelet has written its version
+reports_other() {
+    reports=$(node .status.nodeInfo.kubeletVersion) || return 1
+    [ "$reports" != "$version_before" ]
+}
 # begin <2k8s-edge|kubeedge> <id> starts a switch, and tells the cluster.
 begin() {
-    to=$1
+    to=$1 version_before=$(node .status.nodeInfo.kubeletVersion)
     new_token
     ends_with 4 with_token start "$to" -f /root/join/values-sums --id "$2" --until "$(($(date +%s) + 900))"
     wait_for 600 has_stopped
+    if [ -n "$late" ]; then
+        wait_for 300 reports_other
+        sleep 30
+        ends_with 4 on_host "" status # it waits for this
+    fi
     node_sh 0 "$to"
 }
 # switch <2k8s-edge|kubeedge> <id> ["kill the hub"]
@@ -242,7 +252,8 @@ is_converted() {
     done
 }
 
-step "the conversion"
+step "the conversion, with a Node that is told late"
+late=yes
 switch 2k8s-edge there
 is_converted
 ends_with 0 sh deploy/scripts/upgrade-node.sh --node edge-1 --build test --kubelet "$kubelet_version" --kube-api "$version"
@@ -266,6 +277,7 @@ ends_with 0 sh deploy/scripts/upgrade-node.sh --node edge-1 --build runtime --ku
     --containerd "$own" --runc 1.0.0-test --drain --evict-daemonsets "$taint"
 [ "$(containerd_file "$edge")" = "/opt/2k8s-edge/containerd-$own/containerd" ] || fail "containerd is $(containerd_file "$edge")"
 switch kubeedge back
+late=
 is_kubeedge
 [ "$(containerd_file "$edge")" = /usr/local/bin/containerd ] || fail "after the way back, containerd is $(containerd_file "$edge")"
 sleep 45 # 2k8s-hub writes that a tunnel is gone after 30 s

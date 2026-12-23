@@ -25,6 +25,7 @@ const (
 	noted           = "edge.2you.io.node-restriction.kubernetes.io/pod-cidr"
 	seal            = "edge.2you.io.node-restriction.kubernetes.io/conversion"
 	conversion      = "edge.2you.io/conversion"
+	agentRole       = "node-role.kubernetes.io/agent"
 )
 
 var syncs = schema.GroupVersionResource{Group: "reliablesyncs.kubeedge.io", Version: "v1alpha1", Resource: "clusterobjectsyncs"}
@@ -254,6 +255,30 @@ func TestWayBackFails(t *testing.T) {
 	}
 }
 
+// TestNodeToldLate: the kubelet of the new side has written its version before node.sh comes.
+func TestNodeToldLate(t *testing.T) {
+	t.Parallel()
+	c := newKubeEdge(t)
+	version := func(v string) { c.edit(func(n *corev1.Node) { n.Status.NodeInfo.KubeletVersion = v }) }
+	c.edit(func(n *corev1.Node) { n.Labels[edgev1.LabelEdgeRole], n.Labels[agentRole] = "", "" }) // as KubeEdge does
+	old := c.node()
+	version("v1.34.2")
+	c.want(0, "", convert...)
+	n := c.node()
+	if n.Labels[edgev1.LabelEdgeAgent] != edgev1.EdgeAgent2k8sEdge || n.Labels[seal] == "" || len(n.Spec.Taints) != 4 {
+		t.Errorf("%+v", n)
+	}
+
+	version(kubeEdgeKubelet)
+	c.want(0, "", "kubeedge", "--node", "edge-1")
+	if n := c.node(); !maps.Equal(n.Labels, old.Labels) || !maps.Equal(n.Annotations, old.Annotations) || !equality.Semantic.DeepEqual(n.Spec, old.Spec) {
+		t.Errorf("got  %+v\nwant %+v", n, old)
+	}
+	// And edgecore has failed after that.
+	version("v1.34.2")
+	c.want(0, "", convert...)
+}
+
 // TestForgedRecord: what a node writes into its record takes nothing off it.
 func TestForgedRecord(t *testing.T) {
 	t.Parallel()
@@ -299,6 +324,9 @@ func TestNodeRefused(t *testing.T) {
 	}
 	c.edit(func(n *corev1.Node) { n.Status.NodeInfo.KubeletVersion = "v1.34.2" })
 	c.want(2, "KubeEdge does not run", convert...)
+	c.edit(func(n *corev1.Node) { n.Labels[edgev1.LabelEdgeRole] = "" }) // of an ingress node, or by 2k8s-hub
+	c.want(2, "KubeEdge does not run", convert...)
+	c.edit(func(n *corev1.Node) { n.Labels[agentRole] = "" })
 	c.edit(func(n *corev1.Node) { n.Labels[edgev1.LabelEdgeAgent] = edgev1.EdgeAgent2k8sEdge })
 	c.want(2, "was not converted", convert...)
 	c.want(2, "was not converted", "kubeedge", "--node", "edge-1")

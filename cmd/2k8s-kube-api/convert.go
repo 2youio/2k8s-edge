@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -51,7 +52,8 @@ func fetch(ctx context.Context, args []string) error {
 	return agent.Download(ctx, *dir, string(sums), agent.NewReleases(nil, base), v)
 }
 
-// checkReady reports whether a Node is Ready with a kubelet version that matches a pattern.
+// checkReady reports whether a Node is Ready with a kubelet version that matches a pattern, and
+// node.sh has made it one of that kubelet's side: a switch must not end before.
 func checkReady(n *corev1.Node, pattern string) error {
 	v := n.Status.NodeInfo.KubeletVersion
 	switch ok, err := path.Match(pattern, v); {
@@ -59,6 +61,10 @@ func checkReady(n *corev1.Node, pattern string) error {
 		return refused("--ready-as: " + err.Error())
 	case !ok:
 		return fmt.Errorf("the Node still reports the kubelet %s", v)
+	case nodes.IsKubeEdge(n) && nodes.IsEdge(n):
+		return errors.New("the Node is still one of 2k8s-edge: node.sh kubeedge has not run")
+	case !nodes.IsKubeEdge(n) && !nodes.IsEdge(n):
+		return errors.New("the Node is not one of 2k8s-edge yet: node.sh 2k8s-edge has not run")
 	case !nodes.IsReady(n):
 		if c := nodes.Condition(n, corev1.NodeReady); c != nil {
 			return fmt.Errorf("the Node is not Ready: %s", c.Message)

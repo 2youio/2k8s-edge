@@ -95,6 +95,9 @@ is_gone() { case $err in *'(NotFound)'*) return 0 ;; esac; return 1; }
 all() { printf '%s\n' "$node" | sed -n "s/^$1=//p"; }
 v() { all "$1" | sed -n '1{s/^"\(.*\)"$/\1/;s/\\\(["\\]\)/\1/g;p;}'; }
 is_kubeedge() { case $(v kubelet) in *-kubeedge-*) return 0 ;; esac; return 1; }
+# was_kubeedge: the new kubelet may have written its version already. KubeEdge gives its nodes both roles, which a
+# kubelet cannot write; ingress nodes may have the first, and nodes that have joined as 2k8s-edge have only that.
+was_kubeedge() { all label | has node-role.kubernetes.io/edge && all label | has node-role.kubernetes.io/agent; }
 
 look() {
     if ! read_node; then
@@ -390,7 +393,7 @@ renew)
     ;;
 2k8s-edge)
     look
-    is_kubeedge || [ -n "$(v seal)$(v agent)" ] || refuse "KubeEdge does not run $name"
+    is_kubeedge || [ -n "$(v seal)$(v agent)" ] || was_kubeedge || refuse "KubeEdge does not run $name, and the Node has not the roles edge and agent of its nodes"
     if [ "$(v agent)" = 2k8s-edge ] && [ -z "$(seal)" ]; then refuse "$name was not converted: it joined as a 2k8s-edge node"; fi
     change become_2k8s_edge
     ;;

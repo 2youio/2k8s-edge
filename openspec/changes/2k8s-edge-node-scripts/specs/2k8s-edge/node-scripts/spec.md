@@ -84,6 +84,10 @@ everything and try the hub before edgecore stops. If the node does not come up i
 A script SHALL set on a Node what the side of its host needs, take it off again on the way back, and, if asked to, put a Node without a podCIDR in the
 place of the old one. It SHALL keep the old Node in a ConfigMap from before it is deleted until the new one is there.
 
+#### Scenario: The Node is told late
+- **WHEN** the kubelet of the new side has already written its version when the script is called, on the way there or back
+- **THEN** the script does the same as before that, and the host has waited for it
+
 #### Scenario: Killed between the two
 - **WHEN** the script is killed after it has deleted the Node, and run again on another machine
 - **THEN** the Node is there again with its labels, annotations and taints

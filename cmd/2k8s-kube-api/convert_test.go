@@ -10,6 +10,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	edgev1 "github.com/2youio/2k8s-edge/api/edge/v1alpha1"
 	"github.com/2youio/2k8s-edge/internal/tunnel/tunneltest"
 )
 
@@ -34,8 +35,8 @@ func TestCheckReady(t *testing.T) {
 	e.join()
 	local := append(e.checkArgs(), "-wait-for-node", "-listen", e.arg("-listen"), "-pki-dir", e.arg("-pki-dir"))
 	direct := append(e.checkArgs(), "-wait-for-node", "-direct", "-apiserver-ca", e.arg("-apiserver-ca"))
-	node := func(version string, ready corev1.ConditionStatus) {
-		e.api.Put(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "edge-1"}, Status: corev1.NodeStatus{
+	node := func(version, agent string, ready corev1.ConditionStatus) {
+		e.api.Put(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "edge-1", Labels: map[string]string{edgev1.LabelEdgeAgent: agent}}, Status: corev1.NodeStatus{
 			NodeInfo:   corev1.NodeSystemInfo{KubeletVersion: version},
 			Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: ready, Message: "no CNI config"}}}})
 	}
@@ -47,18 +48,23 @@ func TestCheckReady(t *testing.T) {
 		}
 	}
 	const old, pattern = "v1.33.0-kubeedge-v1.20.0", "*-kubeedge-*"
-	node("v1.34.2", corev1.ConditionTrue)
+	const ours = edgev1.EdgeAgent2k8sEdge
+	node("v1.34.2", ours, corev1.ConditionTrue)
 	check(direct, "3s", pattern, "still reports the kubelet v1.34.2")
-	node(old, corev1.ConditionFalse)
+	node(old, ours, corev1.ConditionTrue)
+	check(direct, "3s", pattern, "node.sh kubeedge has not run")
+	node(old, "", corev1.ConditionFalse)
 	check(direct, "3s", pattern, "not Ready: no CNI config")
-	node(old, corev1.ConditionTrue)
+	node(old, "", corev1.ConditionTrue)
 	check(direct, "10s", pattern, "")
 	check(direct, "10s", "[", "syntax error")
 	check(e.checkArgs(), "3s", pattern, "need --wait-for-node")
 
 	e.start()
 	check(local, "3s", "v1.34.2", "still reports the kubelet "+old)
-	node("v1.34.2", corev1.ConditionTrue)
+	node("v1.34.2", "", corev1.ConditionTrue)
+	check(local, "3s", "v1.34.2", "node.sh 2k8s-edge has not run")
+	node("v1.34.2", ours, corev1.ConditionTrue)
 	check(local, "10s", "v1.34.2", "")
 }
 
