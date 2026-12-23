@@ -4,6 +4,11 @@
 releases=$name-releases
 releases_url=https://$releases
 
+fetch() { # <url> <sum> <file>
+    curl -fsSL --proto '=https' --retry 5 -o "$3" "$1"
+    echo "$2  $3" | sha256sum -c - >/dev/null
+}
+
 # add_release <tag> <name>-<version> <file> [.tar.gz] puts a file into a release, and prints its sum.
 add_release() {
     mkdir -p "$work/releases/$1"
@@ -47,6 +52,16 @@ END
         docker cp -q "$work/releases.crt" "$host:/etc/ssl/certs/$releases.pem"
         wait_for 30 docker exec "$host" curl -sS -o /dev/null --cacert "/etc/ssl/certs/$releases.pem" "$releases_url/"
     done
+}
+
+# cut_power <container> ends all of it at once, and starts it again. A kill alone ends init first, and the node
+# agent may still note that systemd does not answer.
+cut_power() {
+    docker kill -s STOP "$1" >/dev/null
+    docker exec "$1" sh -c 'kill -KILL -1'
+    docker kill "$1" >/dev/null
+    docker start "$1" >/dev/null
+    sleep 10 # for cgroup.service
 }
 
 node() { kubectl get node edge-1 -o "jsonpath={$1}"; }

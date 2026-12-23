@@ -14,10 +14,6 @@ new_runc=1.5.3 new_runc_sum=50dcc0b257d724fe07f3852c2dda52340223f038227c7572644e
 no_start=2.3.7 bad_runc=1.5.2 # made here, and good for nothing
 busybox=docker.io/library/busybox:1.37
 
-fetch() { # <url> <sum> <file>
-    curl -fsSL --proto '=https' --retry 5 -o "$3" "$1"
-    echo "$2  $3" | sha256sum -c - >/dev/null
-}
 fetch_containerd() { # <name>-<version> <sum> <file>
     fetch "https://github.com/containerd/containerd/releases/download/v${1##*-}/$1-linux-$arch.tar.gz" "$2" "$3"
 }
@@ -277,9 +273,7 @@ remember
 for n in $both; do target "$n" again $new $new_runc; done
 switches() { on edge-3 test -e "$dropin"; }
 wait_for 600 switches
-docker kill "$edge-3" >/dev/null
-docker start "$edge-3" >/dev/null
-sleep 10 # for cgroup.service
+cut_power "$edge-3"
 for n in $both; do runs_new "$n"; done
 well
 sleep 40
