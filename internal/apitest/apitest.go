@@ -84,6 +84,7 @@ var resources = []resource{
 	{gvr("discovery.k8s.io", "v1", "endpointslices"), "EndpointSlice", true},
 	{gvr("authentication.k8s.io", "v1", "tokenreviews"), "TokenReview", false},
 	{gvr("apps", "v1", "deployments"), "Deployment", true},
+	{gvr("apps", "v1", "daemonsets"), "DaemonSet", true},
 	{Jobs, "Job", true},
 	{gvr("rbac.authorization.k8s.io", "v1", "clusterrolebindings"), "ClusterRoleBinding", false},
 	{gvr("rbac.authorization.k8s.io", "v1", "rolebindings"), "RoleBinding", true},
@@ -91,6 +92,7 @@ var resources = []resource{
 	{gvr("admissionregistration.k8s.io", "v1", "mutatingwebhookconfigurations"), "MutatingWebhookConfiguration", false},
 	{gvr("apiregistration.k8s.io", "v1", "apiservices"), "APIService", false},
 	{gvr("apiextensions.k8s.io", "v1", "customresourcedefinitions"), "CustomResourceDefinition", false},
+	{gvr("policy", "v1", "poddisruptionbudgets"), "PodDisruptionBudget", true},
 	{gvr("scheduling.k8s.io", "v1", "priorityclasses"), "PriorityClass", false},
 	{gvr("authorization.k8s.io", "v1", "selfsubjectaccessreviews"), "SelfSubjectAccessReview", false},
 	{CSRs, "CertificateSigningRequest", false},
@@ -140,10 +142,10 @@ func (s *Server) admit(res resource, req Request, obj, old *unstructured.Unstruc
 		Get: func(res schema.GroupVersionResource, namespace, name string) *unstructured.Unstructured {
 			return s.objs[res][namespace+"/"+name]
 		}})
-	if err != nil {
+	if _, ok := errors.AsType[*apierrors.StatusError](err); err != nil && !ok {
 		return apierrors.NewForbidden(res.GroupResource(), req.Name, err)
 	}
-	return nil
+	return err
 }
 
 type event struct {
@@ -159,7 +161,8 @@ type Server struct {
 	Users map[string]authnv1.UserInfo
 	// Authorize, if set, may refuse requests for resources. Set it before use, or in Change.
 	Authorize func(Request) bool
-	// Admit, if set, may refuse writes that are authorized. Set it before use, or in Change.
+	// Admit, if set, may refuse writes that are authorized: as forbidden, or with the StatusError that
+	// it returns. Set it before use, or in Change.
 	Admit func(Write) error
 
 	mu       sync.Mutex
@@ -228,6 +231,47 @@ func (s *Server) Get(res schema.GroupVersionResource, namespace, name string, ob
 	}
 	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(u.Object, obj); err != nil {
 		panic(err)
+	}
+	return true
+}
+
+// List reads all objects of a resource.
+func List[T any](s *Server, res schema.GroupVersionResource) []T {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []T
+	for _, k := range slices.Sorted(maps.Keys(s.objs[res])) {
+		obj := new(T)
+		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(s.objs[res][k].Object, obj); err != nil {
+			panic(err)
+		}
+		out = append(out, *obj)
+	}
+	return out
+}
+
+// Edit changes an object that is there, between two requests of others; it reports whether it is there.
+func Edit[T any](s *Server, res schema.GroupVersionResource, namespace, name string, f func(*T)) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	u := s.objs[res][namespace+"/"+name]
+	if u == nil {
+		return false
+	}
+	obj := new(T)
+	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(u.Object, obj); err != nil {
+		panic(err)
+	}
+	f(obj)
+	m, err := runtime.DefaultUnstructuredConverter.ToUnstructured(obj)
+	if err != nil {
+		panic(err)
+	}
+	next := &unstructured.Unstructured{Object: m}
+	next.SetGroupVersionKind(u.GroupVersionKind())
+	next.SetResourceVersion(u.GetResourceVersion())
+	if !equality.Semantic.DeepEqual(u.Object, next.Object) {
+		s.store(res, next)
 	}
 	return true
 }
@@ -368,6 +412,10 @@ func (s *Server) discovery(w http.ResponseWriter, r *http.Request) {
 		version.Kind = "APIResourceList"
 		l := metav1.APIResourceList{TypeMeta: version, GroupVersion: strings.TrimPrefix(strings.TrimPrefix(path, "/apis/"), "/api/")}
 		for _, r := range served {
+			if r.GroupVersionResource == Pods && l.GroupVersion == "v1" { // kubectl drain looks for it
+				l.APIResources = append(l.APIResources, metav1.APIResource{Name: "pods/eviction", Kind: "Eviction", Namespaced: true,
+					Group: "policy", Version: "v1", Verbs: metav1.Verbs{"create"}})
+			}
 			if r.GroupVersion().String() == l.GroupVersion {
 				l.APIResources = append(l.APIResources, metav1.APIResource{Name: r.Resource, Kind: r.kind, Namespaced: r.namespaced,
 					Verbs: metav1.Verbs{"get", "list", "watch", "create", "update", "patch", "delete"}})
