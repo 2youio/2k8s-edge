@@ -1,7 +1,7 @@
 # Conformance results
 
 The Kubernetes project marks the tests that every cluster must pass with `[Conformance]`. Here are the results of
-all of them with every test pod on 2k8s-edge nodes.
+all of them with [the test pods](#where-the-test-pods-ran) on 2k8s-edge nodes.
 
 | | Kubernetes 1.34.11 | Kubernetes 1.37.0 |
 |---|---|---|
@@ -26,6 +26,29 @@ This is not the Certified Kubernetes mark, which is given to whole distributions
 - The runner takes the taint `node-role.kubernetes.io/edge` off for the run, as the tests' pods do not tolerate it.
 
 To run them again, start the workflow `conformance`, or see [tests/conformance](../tests/conformance/README.md).
+
+## Where the test pods ran
+
+On the two edge nodes, and none on the control plane node:
+
+| Pods, 26.12.0-rc1 | edge-1 | edge-2 | Other nodes |
+|---|---|---|---|
+| 1.34, with the defaults | 240 | 243 | 0 |
+| 1.34, `autonomySeconds: 300` | 246 | 244 | 0 |
+| 1.34, tests that run one at a time | 187 | 176 | 0 |
+| 1.37, with the defaults | 258 | 269 | 0 |
+| 1.37, `autonomySeconds: 300` | 265 | 257 | 0 |
+| 1.37, tests that run one at a time | 178 | 185 | 0 |
+
+The runner puts a taint on every node that is not under test, and watches that it stays. It also records the node of each
+test pod: `podsByNode` in `run.json`, and `elsewhere` for pods on nodes that are not under test, which no run has.
+
+Not in these numbers:
+
+- the suite itself, one pod on the control plane node: it is a client of the API;
+- pods that a test makes in a namespace that is not its own, such as `kube-system`.
+
+Some tests only use the API and start no pod, such as those of FlowSchemas. They say little about an edge node.
 
 ## Why tests fail
 
