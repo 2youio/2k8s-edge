@@ -546,4 +546,10 @@ func TestJoinAgainEndsAChange(t *testing.T) {
 	if h.run("", append(h.args(), "RELEASES_URL=http://mirror.example")...) || !strings.Contains(h.lastOutput, "must start with https://") {
 		t.Errorf("a mirror without TLS: %s", h.lastOutput)
 	}
+	for _, url := range []string{"https://x/%zz", "https:///x", "https://x:port/", "https://x%41/"} {
+		if h.run("", append(h.args(), "RELEASES_URL="+url)...) || !strings.Contains(h.lastOutput, "not a URL") {
+			t.Errorf("%s: %s", url, h.lastOutput)
+		}
+	}
+	h.mustJoin("RELEASES_URL=https://[2001:db8::1]:8443/a%20b/c")
 }

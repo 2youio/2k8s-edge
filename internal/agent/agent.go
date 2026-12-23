@@ -13,7 +13,6 @@ import (
 	"io/fs"
 	"maps"
 	"os"
-	"path/filepath"
 	"regexp"
 	"time"
 
@@ -129,7 +128,7 @@ const (
 
 // Run reconciles at the start, on each wake-up and every Interval, until ctx ends.
 func (a *Agent) Run(ctx context.Context, wake <-chan struct{}) error {
-	removeAll(ctx, tempFiles(filepath.Dir(a.linkPath(Kubelet)))) // of a process killed in a download
+	a.removeTemp(ctx)
 	for {
 		if err := a.Reconcile(ctx); err != nil && ctx.Err() == nil {
 			log.FromContext(ctx).Error(err, "node agent")

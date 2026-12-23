@@ -151,6 +151,9 @@ join() {
     case $NODE_NAME in localhost | kubernetes) die "NODE_NAME: $NODE_NAME is another server's name" ;; esac
     case $HUB_URL in wss://?*) ;; *) die "HUB_URL must start with wss://" ;; esac
     case $RELEASES_URL in *@*) die "RELEASES_URL must have no user" ;; '' | https://?*) ;; *) die "RELEASES_URL must start with https://" ;; esac
+    # What 2k8s-kube-api would not start with.
+    [ -z "$RELEASES_URL" ] || echo "$RELEASES_URL" | grep -Eq '^https://([A-Za-z0-9._-]+|\[[0-9A-Fa-f:]+\])(:[0-9]+)?(/([^%]|%[0-9A-Fa-f]{2})*)?$' ||
+        die "RELEASES_URL is not a URL"
     is_pem "$HUB_CA" || die "HUB_CA: no certificate in $HUB_CA"
     is_pem "$CLUSTER_CA" || die "CLUSTER_CA: no certificate in $CLUSTER_CA"
     CLIENT_CA=${CLIENT_CA:-$CLUSTER_CA}

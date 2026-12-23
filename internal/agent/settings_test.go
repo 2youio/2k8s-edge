@@ -360,6 +360,74 @@ func TestSettingsHidden(t *testing.T) {
 	}
 }
 
+// TestFailureWhileHidden: what is hidden does not end the tries, nor keep a failure that is gone.
+func TestFailureWhileHidden(t *testing.T) {
+	h := newJoinedHost(t)
+	h.works = func(env string) bool { return !strings.Contains(env, "bad") }
+	h.c = interceptor.NewClient(h.c, interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+		if key.Name == "extension-apiserver-authentication" {
+			return apierrors.NewForbidden(corev1.Resource("configmaps"), key.Name, errors.New("no right"))
+		}
+		return c.Get(ctx, key, obj, opts...)
+	}})
+	h.set(map[string]string{"pod-signer": "bad"})
+	h.settle()
+	h.condition(edgev1.ReasonConfigRolledBack, "")
+	h.set(map[string]string{"pod-signer": "good"})
+	h.settle()
+	if h.env() != joinEnv {
+		t.Errorf("tried again at once:\n%s", h.env())
+	}
+	h.clk.Step(filesRetry)
+	h.settle()
+	h.condition(edgev1.ReasonCurrent, "")
+	if !strings.Contains(h.env(), "POD_SIGNER=good\n") || h.annotation() != "" {
+		t.Errorf("annotation %q, node.env\n%s", h.annotation(), h.env())
+	}
+
+	h.set(map[string]string{"pod-signer": "bad-again"})
+	h.settle()
+	h.condition(edgev1.ReasonConfigRolledBack, "")
+	h.set(map[string]string{"pod-signer": "good"})
+	h.settle()
+	h.condition(edgev1.ReasonCurrent, "")
+}
+
+// TestDamagedCA: the parser leaves such a block out, and the node would count as one that has the new CA.
+func TestDamagedCA(t *testing.T) {
+	ca := string(tunneltest.NewCA(t, "new").PEM)
+	for name, damaged := range map[string]string{
+		"no end":     ca[:len(ca)/2],
+		"bad base64": strings.Replace(ca, "MII", "M!I", 1),
+		"no begin":   ca[strings.Index(ca, "\n")+1:],
+	} {
+		h := newJoinedHost(t)
+		h.publish(ConfigNamespace, "kube-root-ca.crt", map[string]string{"ca.crt": h.ca + damaged})
+		h.settle()
+		h.condition(edgev1.ReasonConfigInvalid, "can be read")
+		if b, _ := os.ReadFile(h.cas.Cluster); string(b) != h.ca || h.annotation() != "" || len(h.tried) > 0 {
+			t.Errorf("%s: annotation %q, tried %v, file\n%s", name, h.annotation(), h.tried, b)
+		}
+	}
+}
+
+func TestTempFilesRemoved(t *testing.T) {
+	h := newJoinedHost(t)
+	var left []string
+	for _, dir := range []string{filepath.Join(h.dir, "bin"), filepath.Join(h.dir, "etc"), filepath.Dir(h.cas.Hub)} {
+		left = append(left, h.write(filepath.Join(dir, ".tmp-1"), "secret"))
+	}
+	h.agent().removeTemp(t.Context())
+	for _, f := range left {
+		if _, err := os.Stat(f); err == nil {
+			t.Errorf("%s is left", f)
+		}
+	}
+	if h.env() != joinEnv {
+		t.Error("node.env is gone")
+	}
+}
+
 // TestSettingsUndoneByTheTimer: 2k8s-kube-api does not start with them, or never says that it works.
 func TestSettingsUndoneByTheTimer(t *testing.T) {
 	h := newJoinedHost(t)

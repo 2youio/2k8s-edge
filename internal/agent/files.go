@@ -246,6 +246,21 @@ func (a *Agent) prune(ctx context.Context, c Component, keep string) {
 	removeAll(ctx, append(files, tempFiles(filepath.Dir(a.linkPath(c)))...))
 }
 
+// removeTemp removes what a killed process left where the agent writes, some of it with a proxy's password.
+func (a *Agent) removeTemp(ctx context.Context) {
+	unlock, err := a.lockState(ctx, &state{}) // a rollback may be writing
+	if err != nil {
+		log.FromContext(ctx).Info("temporary files left", "err", err)
+		return
+	}
+	defer unlock()
+	for _, path := range []string{a.linkPath(Kubelet), a.envPath(), a.CAs.Hub, a.CAs.Cluster, a.CAs.Client} {
+		if path != "" {
+			removeAll(ctx, tempFiles(filepath.Dir(path)))
+		}
+	}
+}
+
 // tempFiles are what interrupted writes left in a directory.
 func tempFiles(dir string) []string {
 	files, _ := filepath.Glob(filepath.Join(dir, atomicfile.TempPrefix+"*"))

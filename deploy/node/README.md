@@ -93,7 +93,8 @@ kubectl -n 2k8s-edge patch configmap node-settings --type merge -p '{"data":{"hu
   says why, and the node tries it again every 2 minutes. The rest is applied.
 - **Then** `2k8s-kube-api` restarts, which ends the node's `exec` and `logs -f`; so it does when the hubs renew their CA. If
   the node then does not reach the apiserver, all go back, and it tries again after 6 hours, then 12 and so on, or once
-  something in the cluster's settings changes.
+  something in the cluster's settings changes. While the cluster's manifests do not let nodes read all of these ConfigMaps, only
+  after that time.
 - **A missing key** changes nothing: to take a value back, set the old one, or `""` for the default of the last two.
 - **`pod-signer`** must be the `--pod-signer` of `2k8s-hub`, and nothing tries it. It counts from the next certificate
   on: a wrong one shows only when pods no longer trust the API, as the present certificate has expired.

@@ -94,9 +94,11 @@ func (a *Agent) applySettings(ctx context.Context, n *corev1.Node, st *state) (d
 			now[path] = b
 		}
 	}
-	// What is hidden may be all that differs from the set that failed.
-	waits := st.SettingsFailure.waits(p.digest, a.Clock.Now()) || p.hidden && st.SettingsFailure != nil
-	if len(now) > 0 && !waits {
+	failed := p.digest
+	if p.hidden && st.SettingsFailure != nil { // that may be all that differs from the set that failed
+		failed = st.SettingsFailure.Digest
+	}
+	if len(now) > 0 && !st.SettingsFailure.waits(failed, a.Clock.Now()) {
 		if err := a.try(ctx, &p, env, now); err != nil {
 			return "", nil, err
 		}
@@ -111,14 +113,17 @@ func (a *Agent) applySettings(ctx context.Context, n *corev1.Node, st *state) (d
 	if len(p.problems) > 0 {
 		return "", &verdict{edgev1.ReasonConfigInvalid, "of the cluster's settings, these are not applied here: " + strings.Join(p.problems, "; ")}, nil
 	}
-	if len(now) > 0 || p.hidden {
+	if len(now) > 0 {
 		return "", nil, nil
 	}
 	if st.SettingsFailure != nil {
 		st.SettingsFailure = nil
-		return p.digest, nil, a.saveState(st)
+		err = a.saveState(st)
 	}
-	return p.digest, nil, nil
+	if p.hidden {
+		return "", nil, err
+	}
+	return p.digest, nil, err
 }
 
 // try takes from now what does not work here, and adds why to the problems.
@@ -241,7 +246,7 @@ func (a *Agent) readCAs(ctx context.Context, p *published, version string) error
 		if data[f.key] == "" {
 			continue
 		}
-		if _, err := certutil.ParseCertsPEM([]byte(data[f.key])); err != nil {
+		if _, err := certSet([]byte(data[f.key])); err != nil {
 			p.problems = append(p.problems, fmt.Sprintf("ConfigMap %s/%s: %s: %v", f.namespace, f.name, f.key, err))
 			continue
 		}
@@ -312,11 +317,20 @@ func sameCerts(a, b []byte) bool {
 	return errA == nil && errB == nil && x.Equal(y)
 }
 
+// certSet refuses a bundle with a damaged block, which the parser would leave out without an error.
 func certSet(b []byte) (sets.Set[string], error) {
 	certs, err := certutil.ParseCertsPEM(b)
+	if err != nil {
+		return nil, err
+	}
+	for _, marker := range []string{"BEGIN CERTIFICATE", "END CERTIFICATE"} {
+		if n := bytes.Count(b, []byte(marker)); n != len(certs) {
+			return nil, fmt.Errorf("%d times %q, but %d certificates can be read", n, marker, len(certs))
+		}
+	}
 	set := sets.New[string]()
 	for _, c := range certs {
 		set.Insert(string(c.Raw))
 	}
-	return set, err
+	return set, nil
 }
