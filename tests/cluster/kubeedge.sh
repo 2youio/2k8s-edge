@@ -125,14 +125,9 @@ is_kubeedge() {
 is_kubeedge
 
 step "a conversion of a wrong build"
-docker cp -q "$edge:/usr/bin/kubelet" "$work/kubelet"
-kubelet_version=$(on_edge /usr/bin/kubelet --version | sed 's/.* //')
 join_files
 cp deploy/kubeedge/convert.sh "$work/join/" # it finds the files of node/ in its own directory too
-{
-    add_release "kubelet-$kubelet_version" "kubelet-$kubelet_version" "$work/kubelet"
-    add_release "v$version" "2k8s-kube-api-$version" "dist/2k8s-kube-api-$version-linux-$arch"
-} >"$work/join/sums"
+add_current >"$work/join/sums"
 sed '/  kubelet-/s/^......../00000000/' "$work/join/sums" >"$work/join/sums-broken"
 serve_releases "$edge"
 kubectl -n 2k8s-edge create configmap edge-artifacts --from-file=test="$work/join/sums"
@@ -251,9 +246,26 @@ is_converted
 ends_with 0 sh deploy/scripts/upgrade-node.sh --node edge-1 --build test --kubelet "$kubelet_version" --kube-api "$version"
 [ "$(node '.metadata.labels.2you\.io/version')" = test ] || fail "edge-1 has not the label of its build"
 
-step "the way back"
+step "the way back, with a containerd and a runc that the node agent has put there"
+# The host's own files as a release of the same version, so that it is a supported step whatever kind's image has.
+own=$(on_edge crictl version | sed -n 's/^RuntimeVersion: *v//p')
+mkdir "$work/bin"
+for file in containerd containerd-shim-runc-v2 ctr; do docker cp -q "$edge:/usr/local/bin/$file" "$work/bin/$file"; done
+tar -czf "$work/containerd.tar.gz" -C "$work" bin
+docker cp -q "$edge:$(on_edge sh -c 'command -v runc')" "$work/runc"
+{
+    cat "$work/join/sums"
+    add_release "containerd-$own" "containerd-$own" "$work/containerd.tar.gz" .tar.gz
+    add_release runc-1.0.0-test runc-1.0.0-test "$work/runc"
+} >"$work/sums-runtime"
+docker cp -q "$work/releases/." "$releases:/releases"
+kubectl -n 2k8s-edge patch configmap edge-artifacts --type merge -p "$(jq -n --rawfile sums "$work/sums-runtime" '{data: {runtime: $sums}}')"
+ends_with 0 sh deploy/scripts/upgrade-node.sh --node edge-1 --build runtime --kubelet "$kubelet_version" --kube-api "$version" \
+    --containerd "$own" --runc 1.0.0-test --drain --evict-daemonsets "$taint"
+[ "$(containerd_file "$edge")" = "/opt/2k8s-edge/containerd-$own/containerd" ] || fail "containerd is $(containerd_file "$edge")"
 switch kubeedge back
 is_kubeedge
+[ "$(containerd_file "$edge")" = /usr/local/bin/containerd ] || fail "after the way back, containerd is $(containerd_file "$edge")"
 
 step "once more"
 switch 2k8s-edge again

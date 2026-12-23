@@ -1,16 +1,29 @@
 # shellcheck shell=sh disable=SC2154 # the variables are run.sh's
-# Read by kubeedge.sh and upgrade.sh: serves binaries as a release, for there may be none yet.
+# Read by containerd.sh, kubeedge.sh and upgrade.sh: serves binaries as a release, for there may be none yet.
 
 releases=$name-releases
 releases_url=https://$releases
 
-# add_release <tag> <name>-<version> <file> puts a binary into a release, and prints its sum.
+# add_release <tag> <name>-<version> <file> [.tar.gz] puts a file into a release, and prints its sum.
 add_release() {
     mkdir -p "$work/releases/$1"
-    cp "$3" "$work/releases/$1/$2-linux-$arch"
-    chmod 644 "$work/releases/$1/$2-linux-$arch" # nginx reads it as another user
-    (cd "$work/releases/$1" && sha256sum "$2-linux-$arch")
+    file=$2-linux-$arch${4:-}
+    cp "$3" "$work/releases/$1/$file"
+    chmod 644 "$work/releases/$1/$file" # nginx reads it as another user
+    (cd "$work/releases/$1" && sha256sum "$file")
 }
+
+# add_current adds what edge-1 has already, and sets kubelet_version.
+add_current() {
+    docker cp -q "$edge:/usr/bin/kubelet" "$work/kubelet"
+    kubelet_version=$(on_edge /usr/bin/kubelet --version | sed 's/.* //')
+    add_release "kubelet-$kubelet_version" "kubelet-$kubelet_version" "$work/kubelet"
+    add_release "v$version" "2k8s-kube-api-$version" "dist/2k8s-kube-api-$version-linux-$arch"
+}
+
+# containerd_file <container>: what its containerd runs from.
+# shellcheck disable=SC2016 # for the shell of the host
+containerd_file() { docker exec "$1" sh -c 'readlink "/proc/$(systemctl show -p MainPID --value containerd)/exe"'; }
 
 # serve_releases <container>... serves them to the edge, with a certificate that these hosts trust.
 serve_releases() {

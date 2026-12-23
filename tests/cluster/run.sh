@@ -7,7 +7,7 @@ cd "$(dirname "$0")/../.."
 here=tests/cluster
 
 usage() {
-    echo "usage: $here/run.sh [--keep] [--sites] [--with conformance|hubs|kubeedge|upgrade] kind|k3s|microk8s <Kubernetes minor version, such as 1.37>" >&2
+    echo "usage: $here/run.sh [--keep] [--sites] [--with conformance|containerd|hubs|kubeedge|upgrade] kind|k3s|microk8s <Kubernetes minor version, such as 1.37>" >&2
     echo "       $here/run.sh clean" >&2
     exit 2
 }
@@ -20,7 +20,7 @@ while :; do
     --keep) keep=yes ;;
     --sites) sites=yes ;; # two more edge nodes
     --with) # another test, in a file of its own
-        case ${2:-} in conformance | hubs | kubeedge | upgrade) with=$2 ;; *) usage ;; esac
+        case ${2:-} in conformance | containerd | hubs | kubeedge | upgrade) with=$2 ;; *) usage ;; esac
         shift
         ;;
     *) break ;;
@@ -76,6 +76,7 @@ case $2 in
 esac
 [ "$with" != kubeedge ] || [ "$2" = 1.32 ] || usage
 [ "$with" != hubs ] || [ "$distribution" = kind ] || usage
+[ "$with" != containerd ] || [ "$distribution" = kind ] || usage
 [ -z "$with" ] || [ -z "$sites" ] || usage
 # site_status <site> <number>: it has so many nodes, all with a tunnel.
 site_status() { [ "$(kubectl get site "$1" -o 'jsonpath={.status.nodes} {.status.connectedTunnels}')" = "$2 $2" ]; }
@@ -449,6 +450,11 @@ kubectl get nodes -o wide
 if [ "$with" = conformance ]; then
     wait_for 180 kubectl -n 2k8s-edge wait --for=condition=edge.2you.io/PodAccess pod -l app.kubernetes.io/name=2k8s-hub --timeout=5s
     echo "=== ready for tests/conformance: $distribution $2"
+    exit
+fi
+if [ "$with" = containerd ]; then
+    # shellcheck source=tests/cluster/containerd.sh
+    . "$here/containerd.sh"
     exit
 fi
 
