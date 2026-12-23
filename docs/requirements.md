@@ -133,6 +133,18 @@ taken over could claim a part of the range that no Node has yet. Where podCIDRs 
 - An HTTP connection to a pod is not encrypted between the hub and the pod, but for the tunnel: a hub that is taken over can read it. Webhooks and
   aggregated APIs use TLS, which the apiserver checks.
 
+### Limits of this way
+
+None of what could lift them is built or planned.
+
+| Limit | Why | What could be done |
+|---|---|---|
+| Only what the control plane's hosts dial goes through the hub: ordinary pods of the core do not reach pods on edge nodes | the rule on the host catches what its own processes send | catch what pods send too, on every core node. Edge pods would then see the hub as their client, NetworkPolicies of the core might not apply as expected, and UDP needs more. It would make 2k8s-edge a part of the pod network, which it is not meant to be |
+| No pods on the host's network of an edge node | their address is the one that the node reports itself, and a node that was taken over could report one that the control plane uses | lead only addresses and ports that an administrator has approved |
+| A pod on a node without a tunnel cannot be called, and calls still go there until Kubernetes finds the node `NotReady` | nothing leads to the pod; the choice between endpoints is not the hub's | the first cannot be changed. The hub could mark such endpoints not ready as soon as the tunnel is gone, but only for clients on the core: in the node's own site the pods still work |
+
+Run webhooks and aggregated APIs of the whole cluster on the core, and none of this matters.
+
 ## The network of the core
 
 2k8s-edge does not connect pods of the core with pods of the edge, also not with `pod-ranges`. The CNI of the core must live with
