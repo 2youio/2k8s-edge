@@ -107,7 +107,7 @@ least. The network's DaemonSets, which tolerate the taint, run on through it.
 **The switch**
 
 1. All files are there and checked, containerd's as an archive of which only `containerd`, its shim and `ctr` are unpacked. It is upstream's dynamic one, which
-   needs glibc 2.34 [v]; the static one contains glibc, under the LGPL. An older host is refused, as the new containerd cannot read the config there.
+   needs glibc 2.34 [v]. An older host is refused, as the new containerd cannot read the config there.
 2. The state file has the previous version, or "the host's". Then the link and the drop-in, `daemon-reload`, a restart.
 3. Healthy means more than an open socket, as a broken `runc` would pass that: through the CRI the agent starts and removes one
    sandbox with the host's network, which needs containerd, the shim, `runc` and the pause image, but no CNI. The version that answers and the `PATH` of the
@@ -131,8 +131,9 @@ needs the core or a running containerd.
 link that is more than one try of 15 minutes. Each finished file stays, so the next try goes on; `--node-timeout` must allow for it.
 On the disk, two versions need about 180 MB.
 
-**runc** is linked with libseccomp, under the LGPL: who publishes it must publish that source too. Upstream does [v], so our release
-takes both. [?] It contains glibc too, whose source upstream does not publish: to be settled before the first tag of `runc`.
+**From where**: the releases of containerd and runc themselves. A mirror
+(`releases-url`) must have all, as `<tag>/<file>` like the kubelet: `containerd-<version>/…`, `runc-<version>/runc-<version>-linux-<arch>`. The sums still come only
+from `edge-artifacts`; `hack/runtime.sh` prints them, once it has checked containerd's attestation and runc's signatures.
 
 ### What can be used of the conversion
 

@@ -16,7 +16,7 @@ node that has no tunnel.
 
 ### Requirement: Versions come from GitHub releases and are checked
 `2k8s-kube-api` SHALL download the versions named in its Node's `edge.2you.io/target-version` from
-the GitHub releases of `2youio/2k8s-edge`, or an HTTPS mirror given by `--releases-url`. It SHALL install a binary only if it matches the SHA-256
+the GitHub releases of `2youio/2k8s-edge`, and of their own projects for containerd and runc, or an HTTPS mirror given by `--releases-url`. It SHALL install a binary only if it matches the SHA-256
 sum the cluster holds for the build in ConfigMap `2k8s-edge/edge-artifacts`.
 
 #### Scenario: Bad digest

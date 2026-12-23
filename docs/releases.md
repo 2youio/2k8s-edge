@@ -4,7 +4,8 @@
 |---|---|---|
 | `v<version>` | `release.yaml` | GitHub release with `2k8s-kube-api-<version>-linux-{amd64,arm64}`, `SHA256SUMS`, `2k8s-hub-image.txt`, `2k8s-edge-licenses-<version>.tar.gz` with the licenses of what is in the binaries, the packages `2k8s-edge-node_<version>_linux_{amd64,arm64}.{deb,rpm}` with `SHA256SUMS.packages`, the manifests that [install.md](install.md) names, and, an hour or so later, `conformance-<version>.tar.gz` with the results of the [conformance tests](conformance.md); image `ghcr.io/2youio/2k8s-hub:<version>` |
 | `kubelet-v<version>` | `kubelet.yaml` | GitHub release with the upstream kubelet as `kubelet-v<version>-linux-{amd64,arm64}`, unchanged and with its signature checked, `SHA256SUMS`, and the licenses of what is in it |
-| `containerd-<version>`, `runc-<version>` | `runtime.yaml` | the same of upstream's containerd, as `containerd-<version>-linux-{amd64,arm64}.tar.gz`, and of runc, as `runc-<version>-linux-{amd64,arm64}` with the source of the libraries in it that must have one |
+
+containerd and runc are not published here: [nodes get them from their own projects](#how-nodes-download).
 
 Versions are `<year>.<month>.<patch>`, such as 26.12.0; no part has a leading zero.
 
@@ -49,7 +50,9 @@ data:
 
 - The format is that of `sha256sum`: 64 lower-case hex digits, two spaces, the file name. An empty
   or other line, or a name that is there twice, makes the whole build invalid.
-- For a build that names containerd or runc, add the lines of their `SHA256SUMS`: they are optional.
+- For a build with another containerd or runc, add the lines that `hack/runtime.sh containerd-2.3.8 runc-1.5.3` prints. It downloads
+  both from their projects and checks who made them: containerd's build attestation, and runc's signatures by its maintainers. It needs `curl`,
+  `gpg` and `gh` with a login. Add the lines as printed: runc's file has another name in its release.
 - A build lists one version of each binary. What upgrades a cluster can take the versions from the
   file names: `--kubelet v1.34.2` and `--kube-api 26.12.0` here.
 - Add a build before the first node gets it, and keep the old one until no node needs
@@ -88,12 +91,20 @@ From then on the node keeps them, also when an upgrade names neither. `--contain
 
 ## How nodes download
 
-`2k8s-kube-api` downloads from `<releases-url>/<tag>/<file>`, directly and not through the tunnel.
+`2k8s-kube-api` downloads directly and not through the tunnel, by default from the releases on GitHub: of `2youio/2k8s-edge`, [`containerd/containerd`](https://github.com/containerd/containerd/releases)
+and [`opencontainers/runc`](https://github.com/opencontainers/runc/releases). A firewall must allow `github.com` and `release-assets.githubusercontent.com`, where GitHub redirects to.
 
-- The default is `https://github.com/2youio/2k8s-edge/releases/download`. A firewall must allow
-  `github.com` and `release-assets.githubusercontent.com`, where GitHub redirects to.
-- `releases-url` in the ConfigMap `2k8s-edge/node-settings` names a mirror with the same paths, for all nodes;
-  `RELEASES_URL` of a join does so for one until then. It must be HTTPS, with a certificate the host
+- `releases-url` in the ConfigMap `2k8s-edge/node-settings` names a mirror, for all nodes; `RELEASES_URL` of a join does so for one until then.
+  **Nodes then get everything from it**, as `<releases-url>/<tag>/<file>`, with the names that the sums have:
+
+  | File in the mirror | It is |
+  |---|---|
+  | `v26.12.0/2k8s-kube-api-26.12.0-linux-amd64` | that of the release |
+  | `kubelet-v1.34.2/kubelet-v1.34.2-linux-amd64` | that of the release |
+  | `containerd-2.3.8/containerd-2.3.8-linux-amd64.tar.gz` | that of containerd's release `v2.3.8` |
+  | `runc-1.5.3/runc-1.5.3-linux-amd64` | `runc.amd64` of runc's release `v1.5.3` |
+
+- A mirror must be HTTPS, with a certificate the host
   trusts, and give a `Content-Length`; with range requests, broken downloads are resumed. A drop-in of
   `2k8s-kube-api.service` with its own `--releases-url` wins.
 - `HTTPS_PROXY` and `NO_PROXY` are honoured; set them in the environment of `2k8s-kube-api.service`.

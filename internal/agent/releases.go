@@ -46,7 +46,7 @@ const (
 type Releases struct {
 	// Client reads the ConfigMap ArtifactsName.
 	Client client.Reader
-	// URL is where <tag>/<file> is found.
+	// URL is where <tag>/<file> is found: ReleasesURL, or a mirror that has all.
 	URL  *url.URL
 	Arch string
 	HTTP *http.Client
@@ -98,7 +98,21 @@ type permanent struct{ error }
 
 func (e permanent) Unwrap() error { return e.error }
 
-// file is the name of an artefact in its release and in the sums.
+// source is where an artefact is downloaded from: <URL>/<tag>/<file>, but containerd and runc from the releases of
+// their own projects if URL is the default.
+func (r *Releases) source(a Artifact) *url.URL {
+	if strings.TrimRight(r.URL.String(), "/") == ReleasesURL {
+		switch a.Component {
+		case Containerd:
+			return r.URL.ResolveReference(&url.URL{Path: "/containerd/containerd/releases/download/v" + a.Version + "/" + r.file(a)})
+		case Runc:
+			return r.URL.ResolveReference(&url.URL{Path: "/opencontainers/runc/releases/download/v" + a.Version + "/runc." + r.Arch})
+		}
+	}
+	return r.URL.JoinPath(tag(a), r.file(a))
+}
+
+// file is the name of an artefact in the sums, in this repository's releases and in a mirror.
 func (r *Releases) file(a Artifact) string {
 	name := fmt.Sprintf("%s-%s-linux-%s", a.Component, a.Version, r.Arch)
 	if a.Component == Containerd {
@@ -107,7 +121,7 @@ func (r *Releases) file(a Artifact) string {
 	return name
 }
 
-// tag is the release that holds an artefact: v0.9.0, kubelet-v1.34.2, or containerd-2.3.8.
+// tag is the release that holds an artefact, or its folder in a mirror: v0.9.0, kubelet-v1.34.2, or containerd-2.3.8.
 func tag(a Artifact) string {
 	if a.Component == KubeAPI {
 		return "v" + a.Version
@@ -168,7 +182,7 @@ func parseSums(s string) (map[string]string, error) {
 
 // Fetch implements Fetcher. What it returns goes on after an interruption where it stopped.
 func (r *Releases) Fetch(ctx context.Context, a Artifact) (io.ReadCloser, error) {
-	d := &download{ctx: ctx, r: r, url: r.URL.JoinPath(tag(a), r.file(a)), backoff: r.Backoff}
+	d := &download{ctx: ctx, r: r, url: r.source(a), backoff: r.Backoff}
 	if err := d.retry(d.open()); err != nil {
 		return nil, err
 	}

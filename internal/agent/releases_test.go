@@ -398,15 +398,44 @@ func TestParseReleasesURL(t *testing.T) {
 			t.Errorf("%s accepted: %v", s, u)
 		}
 	}
-	u, err := ParseReleasesURL(ReleasesURL)
-	if err != nil {
-		t.Fatal(err)
+}
+
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// TestSource: containerd and runc come from their own projects, unless there is a mirror.
+func TestSource(t *testing.T) {
+	const mirror = "https://mirror.example/x"
+	arts := []Artifact{{KubeAPI, "0.9.0"}, {Kubelet, "v1.34.2"}, {Containerd, "2.3.8"}, {Runc, "1.5.3"}}
+	defaults := []string{
+		ReleasesURL + "/v0.9.0/2k8s-kube-api-0.9.0-linux-arm64",
+		ReleasesURL + "/kubelet-v1.34.2/kubelet-v1.34.2-linux-arm64",
+		"https://github.com/containerd/containerd/releases/download/v2.3.8/containerd-2.3.8-linux-arm64.tar.gz",
+		"https://github.com/opencontainers/runc/releases/download/v1.5.3/runc.arm64",
 	}
-	r := NewReleases(nil, u)
-	r.Arch = "amd64"
-	a := Artifact{KubeAPI, "0.9.0"}
-	if got := r.URL.JoinPath(tag(a), r.file(a)).String(); got != ReleasesURL+"/v0.9.0/2k8s-kube-api-0.9.0-linux-amd64" {
-		t.Error(got)
+	for base, want := range map[string][]string{ReleasesURL: defaults, ReleasesURL + "/": defaults, mirror: {
+		mirror + "/v0.9.0/2k8s-kube-api-0.9.0-linux-arm64",
+		mirror + "/kubelet-v1.34.2/kubelet-v1.34.2-linux-arm64",
+		mirror + "/containerd-2.3.8/containerd-2.3.8-linux-arm64.tar.gz",
+		mirror + "/runc-1.5.3/runc-1.5.3-linux-arm64",
+	}} {
+		u, err := ParseReleasesURL(base)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := NewReleases(nil, u)
+		r.Arch = "arm64"
+		got := ""
+		r.HTTP.Transport = roundTrip(func(req *http.Request) (*http.Response, error) {
+			got = req.URL.String()
+			return &http.Response{StatusCode: http.StatusNotFound, Body: http.NoBody, Request: req}, nil
+		})
+		for i, a := range arts {
+			if _, err := r.Fetch(t.Context(), a); err == nil || got != want[i] {
+				t.Errorf("%s: %s, want %s", base, got, want[i])
+			}
+		}
 	}
 }
 

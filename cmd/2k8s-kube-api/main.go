@@ -92,7 +92,7 @@ func serve(ctx context.Context, args []string) error {
 		podListen     = fs.String("pod-listen", podaccess.DefaultListen, "where pods reach this API as kubernetes.default: a link-local IPv4 address of no other use, and a port; empty for not at all")
 		podSigner     = fs.String("pod-signer", "", "signer of the certificate for kubernetes.default, the same as 2k8s-hub's --pod-signer (default "+certv1.KubeletServingSignerName+")")
 		// Not a flag in the unit: the release before would not take an empty one, on the way back to it.
-		releasesURL = fs.String("releases-url", cmp.Or(os.Getenv(joinenv.ReleasesURL), agent.ReleasesURL), "https:// URL of the releases' files or a mirror, with <tag>/<file> below it")
+		releasesURL = fs.String("releases-url", cmp.Or(os.Getenv(joinenv.ReleasesURL), agent.ReleasesURL), "https:// URL of the releases' files, or of a mirror that has everything as <tag>/<file>, also containerd and runc")
 	)
 	if err := fs.Parse(args); err != nil {
 		return err

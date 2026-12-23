@@ -47,6 +47,13 @@ SHALL be refused, with the reason. The agent SHALL never end a process of a cont
 - **WHEN** the downloads and the new version would leave less than a tenth of the file system free
 - **THEN** the node fails with that reason before it downloads anything
 
+### Requirement: containerd and runc come from their own projects
+A node SHALL download containerd and runc from the GitHub releases of their own projects, or from the mirror if it has one.
+
+#### Scenario: A mirror
+- **WHEN** `releases-url` names a mirror
+- **THEN** the node downloads containerd and runc from there, and nothing from GitHub
+
 ### Requirement: A node always comes back with a containerd that works
 The node agent SHALL accept a new containerd only when it has started a pod sandbox. Otherwise, and after a power cut half way, it SHALL
 return to the previous one without the core.

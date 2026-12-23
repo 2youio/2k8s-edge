@@ -379,12 +379,13 @@ There is no artefact store of our own.
 | Manifests, `join.sh` and the scripts for one node; the same for a joining host as a deb and an rpm | GitHub release of `2youio/2k8s-edge` | version |
 | `2k8s-kube-api`, amd64 and arm64 | GitHub release of `2youio/2k8s-edge` for its version | version, and SHA-256 from the build |
 | `kubelet`, amd64 and arm64 | the upstream binary, unchanged, its signature checked by the release workflow, in a release `kubelet-<version>` of the same repository | the same |
+| `containerd` and `runc`, amd64 and arm64, if an upgrade names them | the GitHub releases of `containerd/containerd` and `opencontainers/runc`, no copies | the same |
 
 The workflows are there and have run once. That release candidate was withdrawn; only the kubelet's release is published.
 
 - **Edges download directly, not through the tunnel**: the hub lets edge streams reach only the apiserver (D2). A strict
   firewall must allow `github.com` and `release-assets.githubusercontent.com`, to which its downloads redirect [v: seen on another
-  repository's release]. `HTTPS_PROXY` and a mirror (`--releases-url`) are honoured.
+  repository's release]. `HTTPS_PROXY` and a mirror (`--releases-url`), which must have all of it, are honoured.
 - **The digest comes from the cluster, not from the release.** The cluster's administrator or installer writes the
   build's SHA-256 sums to ConfigMap `2k8s-edge/edge-artifacts`, one key per build (`docs/releases.md`). Whoever can change a release can then stop an
   upgrade, but cannot make a node run another binary.

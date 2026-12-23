@@ -40,7 +40,7 @@ upgrade-node.sh --node edge-0001 --build 2027.03 --kubelet v1.37.2 --kube-api 27
 |---|---|---|---|
 | 1 | Build all three parts? | 1 first, then 3, then 2 | 1 alone already ends the need to join again for a new unit |
 | 2 | Do settings and CAs reach all nodes at once, or in the order of an upgrade? | at once, as the kubelet's config does today; each node tries them first and goes back by itself | in order: slower and safer, but needs a revision in each upgrade |
-| 3 | Who publishes the containerd and runc that nodes download? | this repository's releases, unchanged from upstream and with the signatures checked, as for the kubelet | nodes load from upstream: no work with licenses, but other paths, also in each mirror |
+| 3 | Who publishes the containerd and runc that nodes download? | their own projects: nodes load from upstream's releases, or all from a mirror (changed on 2026-12-23) | copies in this repository's releases, as for the kubelet: more work, with licenses and the source of what is in `runc` |
 | 4 | Hosts whose containerd others use too, such as Docker | refused, with the reason | nothing better: a restart is not ours to decide there |
 
 ## Capabilities
@@ -60,7 +60,7 @@ upgrade-node.sh --node edge-0001 --build 2027.03 --kubelet v1.37.2 --kube-api 27
 - `api/edge/v1alpha1`: two optional versions. `deploy/scripts/upgrade-node.sh`: the options, and which nodes can get them.
 - `deploy/node/rbac.yaml`: nodes may read `node-settings` and the public CAs. The hub gets no new right.
 - `deploy/kubeedge/convert.sh`: a revert must first give containerd back to the host.
-- One more release workflow, for containerd and runc. Docs: `docs/releases.md`, `deploy/node/README.md`.
+- `hack/runtime.sh`: checks containerd's and runc's releases and prints their sums. Docs: `docs/releases.md`, `deploy/node/README.md`.
 
 ## Out of scope
 

@@ -13,13 +13,13 @@ Part 2 goes on after 2.1 only when its result has been looked at.
 
 - [x] 2.1 First, by hand in a throwaway cluster of CI: 1.7 to 2.3 and back, with pods that stayed. Back works; it restarts the pods started since
 - [x] 2.2 `join.sh reset` and `convert.sh revert` give the host its own containerd back
-- [x] 2.3 Release workflow: upstream's files with their signatures checked, sums, licenses, libseccomp's source
+- [x] 2.3 Nodes download from the releases of containerd and runc, or all from a mirror; `hack/runtime.sh` checks who made the files and prints the sums
 - [x] 2.4 The agent: refusals, switch, sandbox as the health check, rollback
 - [x] 2.5 `--containerd` and `--runc` of `upgrade-node.sh`, only with `--drain` and `--evict-daemonsets`; nodes with an older agent are refused
 - [ ] 2.6 Cluster test: a good version, one that does not start, a `runc` that does not work, a reboot half way, a revert to KubeEdge; from 1.7 and from 2.2. Written; CI has not run it
 - [ ] 2.7 Open checks, on real hosts: one with containerd of the distribution's package, without a config file, Ubuntu 22.04 and 26.04; Calico as the network; a power cut
   at other points than the one of the cluster test
-- [ ] 2.8 Before the first tag `runc-*`: the source of the glibc that is in upstream's binary
+- [x] 2.8 No copies of `runc` are published, so the source of what is in it is upstream's matter
 - [ ] 2.9 A conversion whose kubelet needs a newer containerd than the host has: refused before `edgecore` stops
 
 ## 3. Settings and CAs
