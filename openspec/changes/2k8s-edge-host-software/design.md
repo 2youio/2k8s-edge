@@ -155,7 +155,9 @@ The code itself stays in the script. It runs where no agent is.
 `/opt/2k8s-edge`. Else the host has no containerd at all. This belongs to the first commit of part 3, not to a later one.
 
 **A conversion** leaves containerd's version alone, as today. The next upgrade can name one. A conversion to a kubelet that needs a newer
-containerd than the host has should be refused before `edgecore` stops: not built, see "Limits".
+containerd than the host has is refused before `edgecore` stops: `2k8s-kube-api check --for-kubelet` asks containerd what it has. A kubelet
+since 1.26 needs CRI v1 (containerd 1.6), and one from 1.39 on the call `RuntimeConfig` (containerd 2.0) [v, sources of 1.32 to 1.38; for 1.39 what 1.38
+announces, and each release so far has put it off by one more].
 
 ## Nodes that cannot do it yet
 
@@ -180,7 +182,7 @@ upgrades**: one for `2k8s-kube-api`, one for containerd. Extra lines in the sums
 
 - A unit that a later release drops stays on the host, and a changed `[Install]` section has no effect.
 - A revert to KubeEdge from 2.x to a host's own 1.7 starts the pods again and leaves the shims without a container: no agent is there then.
-- That the kubelet of a conversion works with the host's containerd is not checked yet.
+- Only a conversion asks whether containerd is new enough for the kubelet. An upgrade to such a kubelet is rolled back after 5 minutes.
 - A link that is gone for 5 minutes just after an upgrade takes that release back, as nothing shows that the units work.
 
 ## Security

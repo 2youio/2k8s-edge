@@ -251,7 +251,7 @@ gather_new() {
     (
         set -e
         try "the values" "$files/values" sh "$files/join.sh" verify -f "$files/values"
-        try_hub
+        try_host "$KUBELET_VERSION"
         [ "$command" != check ] || plan_containerd # the switch makes its own
     )
     code=$?
@@ -644,17 +644,17 @@ try() { # <what fails> <file> <command> ...
     cat "$files/err" >&2
 }
 
-# try_hub tries the token, with edgecore still at work.
-try_hub() {
+# try_host tries the token, and whether containerd is new enough, with edgecore still at work.
+try_host() { # <kubelet version>
     hub_url=$(value HUB_URL "$files/values")
     try "this host cannot join" "$files/values" "$kube_api" check --hub-url="$hub_url" --hub-ca="$files/hub-ca.crt" \
-        --cert=/nonexistent --key=/nonexistent --bootstrap-token-file="$token_file"
+        --cert=/nonexistent --key=/nonexistent --bootstrap-token-file="$token_file" --for-kubelet="$1"
 }
 
 convert() { # <until> <kubelet version>
     is_active edgecore.service || die "edgecore does not run on this host"
     kube_api=$(value KUBE_API "$files/values")
-    try_hub
+    try_host "$2"
     plan_containerd
     save
     clean_new # what a switch that a reboot ended has left

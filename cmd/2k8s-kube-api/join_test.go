@@ -76,6 +76,7 @@ func TestCheck(t *testing.T) {
 	fails("certificate", flags("-hub-ca", otherCA, "-timeout", "300ms"))
 	fails("hub-url", []string{checkCommand})
 	fails("bogus", []string{checkCommand, "-bogus"})
+	fails(`"newest"`, flags("-for-kubelet", "newest"))
 
 	e.join()
 	if err := run(t.Context(), flags("-bootstrap-token-file", stale)); err != nil {

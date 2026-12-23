@@ -33,7 +33,7 @@ They are those of [join.sh](../node/README.md), with paths relative to the file.
 | Key | |
 |---|---|
 | `SUMS` | required: the sums of the build, as in `edge-artifacts`. Both binaries must be in it |
-| `KUBE_API` | the binary; not needed with the package, which has it |
+| `KUBE_API` | the binary, of the same release as `convert.sh`; not needed with the package, which has it |
 | `KUBELET` or `KUBELET_VERSION` | the binary, or the version to download, from `RELEASES_URL` if that is set |
 | `KUBELET_CONFIG` | the ConfigMap `kubelet-config`, if yours is another than that of the release |
 
@@ -75,7 +75,8 @@ is there. With a `2k8s-kube-api` of 26.12.0-rc0 on the host it does not wait for
 
 ### `convert.sh`
 
-The switch downloads the binaries, checks their sums, and tries the hub with the token, all while `edgecore` still runs. Then it stops the
+The switch downloads the binaries, checks their sums, tries the hub with the token, and refuses a containerd that is too old for the
+new kubelet, all while `edgecore` still runs. Then it stops the
 old side, starts the new one and waits until the node is `Ready`. If that fails, or the host reboots half way, the host runs
 the side of before again. `--until`, in seconds since 1970, is the end of all this and has 5 minutes for the way back in it: give a slow link more.
 `check` keeps the kubelet that it has downloaded, for `start`.
@@ -140,7 +141,10 @@ Node without one in the place of the old, with all else that it had, and `2k8s-h
 KubeEdge knows a site as a `NodeGroup`, 2k8s-edge by the labels `topology.2you.io/site` and
 `topology.kubernetes.io/zone`. While the cluster has a KubeEdge node, `2k8s-hub` keeps them the same: whichever
 of the two you change, the other follows; if both changed, the site's label wins. Nodes of both kinds are in the
-group, so all of a site see the same endpoints. `topologyEnabled` is set in every group with a site. A group that is
+group, so all of a site see the same endpoints, with these limits: `cloudcore` filters only those of a Service with
+the annotation `apps.kubeedge.io/service-topology: range-nodegroup`, and v1.23.1 its `EndpointSlice`s only once a node has asked
+for a custom resource; on a node of 2k8s-edge the `EndpointSlice`s have the whole site, the older `Endpoints` only the node's own.
+`topologyEnabled` is set in every group with a site. A group that is
 deleted while nodes are in its site is made again: take the label off the nodes. A node chosen by a group's
 `matchLabels` cannot be moved by its site label; an event says so.
 
@@ -162,6 +166,8 @@ From then on `2k8s-hub` leaves the `NodeGroup`s alone. Then delete `2k8s-edge-ku
   rules lead that port to it on the control plane's hosts. After about a hundred of them it would be one of `2k8s-hub`'s:
   10443 to 10450. Look at the ConfigMap before you install `2k8s-edge`, and now and then while KubeEdge is there.
 - The host needs systemd, containerd as `containerd.service`, and 600 MiB free in `/var/lib`.
+- A kubelet needs containerd 1.6 or later, and from 1.39 on 2.0, by what 1.38 announces. The conversion does not bring another
+  containerd: install one first, or convert to an older kubelet, and [upgrade both](../../docs/releases.md) then.
 - With `cgroupDriver` in the kubelet's config, containerd must have the same. If it has not, the switch changes
   `SystemdCgroup` in its config and restarts it, and the way back or a failure gives the old config back. A host is
   refused, before anything is changed there, when containerd has containers of others too, such as Docker's, or when

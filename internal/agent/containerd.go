@@ -16,8 +16,11 @@ import (
 
 	"golang.org/x/sys/unix"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	grpcstatus "google.golang.org/grpc/status"
 	"k8s.io/apimachinery/pkg/util/uuid"
+	utilversion "k8s.io/apimachinery/pkg/util/version"
 	cri "k8s.io/cri-api/pkg/apis/runtime/v1"
 )
 
@@ -169,6 +172,39 @@ func (h HostContainerd) Version(ctx context.Context) (version string, err error)
 		return err
 	})
 	return version, err
+}
+
+// needsRuntimeConfig is the first kubelet that does not start with a containerd without the CRI call RuntimeConfig,
+// by what kubelet 1.38 says in its metric cri_losing_support. Each release so far has put it off by one more.
+var needsRuntimeConfig = utilversion.MustParseGeneric("1.39")
+
+// Fits returns an error if a kubelet of a version does not start with this containerd.
+func (h HostContainerd) Fits(ctx context.Context, kubelet string) error {
+	v, err := utilversion.ParseGeneric(kubelet)
+	if err != nil {
+		return err
+	}
+	return h.call(ctx, criTimeout, func(ctx context.Context, c *grpc.ClientConn) error {
+		runtime := cri.NewRuntimeServiceClient(c)
+		r, err := runtime.Version(ctx, &cri.VersionRequest{})
+		if grpcstatus.Code(err) == codes.Unimplemented {
+			return fmt.Errorf("containerd has no CRI v1 for the kubelet %s: it is older than 1.6, or its plugin cri is off", kubelet)
+		}
+		if err != nil {
+			return fmt.Errorf("ask containerd for its version: %w", err)
+		}
+		if !v.AtLeast(needsRuntimeConfig) {
+			return nil
+		}
+		_, err = runtime.RuntimeConfig(ctx, &cri.RuntimeConfigRequest{})
+		if grpcstatus.Code(err) == codes.Unimplemented {
+			return fmt.Errorf("containerd %s is too old for the kubelet %s, which needs 2.0 or later", r.RuntimeVersion, kubelet)
+		}
+		if err != nil {
+			return fmt.Errorf("ask containerd for its config: %w", err)
+		}
+		return nil
+	})
 }
 
 // Pull implements ContainerRuntime.

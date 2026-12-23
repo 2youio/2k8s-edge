@@ -17,10 +17,12 @@ Part 2 goes on after 2.1 only when its result has been looked at.
 - [x] 2.4 The agent: refusals, switch, sandbox as the health check, rollback
 - [x] 2.5 `--containerd` and `--runc` of `upgrade-node.sh`, only with `--drain` and `--evict-daemonsets`; nodes with an older agent are refused
 - [x] 2.6 Cluster test: a good version, one that does not start, a `runc` that does not work, a reboot half way, a revert to KubeEdge; from 1.7 and from 2.2. (CI, containerd and kubeedge)
-- [ ] 2.7 Open checks, on real hosts: one with containerd of the distribution's package, without a config file, Ubuntu 22.04 and 26.04; Calico as the network; a power cut
-  at other points than the one of the cluster test
+- [ ] 2.7 On a real host: the node agent replaces containerd and goes back. Shown so far:
+  - throwaway hosts of Ubuntu 22.04 (2.2.1) and 26.04 (2.2.2), the distribution's package without a config file, with and without Calico: to 2.3.8 and back, no container changes; power cuts
+    at 8 points of each way, from the download to after the switch; a reboot by `systemctl` during it
+  - real hosts of both, with Calico and the host's own containerd: a conversion, a revert, another conversion, an upgrade
 - [x] 2.8 No copies of `runc` are published, so the source of what is in it is upstream's matter
-- [ ] 2.9 A conversion whose kubelet needs a newer containerd than the host has: refused before `edgecore` stops
+- [x] 2.9 A conversion whose kubelet needs a newer containerd than the host has: refused before `edgecore` stops
 
 ## 3. Settings and CAs
 

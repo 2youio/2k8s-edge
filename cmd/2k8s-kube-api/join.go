@@ -20,6 +20,7 @@ import (
 	certutil "k8s.io/client-go/util/cert"
 
 	edgev1 "github.com/2youio/2k8s-edge/api/edge/v1alpha1"
+	"github.com/2youio/2k8s-edge/internal/agent"
 	"github.com/2youio/2k8s-edge/internal/kubeapi/serving"
 	"github.com/2youio/2k8s-edge/internal/kubeapi/upstream"
 	"github.com/2youio/2k8s-edge/internal/tunnel"
@@ -97,6 +98,7 @@ func check(ctx context.Context, args []string) error {
 	pkiDir := fs.String("pki-dir", defaultPKIDir, "directory of "+serving.LocalCAFile)
 	readyAs := fs.String("ready-as", "", "with --wait-for-node, wait until the Node is Ready with a kubelet version that matches this pattern")
 	direct := fs.Bool("direct", false, "with --wait-for-node, get the Node through a tunnel of this command, not through --listen")
+	forKubelet := fs.String("for-kubelet", "", "a version of the kubelet: check too that this host's containerd is not too old for it")
 	af := addAPIServerFlags(fs)
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -107,6 +109,11 @@ func check(ctx context.Context, args []string) error {
 	cfg, err := tf.config()
 	if err != nil {
 		return err
+	}
+	if *forKubelet != "" {
+		if err := (agent.HostContainerd{}).Fits(ctx, *forKubelet); err != nil {
+			return err
+		}
 	}
 	usable := upstream.UsableCert(tf.kubelet())
 	try := func(ctx context.Context) error {

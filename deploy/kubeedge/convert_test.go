@@ -133,7 +133,8 @@ fetch*) [ ! -e $R/no-release ] || { echo "HTTP 404" >&2; exit 1; }
 	echo downloads >>$R/calls
 	cp $R/../kubelet $d/kubelet-v1.34.2 ;;
 *--ready-as*) [ ! -e $R/not-ready ] || { echo "the Node is not Ready: no CNI" >&2; exit 1; } ;;
-check*) [ ! -e $R/refused ] || { echo "the hub refuses the bootstrap token" >&2; exit 1; } ;;
+*" --for-kubelet=v1.34.2") [ ! -e $R/too-old ] || { echo "containerd is too old for the kubelet v1.34.2" >&2; exit 1; }
+	[ ! -e $R/refused ] || { echo "the hub refuses the bootstrap token" >&2; exit 1; } ;;
 esac
 `
 
@@ -559,6 +560,7 @@ func TestFailuresGoBack(t *testing.T) {
 	}{
 		{"no-release", "2k8s-edge", "download: HTTP 404", true},
 		{"refused", "2k8s-edge", "this host cannot join: the hub refuses the bootstrap token", true},
+		{"too-old", "2k8s-edge", "this host cannot join: containerd is too old for the kubelet v1.34.2", true},
 		{"not-ready", "2k8s-edge", notReady, false},
 		{"not-ready state/broken-kubelet.service", "2k8s-edge", notReady, false},
 		{"not-ready", "kubeedge", notReady, false},

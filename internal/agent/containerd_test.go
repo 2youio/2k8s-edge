@@ -13,6 +13,8 @@ import (
 	"testing"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	grpcstatus "google.golang.org/grpc/status"
 	cri "k8s.io/cri-api/pkg/apis/runtime/v1"
 )
 
@@ -151,6 +153,13 @@ type criServer struct {
 	cri.UnimplementedImageServiceServer
 	calls []string
 	bad   string
+	noV1  bool
+	// config is what RuntimeConfig fails with.
+	config error
+}
+
+func (s *criServer) RuntimeConfig(context.Context, *cri.RuntimeConfigRequest) (*cri.RuntimeConfigResponse, error) {
+	return &cri.RuntimeConfigResponse{}, s.config
 }
 
 func (s *criServer) call(format string, args ...any) error {
@@ -163,6 +172,9 @@ func (s *criServer) call(format string, args ...any) error {
 }
 
 func (s *criServer) Version(context.Context, *cri.VersionRequest) (*cri.VersionResponse, error) {
+	if s.noV1 {
+		return nil, grpcstatus.Error(codes.Unimplemented, "unknown service runtime.v1.RuntimeService")
+	}
 	return &cri.VersionResponse{RuntimeName: "containerd", RuntimeVersion: "v2.3.8"}, s.call("version")
 }
 
@@ -235,6 +247,25 @@ func TestCRI(t *testing.T) {
 		s.bad = bad
 		if err := h.Sandbox(t.Context(), true); !strings.HasPrefix(fmt.Sprint(err), want) {
 			t.Errorf("%s: %v", bad, err)
+		}
+	}
+	s.bad = ""
+	for _, tc := range []struct {
+		kubelet string
+		noV1    bool
+		config  error
+		want    string
+	}{
+		{"v1.39.0", false, nil, ""},
+		{"v1.38.4", false, grpcstatus.Error(codes.Unimplemented, "unknown method"), ""},
+		{"v1.39.0", false, grpcstatus.Error(codes.Unimplemented, "unknown method"), "containerd v2.3.8 is too old for the kubelet v1.39.0, which needs 2.0 or later"},
+		{"v1.39.0", false, errors.New("later"), "ask containerd for its config: rpc error: code = Unknown desc = later"},
+		{"v1.34.2", true, nil, "containerd has no CRI v1 for the kubelet v1.34.2: it is older than 1.6, or its plugin cri is off"},
+		{"newest", false, nil, `could not parse "newest" as version`},
+	} {
+		s.noV1, s.config = tc.noV1, tc.config
+		if err := h.Fits(t.Context(), tc.kubelet); tc.want == "" && err != nil || tc.want != "" && (err == nil || err.Error() != tc.want) {
+			t.Errorf("%+v: %v", tc, err)
 		}
 	}
 }
