@@ -62,6 +62,56 @@ annotations of the Node. A cluster with KubeEdge can [convert its nodes](deploy/
 Scripts for one node each do the rest, called by a pipeline, an installer or a loop: one with kubectl that [upgrades a
 node](docs/releases.md#upgrading-a-node) through its agent, and one on the host that converts it from KubeEdge or back.
 
+## Sites: Services stay local
+
+A **site** is a group of edge nodes whose pods can reach each other, such as the machines in one shop, plant or data centre. It
+can have one node or many. Different sites usually have no network between them, so a Service that sends a client to a pod in
+another site fails. On a node in a site, clients therefore see only the endpoints in their own site:
+
+```
+Service web, with a pod on every node
+
+  site a:  node a1   node a2        site b:  node b1
+  a client on a1 or a2 gets         a client on b1 gets
+  the pods on a1 and a2             the pod on b1
+```
+
+- **How:** `2k8s-kube-api` takes the endpoints of other sites out of every EndpointSlice it answers, in lists and watches.
+  The node's kube-proxy and CoreDNS read them there, so ClusterIPs, NodePorts and the names of headless Services lead only to
+  pods of the site. The stock components and the applications need no change.
+- **Several nodes:** requests are spread over the Service's ready pods on all nodes of the site. When a node
+  fails, the core marks its pods not ready, and the others get all requests; a site that is offline does not learn of it. With no
+  pod of the Service in the site, it has no endpoints there, and no request goes to another site.
+- **Offline:** the filter works on the node, from its cache, also after a reboot without the core. What does not work then is in
+  [the next section](#how-long-a-node-can-stay-disconnected).
+- **On the core** nothing is filtered: clients there see the endpoints of all sites.
+
+A node is in a site by two labels with the same value, best set when it joins:
+
+```sh
+kubectl label node a1 a2 topology.2you.io/site=a topology.kubernetes.io/zone=a
+```
+
+Kubernetes writes the zone into a pod's endpoint when the pod starts, so restart the node's pods after a change. A `Site` object of
+the same name is optional. It holds the site's settings, such as its range of pod addresses, and shows how many of its nodes are connected.
+
+| Setting | Effect |
+|---|---|
+| node in no site | sees all endpoints, as in plain Kubernetes |
+| `edge.2you.io/site-local` on a node, `true` or `false` | turns the filter on or off for that node; `true` without a site shows it only its own endpoints |
+| `siteLocal: false` in a `Site` | turns it off for the site's nodes that have no such label |
+| `service.2you.io/site-local: "false"` on a Service | all its endpoints are seen in every site |
+
+What it is not:
+
+- **Not a network.** The pods of a site's nodes must reach each other through your CNI. The simple one in
+  `2k8s-edge-daemonsets.yaml` connects only pods of the same node.
+- **Not a security boundary.** It hides endpoints, not Pods: a client with the rights can still list the pods of all sites, and
+  can connect to their addresses where the network leads there. Use NetworkPolicies to forbid that.
+- **Only EndpointSlices know the zone.** In the older Endpoints objects a client in a site sees only the pods on its own node.
+
+[CI tests this](tests/cluster/README.md) with sites of one and of two nodes. More in [docs/install.md](docs/install.md#3-sites-if-you-need-them).
+
 ## How long a node can stay disconnected
 
 As long as what it holds is valid. Counted from the moment the connection is lost:
