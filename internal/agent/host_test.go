@@ -3,12 +3,19 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
+	"unicode/utf8"
+
+	corev1 "k8s.io/api/core/v1"
+
+	edgev1 "github.com/2youio/2k8s-edge/api/edge/v1alpha1"
+	"github.com/2youio/2k8s-edge/internal/controller/nodes"
 )
 
 func TestSystemctl(t *testing.T) {
@@ -51,6 +58,21 @@ func TestSystemctl(t *testing.T) {
 	out = "Access denied"
 	if s.Cancel(ctx, "back") == nil || s.RunAfter(ctx, "back", time.Second, "x") == nil {
 		t.Error("error lost")
+	}
+}
+
+func TestLongOutputIsCut(t *testing.T) {
+	_, err := runner(nil).run(t.Context(), "sh", "-c", `echo first; head -c 100000 /dev/zero | tr '\0' '\377'; echo last; exit 1`)
+	if err == nil || len(err.Error()) > 1200 || !utf8.ValidString(err.Error()) || !strings.Contains(err.Error(), ": first") || !strings.HasSuffix(err.Error(), "last") {
+		t.Errorf("%.2000q", fmt.Sprint(err))
+	}
+	h := newHost(t, nil)
+	n := h.node()
+	if err := h.agent().setCondition(t.Context(), n, corev1.ConditionFalse, edgev1.ReasonInstallFailed, "why: "+strings.Repeat("é", 1<<20)); err != nil {
+		t.Fatal(err)
+	}
+	if msg := nodes.Condition(h.node(), edgev1.ConditionEdgeSoftwareCurrent).Message; len(msg) > 4010 || !utf8.ValidString(msg) || !strings.HasPrefix(msg, "why: ") {
+		t.Errorf("%d bytes", len(msg))
 	}
 }
 

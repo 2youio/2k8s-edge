@@ -19,9 +19,18 @@ func (r runner) run(ctx context.Context, name string, args ...string) (string, e
 	}
 	out, err := exec.CommandContext(ctx, name, args...).CombinedOutput()
 	if err != nil {
-		err = fmt.Errorf("%s %s: %w: %s", name, strings.Join(args, " "), err, strings.TrimSpace(string(out)))
+		err = fmt.Errorf("%s %s: %w: %s", name, strings.Join(args, " "), err, brief(strings.TrimSpace(string(out)), 1000))
 	}
 	return string(out), err
+}
+
+// brief leaves out the middle of a long text, for conditions and logs.
+func brief(s string, most int) string {
+	valid := func(s string) string { return strings.ToValidUTF8(s, "") }
+	if len(s) <= most {
+		return valid(s)
+	}
+	return valid(s[:most/2]) + " … " + valid(s[len(s)-most/2:])
 }
 
 // Systemctl is Systemd through systemctl and systemd-run.

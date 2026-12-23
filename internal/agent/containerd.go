@@ -152,7 +152,10 @@ func (h HostContainerd) call(ctx context.Context, timeout time.Duration, f func(
 	defer conn.Close()
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	return f(ctx, conn)
+	if err := f(ctx, conn); err != nil { // it may have what runc has printed
+		return errors.New(brief(err.Error(), 1000))
+	}
+	return nil
 }
 
 // Version implements ContainerRuntime.

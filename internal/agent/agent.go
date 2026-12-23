@@ -143,7 +143,7 @@ func (a *Agent) Run(ctx context.Context, wake <-chan struct{}) error {
 	a.removeTemp(ctx)
 	for {
 		if err := a.Reconcile(ctx); err != nil && ctx.Err() == nil {
-			log.FromContext(ctx).Error(err, "node agent")
+			log.FromContext(ctx).Error(errors.New(brief(err.Error(), 4000)), "node agent")
 		}
 		again := a.Interval
 		if a.switching() {
@@ -678,7 +678,7 @@ func (a *Agent) report(ctx context.Context, n *corev1.Node, st *state, settings 
 // kubelet's own conditions alone.
 func (a *Agent) setCondition(ctx context.Context, n *corev1.Node, s corev1.ConditionStatus, reason, msg string) error {
 	orig := n.DeepCopy()
-	want := corev1.NodeCondition{Type: edgev1.ConditionEdgeSoftwareCurrent, Status: s, Reason: reason, Message: msg}
+	want := corev1.NodeCondition{Type: edgev1.ConditionEdgeSoftwareCurrent, Status: s, Reason: reason, Message: brief(msg, 4000)}
 	if !nodes.SetCondition(n, want, metav1.NewTime(a.Clock.Now())) {
 		return nil
 	}
@@ -699,16 +699,16 @@ func (a *Agent) Running() (edgev1.Versions, error) {
 func parseTarget(s string) (edgev1.Target, error) {
 	var t edgev1.Target
 	if err := json.Unmarshal([]byte(s), &t); err != nil {
-		return t, fmt.Errorf("target version %q: %w", s, err)
+		return t, fmt.Errorf("target version %.200q: %w", s, err)
 	}
 	for _, v := range []string{t.Kubelet, t.KubeAPI} {
 		if !versionRE.MatchString(v) {
-			return t, fmt.Errorf("target version %q: %q is not a version", s, v)
+			return t, fmt.Errorf("target version %.200q: %.200q is not a version", s, v)
 		}
 	}
 	for _, v := range []string{t.Containerd, t.Runc} {
 		if v != "" && v != edgev1.HostsOwn && !runtimeVersionRE.MatchString(v) {
-			return t, fmt.Errorf("target version %q: %q is not a version", s, v)
+			return t, fmt.Errorf("target version %.200q: %.200q is not a version", s, v)
 		}
 	}
 	return t, nil

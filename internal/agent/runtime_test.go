@@ -99,6 +99,9 @@ func (h *runtimeHost) start() error {
 
 func (h *runtimeHost) runc() string {
 	for dir := range strings.SplitSeq(h.search, ":") {
+		if !strings.HasPrefix(dir, h.dir) {
+			continue // the machine that runs the test may have one there
+		}
 		if s, err := os.ReadFile(filepath.Join(dir, "runc")); err == nil {
 			return strings.TrimPrefix(string(s), "runc ")
 		}
