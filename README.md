@@ -39,8 +39,9 @@ described here is built and tested there, unless it says otherwise; flags, forma
 
 And what follows from them:
 
-- Nodes are managed through the Kubernetes API, upgrades with rollback included. 2k8s-edge changes one node at a time when
-  told to; which nodes, and in which order, is up to your rolling upgrade.
+- Edge nodes are upgraded and configured with ordinary Kubernetes objects (Node annotations, ConfigMaps, the `Site` CRD),
+  without ssh. A failed upgrade goes back to the previous version. 2k8s-edge changes one node at a time when told to;
+  which nodes, and in which order, is up to your rolling upgrade.
 - No component on the core has a single replica. The aim is 1,000 edge nodes in a cluster, and up to
   10,000 if the control plane can carry them.
 
