@@ -7,7 +7,7 @@ cd "$(dirname "$0")/../.."
 here=tests/cluster
 
 usage() {
-    echo "usage: $here/run.sh [--keep] [--sites] [--with conformance|containerd|hubs|kubeedge|upgrade] kind|k3s|microk8s <Kubernetes minor version, such as 1.37>" >&2
+    echo "usage: $here/run.sh [--keep] [--sites] [--with conformance|containerd|hubs|kubeedge|outage|upgrade] kind|k3s|microk8s <Kubernetes minor version, such as 1.37>" >&2
     echo "       $here/run.sh clean" >&2
     exit 2
 }
@@ -20,7 +20,7 @@ while :; do
     --keep) keep=yes ;;
     --sites) sites=yes ;; # two more edge nodes
     --with) # another test, in a file of its own
-        case ${2:-} in conformance | containerd | hubs | kubeedge | upgrade) with=$2 ;; *) usage ;; esac
+        case ${2:-} in conformance | containerd | hubs | kubeedge | outage | upgrade) with=$2 ;; *) usage ;; esac
         shift
         ;;
     *) break ;;
@@ -30,6 +30,7 @@ done
 name=${CLUSTER_NAME:-2k8s-edge-test} # a name of its own keeps two runs on one host apart
 edge_net=$name-edge
 edge=$name-edge
+image=2k8s-hub:$name
 gateway=$name-gateway # the only way from the edge to the core
 kubelet_port=$(sed -n 's/^port: //p' deploy/node/kubelet-config.yaml)
 curl_image=quay.io/curl/curl:8.24.0
@@ -204,7 +205,7 @@ finish() {
     fi
     if [ -n "$keep" ]; then
         cp "$KUBECONFIG" dist/kubeconfig
-        echo "The cluster stays: KUBECONFIG=$PWD/dist/kubeconfig. Remove it with $here/run.sh clean"
+        echo "The cluster stays: KUBECONFIG=$PWD/dist/kubeconfig. Remove it with CLUSTER_NAME=$name $here/run.sh clean"
     else
         clean
     fi
@@ -219,8 +220,8 @@ step "build"
 arch=$(docker version --format '{{.Server.Arch}}')
 version=0.0.0-test
 hack/build.sh $version
-docker build --quiet --platform "linux/$arch" -t 2k8s-hub:test .
-go run ./hack/manifests $version docker.io/library/2k8s-hub:test
+docker build --quiet --platform "linux/$arch" -t "$image" .
+go run ./hack/manifests $version "docker.io/library/$image"
 [ -z "$sites" ] || hack/package.sh $version
 
 step "a $distribution cluster"
@@ -233,7 +234,7 @@ if [ "$distribution" = kind ]; then
         printf '%s\n' 'kind: Cluster' 'apiVersion: kind.x-k8s.io/v1alpha4' 'networking: {disableDefaultCNI: true}' 'nodes:'
         for _ in $cores; do echo '  - role: control-plane'; done
     } | kind create cluster --name "$name" --image "$node_image" --config -
-    kind load docker-image --name "$name" 2k8s-hub:test
+    kind load docker-image --name "$name" "$image"
     has_cidr() {
         cidr=$(pod_range "$host")
         [ -n "$cidr" ]
@@ -262,7 +263,7 @@ elif [ "$distribution" = microk8s ]; then
     sudo microk8s status --wait-ready --timeout 300 >/dev/null
     # shellcheck disable=SC2024 # the file is this user's
     sudo microk8s config >"$KUBECONFIG"
-    docker save 2k8s-hub:test | sudo microk8s ctr image import - >/dev/null
+    docker save "$image" | sudo microk8s ctr image import - >/dev/null
     wait_for 180 kubectl wait --for=condition=Ready nodes --all --timeout=5s
 else
     # As docs/install.md has it for k3s.
@@ -277,7 +278,7 @@ else
     wait_for 120 docker exec "$core" test -s /etc/rancher/k3s/k3s.yaml
     port=$(docker port "$core" 6443/tcp | sed -n '1s/.*://p')
     docker exec "$core" cat /etc/rancher/k3s/k3s.yaml | sed "s/127.0.0.1:6443/127.0.0.1:$port/" >"$KUBECONFIG"
-    docker save 2k8s-hub:test | docker exec -i "$core" ctr -n k8s.io images import - >/dev/null
+    docker save "$image" | docker exec -i "$core" ctr -n k8s.io images import - >/dev/null
     wait_for 180 kubectl wait --for=condition=Ready node/core --timeout=5s
 fi
 
@@ -672,6 +673,11 @@ wait_for 60 read_config
 wait_for 60 read_node
 wait_for 60 in_cluster
 wait_for 90 discovers_all
+if [ "$with" = outage ]; then
+    # shellcheck source=/dev/null
+    . "$here/outage.sh"
+    exit
+fi
 # api_diff compares the answers of the node's API with the apiserver's.
 api_diff() { "$work/apidiff" -edge-ca "$work/api-ca.crt" -via "docker exec -i $edge /root/apidiff pipe 127.0.0.1:10550" "$@"; }
 on_edge cat /root/api-ca.crt >"$work/api-ca.crt"

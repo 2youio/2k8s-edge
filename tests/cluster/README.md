@@ -13,6 +13,7 @@ tests/cluster/run.sh --sites kind 1.37 # and two more edge nodes, see below
 tests/cluster/run.sh k3s 1.34
 tests/cluster/run.sh --with containerd kind 1.37
 tests/cluster/run.sh --with hubs kind 1.37
+tests/cluster/run.sh --with outage kind 1.37
 tests/cluster/run.sh --with upgrade kind 1.37
 tests/cluster/run.sh --with kubeedge kind 1.32
 ```
@@ -43,6 +44,7 @@ have routes, which here stand for a CNI that connects them. At last two nodes ha
 | `conformance` | no test of its own: a second edge node in the same site, with routes between the pods of both, as [the conformance tests](../conformance/README.md) need. Only with `--keep` and `kind` |
 | `containerd` | two more edge nodes, whose hosts have containerd 1.7 and 2.2, both get 2.3 and another `runc`, go back, and get them again, with the power cut on one of them. Refused: a containerd that others use too. Rolled back: a containerd that does not start, and a `runc` that does not work. Containers run on, but for those that 1.7 cannot take over from 2.3; the shims these leave end, and those of others stay. At last `upgrade-node.sh` gives a node its own back, and fails with one that does not start. Only with `kind`, on amd64 |
 | `hubs` | three control plane nodes, and an address that leads to each hub in turn. `exec` works from each apiserver, through a peer where the hub has no tunnel. Then the hub that leads the controllers is killed, then the one with the tunnel: the edge has another within 40 s, and an edge of another hub notices nothing. A rolling upgrade leaves no edge without a tunnel for more than 60 s. A control plane node goes down: a tunnel again within 2 minutes. `kubectl top` here goes through `--kubelet-proxy-listen` |
+| `outage` | an outage in which the core evicts the pod of a Deployment that opted out of autonomy, but replaces no other; a token that the node sees first offline is accepted. Then one in which the kubelet's certificate expires: the node gets no tunnel, comes back with a new token as the same Node, and no container is started again |
 | `upgrade` | settings for all nodes: a mirror, an address without a hub, which must change nothing, and another name of the hubs. Then `upgrade-node.sh` to a new `2k8s-kube-api` with other systemd units, to one whose unit does not work, and to one that does not start; both must roll back, and no container may change. Then host steps: one alone, the same again, one that fails. At last the version of before, with the pods of DaemonSets taken off and the script killed in the middle and run again |
 | `kubeedge` | the edge node joins KubeEdge with `keadm`, with the cgroup driver `cgroupfs` and a podCIDR of kube-controller-manager's, which its site's range does not have. `convert.sh` must refuse a wrong checksum; `node.sh renew` is killed and run again; a switch that is killed must go back; then the node goes there, back and there again, and gets the host's own containerd back after `upgrade-node.sh` has put another there, and three more times without a pause, once with the hub killed in the middle. No pod may stay `Terminating` |
 

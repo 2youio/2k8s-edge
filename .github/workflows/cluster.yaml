@@ -3,7 +3,7 @@ name: cluster
 on:
   push:
     branches: [main]
-    paths-ignore: ['**.md', 'openspec/**'] # an hour on 14 machines
+    paths-ignore: ['**.md', 'openspec/**'] # an hour on 16 machines
   pull_request:
   workflow_dispatch:
 
@@ -35,6 +35,7 @@ jobs:
           - {distribution: kind, kubernetes: '1.37', with: upgrade}
           - {distribution: kind, kubernetes: '1.37', with: hubs}
           - {distribution: kind, kubernetes: '1.37', with: containerd}
+          - {distribution: kind, kubernetes: '1.37', with: outage}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
