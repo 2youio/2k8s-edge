@@ -1,6 +1,6 @@
 # Design
 
-The outline of the scripts, their names, options and exit codes, comes before they are built. This is what is settled.
+The outline below comes before the scripts are built. [v] checked in the code, [i] inferred, [?] a decision that is open.
 
 ## Who does what
 
@@ -9,7 +9,7 @@ The outline of the scripts, their names, options and exit codes, comes before th
 | Runs | anywhere with kubectl | on the host, as root |
 | Gets to the node | the Node's annotation, through the tunnel | the caller brings it there: before the conversion the node has no agent of ours |
 | One node | cordon, drain if asked to, host step, target, wait, uncordon | checks, downloads, a try of the hub, the switch, a wait for the kubelet |
-| The caller | which nodes, in which order, stop at a failure, the report | the same, and cordon, drain, the bootstrap token, a new podCIDR, labels |
+| The caller | which nodes, in which order, stop at a failure, the report | the same, and cordon, drain, the bootstrap token, and `node.sh` for the Node |
 | If it fails | the agent goes back to the versions of before | the host runs edgecore again |
 
 **Why not one script for both:** the way to the node differs. A KubeEdge node has nothing that takes a target from the cluster; the Job
@@ -20,20 +20,144 @@ did that, at the price of a privileged pod, an image, and rights in the hub to m
 - **Safe to interrupt anywhere, and to run again.** It marks its own cordon, as `2you.io/upgrade-cordon` does today, and never lifts another's.
 - **For one node**, so that a caller can stop between two. It never picks nodes.
 - **With the caller's rights**, not the hub's: who may drain a node may upgrade it.
-- **Told apart by exit code**: done, failed with a reason on the last line, not reachable. A pipeline must not read logs for that.
-- **POSIX sh** with kubectl, from the release's `2k8s-edge-deploy` archive.
+- **Told apart by exit code**, the same codes in all three. A pipeline must not read logs for that.
+- **POSIX sh**, without jq.
 
-A node that is offline can be given its target without waiting: the agent applies it when the node is back [v: it reads the Node at each
-connection]. Nobody drains it then; an ordinary upgrade needs no drain, as containers run on.
+## The three scripts
+
+| In `2k8s-edge-deploy-<version>.tar.gz` | Runs | Needs beside it |
+|---|---|---|
+| `scripts/upgrade-node.sh` | anywhere with kubectl | nothing |
+| `kubeedge/node.sh` | anywhere with kubectl | nothing |
+| `kubeedge/convert.sh` | on the host, as root | the files of `node/`, in `../node` or its own directory |
+
+The package `2k8s-edge-node` gets `convert.sh` too, called as `2k8s-edge-node convert ...`: it has all that this script needs. The two for kubectl do not
+belong on an edge host, and stay out of it.
+
+**Output**, on stdout only, one `key=value` per line, `reason` last; progress goes to stderr. Unknown keys must be ignored.
+
+| Exit code | `upgrade-node.sh`, `node.sh` | `convert.sh` |
+|---|---|---|
+| 0 | done, or it was so already | done, or it was so already; the check passed |
+| 1 | anything else: the state is unknown | the same |
+| 2 | refused, nothing was changed | the same |
+| 3 | failed; the node has the versions of before, or was asked to go back to them | failed; the host is on the side of before |
+| 4 | not ended: out of time or stopped, and the node may still be at work | still at work |
+| 5 | not reachable, nothing was changed | - |
+
+255 is ssh's own and never used.
+
+## `upgrade-node.sh`
+
+```
+upgrade-node.sh --node <name> --build <build> --kubelet <version> --kube-api <version> [--containerd <version|host>] [--runc <version|host>]
+    [--id <id>] [--drain] [--evict-daemonsets <taint key>] [--drain-timeout 10m] [--node-timeout 20m] [--settle 30s]
+    [--host-step <revision>] [--host-step-template <namespace>/<name>] [--repair | --no-wait]
+upgrade-node.sh release --node <name> --id <id>
+```
+
+stdout: `state=done|refused|failed|unfinished|unreachable`, `node=`, `id=`, `reason=`. kubectl's own options come from `KUBECONFIG`.
+
+1. **Look.** Refuses (2) what is no 2k8s-edge node, a build or version without sums in `edge-artifacts`, a PodTemplate of another revision, and
+   containerd or runc without `--drain` and `--evict-daemonsets`. No tunnel, or not Ready: 5. If the versions and the step are current, it only sets the
+   label `2you.io/version`.
+2. **Cordon**, with `2you.io/upgrade-cordon=<id>`; one without that annotation is someone else's and stays. Then `kubectl drain`, only with `--drain` and only
+   if a version changes. A pod without a controller: 3, before any pod is evicted. PodDisruptionBudgets are waited for until `--drain-timeout`.
+3. **DaemonSets off**, with `--evict-daemonsets`: the NoExecute taint, and which of them were Ready in the annotation `<key>-daemonsets`.
+4. **Host step**, if the node has not had that revision: a Job from the PodTemplate, pinned to the node, with a deadline and without a second try. The script
+   checks the template as `2k8s-hub` does today, waits, and writes the label `.../host-step` only after a success; a kubelet cannot write it.
+5. **Target**, with the `<id>`, so that an older `failed-target` does not count. Waits until the node reports the versions and is Ready.
+   `RolledBack`, `FetchFailed` and `DigestMismatch` end it with the agent's reason; the target is then set back to the versions that the node reports, before the script ends.
+6. **Back**: the taint goes, the DaemonSets that were Ready must be so again and stay so for `--settle`, then the label with the build, then uncordon.
+
+`--repair` goes on with a node that has a tunnel but is not Ready: other versions may be what it lacks. It neither drains nor runs the host step, as nobody would
+take the pods off. `--no-wait` sets the target and ends with 4, for a node without a tunnel too: the agent applies it when the node is back [v: it reads
+the Node at each connection]. Neither is a default. Without an `--id` the script makes one and prints it.
+
+| Stopped | What is left | The next run, with the same `<id>` or another |
+|---|---|---|
+| TERM or INT before the target | nothing: it uncordons and takes the taint off; pods that were evicted are elsewhere | from the start |
+| TERM or INT after it | the target; uncordoned; the agent ends or goes back by itself | sees the versions, or waits for them |
+| KILL, or the machine is gone | the cordon and the taint with their annotations, perhaps a Job or the target | takes them over; waits for the Job that is there |
+
+`release` takes off the cordon and the taint of an `<id>`, and nothing else: for the last step of a pipeline.
+
+## `convert.sh`
+
+```
+convert.sh check  2k8s-edge|kubeedge -f <values>                              changes nothing that runs
+convert.sh start  2k8s-edge|kubeedge -f <values> --id <id> --until <epoch>    returns once the switch runs, with 4
+convert.sh status [--wait <seconds>]                                          at any time, after a reboot too
+```
+
+- **Values**: a file with `KEY=value`, those of `join.sh`, and `SUMS`, a file with the sums. `KUBE_API` is always a file; `KUBELET` is one, or
+  `KUBELET_VERSION` is downloaded. The bootstrap token comes on stdin of `check` and `start`, is in no argument and no output, and is deleted from the host at every end.
+- **stdout**: `side=2k8s-edge|kubeedge|none`, `state=none|running|done|failed`, `phase=`, `to=`, `id=`, `reason=`.
+- **`check`** looks at the sums, the room on the disk, containerd's config and, for `2k8s-edge`, tries the hub with the token while edgecore runs. For
+  `kubeedge` the files saved at the conversion must be there and edgecore's certificate valid. A host that never was KubeEdge's: 2.
+- **`start`** does the same checks, then starts a systemd unit that the end of ssh does not stop. The same `<id>` again starts nothing and answers as `status`;
+  another one while a switch is at work is refused. A failed one is tried again with a new `<id>`. `--until` includes 5 minutes for the way back.
+- **Phases**: `prepare`, `stopped` (the old side is stopped, the new one not up), `join`, `ready` (waits for the node to be Ready), `back`, `settle`.
+
+| Stopped | What the host runs |
+|---|---|
+| `check`, or `start` before its unit runs | as before |
+| The shell or ssh, after that | the unit goes on; `status` says how it ends |
+| The unit fails, or `--until` is reached | the side of before |
+| A reboot half way | the side of before; `status` says failed, and why |
+| The cluster was not told, as the caller is gone | the host is not Ready on the new side, so it goes back at `--until` |
+
+## `node.sh`: the Node around a conversion
+
+What to change on a Node is more than two commands, and is knowledge of 2k8s-edge, not of the caller:
+
+```
+node.sh renew     --node <name> --file <copy>                                                  a new Node without a podCIDR
+node.sh 2k8s-edge --node <name> [--labels <a=b,...>] [--taints <a=b:NoSchedule,...>]             the labels of the new side
+node.sh kubeedge  --node <name>                                                                 the labels of before
+```
+
+- **`renew`**, for a drained node that KubeEdge still runs. It writes the Node to `--file`, deletes it if it is still that one (UID and resourceVersion),
+  waits until its ClusterObjectSync is gone for a second while there is no Node, and creates it with all else it had. Run again with the same file it goes on
+  where it stopped: the file is the only copy meanwhile. The old podCIDR is noted on the Node.
+- **`2k8s-edge`** notes what the node lacks, and sets it: labels, taints, `capability.2you.io/edge-agent`, and `edge.2you.io/pod-cidr-pending` until `2k8s-hub` has given a podCIDR.
+- **`kubeedge`** takes off what was added, the conditions that nobody writes any more, and what only a 2k8s-edge node has. If the node has no podCIDR, it gets the noted one again.
+
+## A conversion, from the caller's side
+
+1. Once: 2k8s-edge beside KubeEdge, the build in `edge-artifacts`. DaemonSets of either side select their nodes by `capability.2you.io/edge-agent`.
+2. A bootstrap token for this node, valid as long as `--until`. `convert.sh check`.
+3. Cordon and drain. `node.sh renew`, if the node needs another podCIDR.
+4. `convert.sh start`. At the phase `stopped`, `join` or `ready`: `node.sh 2k8s-edge`. Before that `2k8s-hub` refuses the node's certificates; the kubelet
+   and `2k8s-kube-api` ask again after 2 to 16 seconds and then every 32 [v: client-go's certificate manager], so the script need not wait for a call.
+5. `convert.sh status --wait` until it has ended. 0: uncordon. 3: `node.sh kubeedge`, then uncordon.
+6. `upgrade-node.sh` with the same versions for the host step and the label with the build.
+
+Back: drain, `convert.sh start kubeedge`, `node.sh kubeedge` at the same phases, or `node.sh 2k8s-edge` if it fails.
+
+## NodeGroups and the count of KubeEdge's nodes
+
+Proposed [?]:
+
+- **`2k8s-hub` keeps NodeGroups and sites in step**, with its rights to `nodegroups` alone (list, watch, create, patch), in `2k8s-edge-kubeedge.yaml`, and only
+  while there is a KubeEdge node. It is no walk over nodes: sites change and nodes join at any time, and a script would have to run after each.
+- **The count goes**, with ConfigMap `kubeedge-nodes`: `kubectl get nodes -o wide | grep -e -kubeedge-` says it, and only the caller knows whether a switch is at work.
 
 ## A new podCIDR
 
-Nobody can change the podCIDR of a Node, and one that kube-controller-manager gave may not be of a range that `2k8s-hub` gives. Then the caller deletes the Node
-once it is drained, waits until `cloudcore` has forgotten it, and creates it again with all else it had. Between the two the caller holds the only copy,
-so it must be in a file before the Node goes. [?] A small script of its own for this, or a description.
+Nobody can change the podCIDR of a Node, and one that kube-controller-manager gave may not be of a range that `2k8s-hub` gives. The new Node has none, and `2k8s-hub` gives it one
+once it is a 2k8s-edge node. As today, this needs `--allocate-node-cidrs=false` at kube-controller-manager: with podCIDRs outside of its
+`--cluster-cidr` it does not start again. KubeEdge's node has no podCIDR in between, so its CNI must not need one while the node is drained [i].
+
+## What the hub loses
+
+`pods/eviction`, Jobs, PodTemplates, `create` for Secrets in `kube-system`, create and delete of Nodes, ClusterObjectSyncs, the maintenance taint, and all
+policies that only bound these. `2k8s-edge-host-step.yaml` goes; who may create pods in the namespace of the PodTemplate is root on the nodes, as before.
 
 ## Rejected
 
 - **Both, the CRD and scripts**: two ways to one end, and the hub keeps the rights.
 - **A CRD of its own for conversions**: they are done once for each node, by people who have a rolling upgrade.
 - **A script that goes over all nodes**: the caller does that already, and stops, reports and resumes in its own way.
+- **Waiting in `stopped` for a word from the caller**: a second way to hang, and the certificates are asked for again soon enough.
+- **The label of a 2k8s-edge node before the switch**: its DaemonSets would start beside edgecore.

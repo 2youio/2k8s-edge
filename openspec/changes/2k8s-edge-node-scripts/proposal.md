@@ -27,11 +27,12 @@ Nothing has been released with the CRD, so it can go without a way over. Later i
   So is taking the applications off, which containerd needs.
 - **A script converts one host** from KubeEdge, or back, run on that host by whoever can get there. It is today's `convert.sh` without the Job,
   the pod and the image around it: it checks, downloads and tries the hub while edgecore still runs, and switches in a systemd
-  unit that goes back by itself. The caller drains the node, and makes the Node anew where it needs another podCIDR.
+  unit that goes back by itself. The caller drains the node.
+- **A small script for the Node of a conversion**, with kubectl: labels and taints of either side, and a new Node where it needs another podCIDR.
 - **The image `2k8s-edge-convert`**, the ConfigMap `convert-settings`, and the RBAC and admission policies for these Jobs go.
 
 What stays: the node agent with its checks and its way back; the ConfigMaps `edge-artifacts` and `kubelet-config`; the CRD `Site`; NodeGroups and
-sites kept in step for clusters with nodes of both kinds [?: whether the hub or the caller does it].
+sites kept in step for clusters with nodes of both kinds [?: proposed that the hub does it, see `design.md`].
 
 ### What is lost
 

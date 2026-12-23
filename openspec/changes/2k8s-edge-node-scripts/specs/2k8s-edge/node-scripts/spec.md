@@ -45,11 +45,19 @@ everything and try the hub before edgecore stops. If the node does not come up i
 
 #### Scenario: A wrong sum
 - **WHEN** a downloaded binary does not have its sum
-- **THEN** edgecore has not been stopped, and the exit code says failed
+- **THEN** edgecore has not been stopped, and the exit code says refused
 
 #### Scenario: The connection of the caller breaks
 - **WHEN** the shell that runs the script ends during the switch
 - **THEN** the switch ends or goes back all the same, and the next call says which
+
+### Requirement: A script gives a converted node its Node
+A script SHALL set on a Node what the side of its host needs, take it off again on the way back, and, if asked to, put a Node without a podCIDR in the
+place of the old one. It SHALL keep the old Node in a file from before it is deleted until the new one is there.
+
+#### Scenario: Killed between the two
+- **WHEN** the script is killed after it has deleted the Node, and run again with the same file
+- **THEN** the Node is there again with its labels, annotations and taints
 
 ### Requirement: A script can be interrupted and run again
 Each script SHALL reach the same end when it is run again after it was stopped at any point.

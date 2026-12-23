@@ -2,12 +2,12 @@
 
 ## 1. The way there
 
-- [ ] 1.1 An outline of both scripts: names, options, exit codes, output, what is left at each point where they can be stopped
+- [x] 1.1 An outline of the scripts: names, options, exit codes, output, what is left at each point where they can be stopped
 - [ ] 1.2 The script for one node, with the drain, the host step and taking the applications off as options; offline nodes
-- [ ] 1.3 The script for one host, from `deploy/kubeedge/convert.sh`; a new podCIDR
+- [ ] 1.3 The script for one host, from `deploy/kubeedge/convert.sh`; the script for its Node, with a new podCIDR
 - [ ] 1.4 Take out `EdgeNodeUpgrade`, its controllers, the hub's rights and policies for them and the image `2k8s-edge-convert`; and the requirements for them from
   the changes `2k8s-edge-lifecycle`, `2k8s-edge-host-step`, `2k8s-edge-host-software` and `2k8s-edge-upgrade`
-- [ ] 1.5 Decide who keeps NodeGroups and sites in step, and who counts the nodes of KubeEdge
+- [ ] 1.5 Get a decision on the proposal in `design.md` for who keeps NodeGroups and sites in step, and who counts the nodes of KubeEdge
 
 ## 2. Tests
 
