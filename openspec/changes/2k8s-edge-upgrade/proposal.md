@@ -1,7 +1,7 @@
 # Proposal
 
 > **Changed 2026-12-23:** the conversion by an `EdgeNodeUpgrade` and a Job was built and is gone again: scripts convert one node
-> ([`2k8s-edge-node-scripts`](../2k8s-edge-node-scripts/proposal.md)). What is left here is how both kinds of node live side by side.
+> ([`2k8s-edge-node-scripts`](../archive/2026-12-23-2k8s-edge-node-scripts/proposal.md)). What is left here is how both kinds of node live side by side.
 
 Stage S9 of `openspec/reference/2k8s-edge/README.md` (R12; decisions D11, D12). Needs S3, S5,
 S6, S7, S8.

@@ -442,21 +442,21 @@ in-cluster config, are part of what a conformant cluster does.
 
 | # | Stage | Requirements | Needs | Change |
 |---|---|---|---|---|
-| S1 | `2k8s-hub`: tunnel server, authentication, HA peer registry; the edge's end of the tunnel | R1, R2, R10, R11 | — | [`2k8s-hub-tunnel`](../../changes/2k8s-hub-tunnel/) |
+| S1 | `2k8s-hub`: tunnel server, authentication, HA peer registry; the edge's end of the tunnel | R1, R2, R10, R11 | — | [`2k8s-hub-tunnel`](../../changes/archive/2026-12-23-2k8s-hub-tunnel/) |
 | S2 | Edge join: stock kubelet + containerd through `2k8s-kube-api` | R9, R10 | S1 | archived: [`2k8s-edge-join`](../../changes/archive/2026-12-22-2k8s-edge-join/), spec [`node-join`](../../specs/2k8s-edge/node-join/spec.md) |
-| S3 | Kubelet API: exec, logs, attach, port-forward, metrics through one port of all edge kubelets | R3 | S2 | [`2k8s-hub-kubelet-access`](../../changes/2k8s-hub-kubelet-access/) |
+| S3 | Kubelet API: exec, logs, attach, port-forward, metrics through one port of all edge kubelets | R3 | S2 | [`2k8s-hub-kubelet-access`](../../changes/archive/2026-12-23-2k8s-hub-kubelet-access/) |
 | S4 | Caching proxy: get/list/watch from a disk cache per identity, JSON and protobuf | R4, R6, R10 | S2 | [`2k8s-kube-api-cache`](../../changes/2k8s-kube-api-cache/) |
 | S5 | Discovery and OpenAPI from the cache | R5 | S4 | [`2k8s-kube-api-discovery`](../../changes/2k8s-kube-api-discovery/) |
-| S6 | Site-local endpoint filter | R8 | S4 | [`2k8s-kube-api-site-local`](../../changes/2k8s-kube-api-site-local/) |
+| S6 | Site-local endpoint filter | R8 | S4 | [`2k8s-kube-api-site-local`](../../changes/archive/2026-12-23-2k8s-kube-api-site-local/) |
 | S7 | Disconnected operation: offline tokens, no eviction, offline restart | R7 | S4 | [`2k8s-kube-api-offline`](../../changes/2k8s-kube-api-offline/) |
-| S8 | Node lifecycle: the node agent, the CRD `Site`, kubelet config from a ConfigMap; a script that upgrades one node, for a rolling upgrade to call, with an optional host step of the cluster's owner | R13, R15 | S2 | [`2k8s-edge-node-scripts`](../../changes/2k8s-edge-node-scripts/), [`2k8s-edge-lifecycle`](../../changes/2k8s-edge-lifecycle/), [`2k8s-edge-host-software`](../../changes/2k8s-edge-host-software/) |
-| S9 | Upgrade from KubeEdge: 2k8s-edge beside KubeEdge, nodes converted one by one by a script on the host, KubeEdge removed after the last | R12 | S3, S5, S6, S7, S8 | [`2k8s-edge-node-scripts`](../../changes/2k8s-edge-node-scripts/), [`2k8s-edge-upgrade`](../../changes/2k8s-edge-upgrade/) |
+| S8 | Node lifecycle: the node agent, the CRD `Site`, kubelet config from a ConfigMap; a script that upgrades one node, for a rolling upgrade to call, with an optional host step of the cluster's owner | R13, R15 | S2 | [`2k8s-edge-node-scripts`](../../changes/archive/2026-12-23-2k8s-edge-node-scripts/), [`2k8s-edge-lifecycle`](../../changes/2k8s-edge-lifecycle/), [`2k8s-edge-host-software`](../../changes/2k8s-edge-host-software/) |
+| S9 | Upgrade from KubeEdge: 2k8s-edge beside KubeEdge, nodes converted one by one by a script on the host, KubeEdge removed after the last | R12 | S3, S5, S6, S7, S8 | [`2k8s-edge-node-scripts`](../../changes/archive/2026-12-23-2k8s-edge-node-scripts/), [`2k8s-edge-upgrade`](../../changes/2k8s-edge-upgrade/) |
 | S10 | Capacity: simulated edges, 1000 then 10 000 | R10 | S4 (S6, S7 for the full load) | [`2k8s-edge-scale`](../../changes/2k8s-edge-scale/) |
 | S11 | Managed control planes, not built: private node addresses for kubelet access; EKS Hybrid Nodes identity; GKE and AKS through an impersonating hub, each after its spike. Also the option of a kubelet port per node | R14 | S2, S3, S7 | [`2k8s-edge-managed-planes`](../../changes/2k8s-edge-managed-planes/) |
 | S12 | Optional, not scheduled: opt-in sharing of watches between the clients of a node, for a list of resources | R10 | S4; started only if S10 shows the need | [`2k8s-kube-api-shared-watches`](../../changes/2k8s-kube-api-shared-watches/) |
 | S13 | Kubernetes conformance tests on edge nodes: runner, explained exceptions, comparison with core and KubeEdge nodes | R3, R9 | none for the runner; S2, S3, S5, S6 for a run | [`2k8s-edge-conformance`](../../changes/2k8s-edge-conformance/) |
 | S14 | Any conformant cluster: one manifest, kubelet access without apiserver flags, install with kubectl, tests on kubeadm, k3s and MicroK8s | R14 | S2, S3 | archived: [`2k8s-edge-any-cluster`](../../changes/archive/2026-12-22-2k8s-edge-any-cluster/), spec [`any-cluster`](../../specs/2k8s-edge/any-cluster/spec.md) |
-| S15 | The apiserver reaches pods on edge nodes; edge pods reach `kubernetes.default` | R3, R14, R16 | S3, S6, S14 | [`2k8s-edge-pod-access`](../../changes/2k8s-edge-pod-access/) |
+| S15 | The apiserver reaches pods on edge nodes; edge pods reach `kubernetes.default` | R3, R14, R16 | S3, S6, S14 | [`2k8s-edge-pod-access`](../../changes/archive/2026-12-23-2k8s-edge-pod-access/) |
 
 ### State
 

@@ -1,7 +1,7 @@
 # Proposal
 
 > **Changed 2026-12-23:** the CRD `EdgeNodeUpgrade` and its controller were built and are gone again. What is left here is the node agent, `Site`, the
-> podCIDRs and the settings; a script upgrades one node ([`2k8s-edge-node-scripts`](../2k8s-edge-node-scripts/proposal.md)).
+> podCIDRs and the settings; a script upgrades one node ([`2k8s-edge-node-scripts`](../archive/2026-12-23-2k8s-edge-node-scripts/proposal.md)).
 
 Stage S8 of `openspec/reference/2k8s-edge/README.md` (decisions D10, D12). Needs S2; S9 uses it.
 
