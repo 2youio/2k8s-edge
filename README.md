@@ -35,24 +35,30 @@ what is described here are still being built, and flags, formats and APIs still 
 
 And what follows from them:
 
-- Nodes are managed through the Kubernetes API only, upgrades with rollback included.
+- Nodes are managed through the Kubernetes API, upgrades with rollback included. 2k8s-edge changes one node at a time when
+  told to; which nodes, and in which order, is up to your rolling upgrade.
 - No component on the core has a single replica. The aim is 1,000 edge nodes in a cluster, and up to
   10,000 if the control plane can carry them.
 
-Not goals: device management and IoT protocols, a network between sites, a Kubernetes distribution.
+Not goals: device management and IoT protocols, a network between sites, a Kubernetes distribution, a rolling upgrade of its own.
 
 ## How it works
 
 - **`2k8s-hub`** runs on the core nodes. Edge nodes connect to it with an outgoing WebSocket tunnel,
-  through which they reach the apiserver; TLS to the apiserver is end to end. It also has the
-  controllers of `EdgeNodeUpgrade` and `Site`.
+  through which they reach the apiserver; TLS to the apiserver is end to end. It also gives nodes
+  their podCIDRs, keeps their pods through an outage and has the controller of `Site`.
 - **`2k8s-kube-api`** runs on every edge node, under systemd. It is the node's local API endpoint
   and answers reads from a cache on disk while the node is offline. It is also the node's agent: it
   installs the kubelet and `2k8s-kube-api` versions and the kubelet config that the cluster asks
   for, and goes back to the previous ones when the new ones are not healthy.
 
-Nodes are managed with the CRDs in `deploy/crds`, a ConfigMap for the kubelet's config, and node
-labels. A cluster with KubeEdge can [convert its nodes](deploy/kubeedge/README.md) one by one, and back.
+Nodes are managed with the CRD `Site`, ConfigMaps for the kubelet's config and for the sums of the binaries, and labels and
+annotations of the Node. A cluster with KubeEdge can [convert its nodes](deploy/kubeedge/README.md) one by one, and back.
+
+**About to change:** today a CRD `EdgeNodeUpgrade` and `2k8s-hub` walk over the nodes to upgrade or convert them. Before the first
+release two scripts for one node each [replace them](openspec/changes/2k8s-edge-node-scripts/proposal.md): one with kubectl that
+upgrades a node through its agent, one on the host that converts it from KubeEdge or back. A pipeline, an installer or a loop calls
+them.
 
 ## How long a node can stay disconnected
 

@@ -1,5 +1,8 @@
 # Releases
 
+> **About to change:** `EdgeNodeUpgrade` will be replaced by scripts for one node before the first release, see
+> [the proposal](../openspec/changes/2k8s-edge-node-scripts/proposal.md). This page describes what is built today.
+
 | Tag | Workflow | What it publishes |
 |---|---|---|
 | `v<version>` | `release.yaml` | GitHub release with `2k8s-kube-api-<version>-linux-{amd64,arm64}`, `SHA256SUMS`, `2k8s-hub-image.txt`, `2k8s-edge-convert-image.txt`, `2k8s-edge-licenses-<version>.tar.gz` with the licenses of what is in the binaries, the packages `2k8s-edge-node_<version>_linux_{amd64,arm64}.{deb,rpm}` with `SHA256SUMS.packages`, and the manifests that [install.md](install.md) names; images `ghcr.io/2youio/2k8s-hub:<version>` and `2k8s-edge-convert:<version>` |

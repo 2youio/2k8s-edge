@@ -22,9 +22,9 @@ Marks: **[v]** checked, with how; **[i]** inferred; **[?]** to check.
 | R10 | Up to 1000 edge nodes per cluster, possibly 10 000 | S1, S4, S10 (D8) |
 | R11 | `2k8s-hub` is highly available | S1 (D9) |
 | R12 | No compatibility with KubeEdge, but a way from it for existing clusters: nodes converted one by one, coexisting with KubeEdge meanwhile | S9 (D11) |
-| R13 | Managed through the Kubernetes control plane: no extra tools, utilities or APIs | S8 (D12) |
+| R13 | Managed through the Kubernetes control plane, without an API of our own; since 2026-12-23 with a script for one node where several steps belong together | S8 (D12) |
 | R14 | Run on any conformant Kubernetes cluster: self-managed ones of any distribution (S14, D16), and managed control planes (EKS, GKE, AKS) | S14 (D16), S11 (D14) |
-| R15 | Upgrades of edge nodes go group by group with drains, keep an operator's cordons, stop at a failure or on request, and tell the result of each node, so that an installer or a pipeline can drive them | S8, S9 |
+| R15 | An installer or a pipeline can upgrade edge nodes in its own order: each node by one call that can drain it, keeps an operator's cordon and tells the result. Groups and stops are the caller's since 2026-12-23 | S8, S9 |
 | R16 | Security: a taken-over edge node gives no more than that node had (one exception: D17) | S1 to S9 (D2, D5, D15) |
 
 ## Names
@@ -241,7 +241,7 @@ tunnel registry among themselves (D8); a stream for a node held elsewhere goes t
 that holds it. Losing a hub costs its edges one reconnect (at most 40 s); a rolling upgrade hands
 tunnels over spread across 60 s. Only the controllers (S8, S7, S9) have a leader: another hub takes them over.
 
-### D10 — CRDs when needed: `Site` and `EdgeNodeUpgrade`
+### D10 — CRDs when needed: `Site`
 
 CRDs are used where the data is an API object that people or an installer read and change,
 with its own settings or status (D12). They are not used for internal state, or for what a label
@@ -250,7 +250,7 @@ or ConfigMap already carries.
 | Need | Where it lives | Why |
 |---|---|---|
 | Site settings and status | **CRD `Site`** (`edge.2you.io/v1alpha1`, cluster-scoped), named as the site label (S8) | autonomy, site-local and the pod CIDR range per site; a per-site summary (nodes, Ready, tunnels) without listing 10 000 Nodes |
-| Edge software upgrades | **CRD `EdgeNodeUpgrade`** (S8) | versions, groups, drain and progress as one object that an installer or a pipeline applies and reads; conversions from KubeEdge too (S9) |
+| The versions of a node | annotation `edge.2you.io/target-version` on the Node, written by a script for one node (S8) | the node agent does the work and reports on the Node. A CRD `EdgeNodeUpgrade` with groups and progress was built and is given up, 2026-12-23: whoever has many nodes has a rolling upgrade already (D12) |
 | Site membership | node label `topology.2you.io/site`, with the same value in `topology.kubernetes.io/zone` | the EndpointSlice controller and CNIs read node labels; a CRD would need a controller to copy it there anyway |
 | Per-node overrides (autonomy, site-local, cluster DNS, node address) | node labels | one value per node, next to the node |
 | Kubelet settings | ConfigMap `2k8s-edge/kubelet-config` | a `KubeletConfiguration` has its own schema; a CRD would wrap it |
@@ -258,8 +258,8 @@ or ConfigMap already carries.
 | Tunnel registry | hubs' memory | per-tunnel objects are the writes D8 rules out |
 | Edge connected or not | Node Ready, the `Site` status, metrics | per-node status objects are the same write load as Leases |
 
-Edge clients do not read these CRDs: 2k8s-hub's controllers do, and turn them into node labels,
-annotations and pod tolerations. So the CRDs add nothing to the edge caches (and need no
+Edge clients do not read `Site`: 2k8s-hub's controllers do, and turn it into node labels,
+annotations and pod tolerations. So it adds nothing to the edge caches (and needs no
 protobuf).
 
 ### D11 — No KubeEdge compatibility; nodes convert one by one beside KubeEdge
@@ -267,16 +267,16 @@ protobuf).
 2k8s-edge does not speak KubeEdge's protocols and joins no KubeEdge node. A KubeEdge cluster still gets to 2k8s-edge without
 a new cluster (S9):
 
-- **Installing 2k8s-edge changes no node.** 2k8s-hub and the CRDs are beside cloudcore; the rights for conversions are a manifest of
-  their own.
-- **Nodes convert one by one, on request.** An `EdgeNodeUpgrade` with `mode: Convert` names nodes or selects them. Each is
-  drained, its DaemonSets' pods are taken off, a Job pinned to it has the host switch (no ssh, D12), and it is uncordoned once Ready
-  on 2k8s-edge under the same name and labels. If that fails, the host runs edgecore again. `mode: Revert` goes back while cloudcore is up.
+- **Installing 2k8s-edge changes no node.** 2k8s-hub and its CRD are beside cloudcore.
+- **Nodes convert one by one, by a script on the host** (decided 2026-12-23; so far an `EdgeNodeUpgrade` and a privileged Job do it). The
+  caller, such as a rolling upgrade, drains the node and takes its DaemonSets' pods off; the script has the host switch; the caller uncordons
+  the node once it is Ready on 2k8s-edge under the same name and labels. If that fails, the host runs edgecore again. The script also goes
+  back while cloudcore is up.
 - **A podCIDR cannot be changed.** Where that of a KubeEdge node is not of the range that 2k8s-hub gives podCIDRs from, the
-  hub makes a new Node under the same name, with a new UID, if a setting allows it.
+  caller makes a new Node under the same name, with a new UID.
 - **containerd gets the kubelet's cgroup driver** if it has another, and the old one back on a revert.
 - **Applications leave the node first.** A conversion restarts containers, so it takes the pods of DaemonSets off too. An
-  ordinary upgrade does not restart any, and does this only if asked to, with the field `evictApplications`.
+  ordinary upgrade does not restart any, and does this only if asked to.
 - **Mixed for as long as needed**, across cluster upgrades:
   - `2k8s-kube-api` listens at `127.0.0.1:10550`, KubeEdge's own address for its edge API, so DaemonSets can keep one pod template;
   - a 2k8s-hub controller keeps NodeGroups and site and zone labels in step both ways. cloudcore
@@ -287,24 +287,26 @@ a new cluster (S9):
 
 KubeEdge supports older Kubernetes versions than 2k8s-edge: see D16.
 
-### D12 — Managed through the Kubernetes control plane only
+### D12 — Managed through the Kubernetes control plane, one node by one script
 
-2k8s-edge has no tool, utility or API of its own for operators: no keadm, no node CLI, no admin
-endpoint on 2k8s-hub. Everything is read and changed with the Kubernetes API (S8):
+2k8s-edge has no API of its own for operators and no admin endpoint on 2k8s-hub. What it runs is read and changed with the
+Kubernetes API (S8). Changed 2026-12-23: 2k8s-edge does not walk over nodes. Where several steps on one node belong together, there is a
+script for that node (change `2k8s-edge-node-scripts`); until it is built, `EdgeNodeUpgrade` and its controllers in 2k8s-hub do it.
 
 - **Host access once**, for `join.sh`: the first binaries and a bootstrap token. After that no ssh is needed for the kubelet,
   its config and `2k8s-kube-api`. containerd and the rest of the host stay the owner's.
-- **Desired state** in `EdgeNodeUpgrade`, `Site`, ConfigMap `2k8s-edge/kubelet-config` and node
-  labels (D10).
+- **Desired state** in `Site`, ConfigMap `2k8s-edge/kubelet-config`, and labels and the target annotation of the Node (D10).
 - **The node agent is `2k8s-kube-api`**: already root under systemd on every edge node, it
   installs the versions and config the cluster names for its node, with digest checks and
   rollback. No extra DaemonSet or binary.
-- **Controllers in 2k8s-hub** walk upgrades (cordon, drain, target version, uncordon), keep
-  `Site` status, and add autonomy tolerations.
+- **Controllers in 2k8s-hub** keep `Site` status, give podCIDRs and add autonomy tolerations. They evict nothing and start no pods, so that a
+  taken-over hub cannot.
 - **Status** comes from Node conditions (`EdgeSoftwareCurrent`), annotations
   (`edge.2you.io/version`) and CRD status, all readable with kubectl.
-- **Conversions from KubeEdge** (S9) go the same way, through an `EdgeNodeUpgrade`, with a privileged Job per node.
-- **Installers and pipelines** apply these objects and read their status.
+- **An upgrade of a node** is a script with kubectl: cordon, drain if asked to, the target, the wait, uncordon. No ssh.
+- **A conversion from KubeEdge** (S9) is a script on the host: such a node has no agent of ours yet that could be told.
+- **Installers and pipelines** choose the nodes and their order, stop at a failure and report. The price: an upgrade ends with the machine
+  that runs it, though a node in the middle finishes or goes back by itself.
 
 ### D13 — 2k8s-hub keeps the edge status only the core can see
 
@@ -373,12 +375,12 @@ There is no artefact store of our own.
 
 | Artefact | Where | Named by |
 |---|---|---|
-| Images `2k8s-hub`, and `2k8s-edge-convert` for conversions | `ghcr.io/2youio/`, public | digest: the hub's in the released manifests, the other's in a file of the release |
-| Manifests and `join.sh` | GitHub release of `2youio/2k8s-edge` | version |
+| Image `2k8s-hub` | `ghcr.io/2youio/`, public | digest, in the released manifests |
+| Manifests, `join.sh` and the scripts for one node; the same for a joining host as a deb and an rpm | GitHub release of `2youio/2k8s-edge` | version |
 | `2k8s-kube-api`, amd64 and arm64 | GitHub release of `2youio/2k8s-edge` for its version | version, and SHA-256 from the build |
 | `kubelet`, amd64 and arm64 | the upstream binary, unchanged, its signature checked by the release workflow, in a release `kubelet-<version>` of the same repository | the same |
 
-The workflows are there; nothing has been released yet.
+The workflows are there and have run once. That release candidate was withdrawn; only the kubelet's release is published.
 
 - **Edges download directly, not through the tunnel**: the hub lets edge streams reach only the apiserver (D2). A strict
   firewall must allow `github.com` and `release-assets.githubusercontent.com`, to which its downloads redirect [v: seen on another
@@ -446,8 +448,8 @@ in-cluster config, are part of what a conformant cluster does.
 | S5 | Discovery and OpenAPI from the cache | R5 | S4 | [`2k8s-kube-api-discovery`](../../changes/2k8s-kube-api-discovery/) |
 | S6 | Site-local endpoint filter | R8 | S4 | [`2k8s-kube-api-site-local`](../../changes/2k8s-kube-api-site-local/) |
 | S7 | Disconnected operation: offline tokens, no eviction, offline restart | R7 | S4 | [`2k8s-kube-api-offline`](../../changes/2k8s-kube-api-offline/) |
-| S8 | Node lifecycle through the API: `EdgeNodeUpgrade` and `Site` CRDs, the node agent, kubelet config from a ConfigMap; the rolling 2k8s upgrade drives `EdgeNodeUpgrade`; an optional host step of the cluster's owner on each node | R13, R15 | S2 (S9 for the host step) | [`2k8s-edge-lifecycle`](../../changes/2k8s-edge-lifecycle/), [`2k8s-edge-host-step`](../../changes/2k8s-edge-host-step/), [`2k8s-edge-host-software`](../../changes/2k8s-edge-host-software/) |
-| S9 | Upgrade from KubeEdge: 2k8s-edge beside KubeEdge, nodes converted one by one through the API, KubeEdge removed after the last | R12 | S3, S5, S6, S7, S8 | [`2k8s-edge-upgrade`](../../changes/2k8s-edge-upgrade/) |
+| S8 | Node lifecycle: the node agent, the CRD `Site`, kubelet config from a ConfigMap; a script that upgrades one node, for a rolling upgrade to call, with an optional host step of the cluster's owner | R13, R15 | S2 | [`2k8s-edge-node-scripts`](../../changes/2k8s-edge-node-scripts/), [`2k8s-edge-lifecycle`](../../changes/2k8s-edge-lifecycle/), [`2k8s-edge-host-step`](../../changes/2k8s-edge-host-step/), [`2k8s-edge-host-software`](../../changes/2k8s-edge-host-software/) |
+| S9 | Upgrade from KubeEdge: 2k8s-edge beside KubeEdge, nodes converted one by one by a script on the host, KubeEdge removed after the last | R12 | S3, S5, S6, S7, S8 | [`2k8s-edge-node-scripts`](../../changes/2k8s-edge-node-scripts/), [`2k8s-edge-upgrade`](../../changes/2k8s-edge-upgrade/) |
 | S10 | Capacity: simulated edges, 1000 then 10 000 | R10 | S4 (S6, S7 for the full load) | [`2k8s-edge-scale`](../../changes/2k8s-edge-scale/) |
 | S11 | Managed control planes, not built: private node addresses for kubelet access; EKS Hybrid Nodes identity; GKE and AKS through an impersonating hub, each after its spike. Also the option of a kubelet port per node | R14 | S2, S3, S7 | [`2k8s-edge-managed-planes`](../../changes/2k8s-edge-managed-planes/) |
 | S12 | Optional, not scheduled: opt-in sharing of watches between the clients of a node, for a list of resources | R10 | S4; started only if S10 shows the need | [`2k8s-kube-api-shared-watches`](../../changes/2k8s-kube-api-shared-watches/) |
@@ -464,14 +466,14 @@ all passed.
 | Stage | State |
 |---|---|
 | S2, S14 | built, and verified on clusters; what was not is in their `tasks.md` |
-| S1, S3, S4, S5, S6, S7, S8 | built, and used by CI's clusters. Left, on a cluster: several hubs (S1); `attach` and metrics-server (S3); a comparison with a real apiserver, and a memory budget (S4); `kubectl explain` (S5); two nodes in one site (S6); a token first seen offline, a long outage, an expired certificate (S7); the first release, a new kubelet, groups of nodes (S8) |
-| S9 | built; one node was converted, reverted and converted again. Left: a site with nodes of both kinds |
-| S13 | the runner is built, `quick` passes. Left: the full suite |
+| S1, S3, S4, S5, S6, S7, S8 | built, and used by CI's clusters. Left, on a cluster: several hubs (S1); `attach` and metrics-server (S3); a comparison with a real apiserver, and a memory budget (S4); `kubectl explain` (S5); two nodes in one site (S6); a token first seen offline, a long outage, an expired certificate (S7); the first release, a new kubelet, the scripts in place of `EdgeNodeUpgrade` (S8) |
+| S9 | built with `EdgeNodeUpgrade`, and in CI: conversions and reverts in turn, also with the hub killed in the middle. Left: the script for a host in its place, a site with nodes of both kinds |
+| S13 | built; the full suite passes on 1.34 and 1.37 but for the listed exceptions, see `docs/conformance.md` |
 | S15 | edge pods reach `kubernetes.default`: built, in CI. The apiserver to edge pods: see the change |
 | S10, S11 | not started |
 | S12 | not scheduled |
 
-Nothing has been released, and no cluster in use runs it.
+Nothing has been released but the kubelet, and no cluster in use runs it.
 
 ## Open questions
 

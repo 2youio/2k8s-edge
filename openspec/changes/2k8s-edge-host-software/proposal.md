@@ -1,5 +1,8 @@
 # Proposal
 
+> **Changed 2026-12-23:** `EdgeNodeUpgrade` is given up for a script that upgrades one node
+> ([`2k8s-edge-node-scripts`](../2k8s-edge-node-scripts/proposal.md)). Read "an upgrade names containerd" as an option of that script.
+
 Part of stage S8 of `openspec/reference/2k8s-edge/README.md` (R13, R15, R16; decisions D12, D15). Approved by the user on 22 December 2026; part 1 is built first.
 [v] checked, with how; [i] inferred; [?] open.
 

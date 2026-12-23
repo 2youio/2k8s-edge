@@ -1,0 +1,59 @@
+## Purpose
+
+How one edge node gets other versions, or changes between KubeEdge and 2k8s-edge, and what is left to whoever runs the scripts.
+
+## ADDED Requirements
+
+### Requirement: 2k8s-edge does not walk over nodes
+2k8s-edge SHALL have no object and no controller that upgrades or converts several nodes. `2k8s-hub` SHALL have no right to evict pods, to create
+Jobs, or to delete or create Nodes.
+
+#### Scenario: A taken-over hub
+- **WHEN** someone uses the credentials of `2k8s-hub`
+- **THEN** they cannot run a pod on a node, and cannot delete or replace a Node
+
+### Requirement: A script upgrades one node without ssh
+A script SHALL give one 2k8s-edge node the target versions with kubectl, wait until the node reports them and is Ready, and say so. It SHALL cordon
+and drain the node only if asked to, uncordon only what it has cordoned, and take versions only of a build in ConfigMap `2k8s-edge/edge-artifacts`.
+
+#### Scenario: Success
+- **WHEN** the script runs for `edge-0001` with a build that the cluster has the sums of
+- **THEN** the node runs its versions, has the label `2you.io/version` with the build, and the exit code says done
+
+#### Scenario: The new version does not start
+- **WHEN** the node agent goes back to the versions of before
+- **THEN** the exit code says failed, the last line has the agent's reason, and the node is as before
+
+#### Scenario: An operator's cordon
+- **WHEN** the node was cordoned before the script ran
+- **THEN** it stays cordoned
+
+#### Scenario: Offline
+- **WHEN** the node has no tunnel
+- **THEN** the script says that it is not reachable, or, if asked to, sets the target without waiting, and the node applies it when it is back
+
+### Requirement: A caller can add a step of its own on the host
+The script SHALL run a pod from a manifest that the caller gives on the node, before it sets the target, and SHALL not set the target if the pod fails.
+
+#### Scenario: A failed step
+- **WHEN** the pod ends with an error
+- **THEN** the exit code says failed, and the node keeps its versions
+
+### Requirement: A script converts one host and goes back by itself
+A script run on a KubeEdge host SHALL switch it to 2k8s-edge, and another call SHALL switch it back while cloudcore is up. It SHALL download and check
+everything and try the hub before edgecore stops. If the node does not come up in time, or the host restarts half way, the host SHALL run edgecore again.
+
+#### Scenario: A wrong sum
+- **WHEN** a downloaded binary does not have its sum
+- **THEN** edgecore has not been stopped, and the exit code says failed
+
+#### Scenario: The connection of the caller breaks
+- **WHEN** the shell that runs the script ends during the switch
+- **THEN** the switch ends or goes back all the same, and the next call says which
+
+### Requirement: A script can be interrupted and run again
+Each script SHALL reach the same end when it is run again after it was stopped at any point.
+
+#### Scenario: Killed after the drain
+- **WHEN** the upgrade script is killed when the node is drained, and run again
+- **THEN** the node is upgraded and uncordoned

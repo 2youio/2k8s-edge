@@ -1,5 +1,8 @@
 # Converting the nodes of KubeEdge
 
+> **About to change:** `EdgeNodeUpgrade` will be replaced by scripts for one node before the first release, see
+> [the proposal](../../openspec/changes/2k8s-edge-node-scripts/proposal.md). This page describes what is built today.
+
 `2k8s-hub` switches nodes from KubeEdge's `edgecore` to the upstream kubelet and `2k8s-kube-api`, and back, on
 clusters with KubeEdge's CRDs and the RBAC of this directory. Elsewhere none of this runs. A node keeps its name,
 labels, taints and site; its pods are made again, and it may get another podCIDR.

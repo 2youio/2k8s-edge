@@ -1,5 +1,8 @@
 # Proposal
 
+> **Changed 2026-12-23:** a script on the host converts a node, called by whoever drains it; no `EdgeNodeUpgrade`, no Job and no image. How both kinds of node live side by side stays. [`2k8s-edge-node-scripts`](../2k8s-edge-node-scripts/proposal.md) replaces it. What
+> follows describes the code as it is until then.
+
 Stage S9 of `openspec/reference/2k8s-edge/README.md` (R12; decisions D11, D12). Needs S3, S5,
 S6, S7, S8.
 

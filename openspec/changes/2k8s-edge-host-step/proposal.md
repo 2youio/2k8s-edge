@@ -1,5 +1,8 @@
 # Proposal
 
+> **Changed 2026-12-23:** the host step becomes an option of the script that upgrades one node; no field of an `EdgeNodeUpgrade`, and no Job of the hub. [`2k8s-edge-node-scripts`](../2k8s-edge-node-scripts/proposal.md) replaces it. What
+> follows describes the code as it is until then.
+
 Part of stage S8 of `openspec/reference/2k8s-edge/README.md` (R13, R15; decision D12). Needs the Job code of S9.
 [v] checked, with how; [i] inferred; [?] open.
 
