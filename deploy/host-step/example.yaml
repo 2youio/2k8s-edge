@@ -37,7 +37,7 @@ template:
     hostPID: true
     containers:
       - name: step
-        image: docker.io/library/busybox:1.37 # by digest, if it is to stay the same
+        image: docker.io/library/busybox:1.38 # by digest, if it is to stay the same
         command: [sh, /step/step.sh]
         terminationMessagePolicy: FallbackToLogsOnError
         securityContext:

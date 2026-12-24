@@ -102,7 +102,7 @@ spec:
   terminationGracePeriodSeconds: 1
   containers:
     - name: web
-      image: docker.io/library/nginx:1.29-alpine
+      image: docker.io/library/nginx:1.31-alpine
       ports: [{containerPort: 80}]
 ---
 apiVersion: v1

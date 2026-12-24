@@ -55,7 +55,7 @@ spec:
   terminationGracePeriodSeconds: 1
   containers:
     - name: from-core
-      image: docker.io/library/nginx:1.29-alpine
+      image: docker.io/library/nginx:1.31-alpine
       command: [nginx, -c, /etc/nginx/test/nginx.conf, -g, "daemon off;"]
       ports: [{containerPort: 80}, {containerPort: 443}]
       readinessProbe: {httpGet: {path: /, port: 80}}

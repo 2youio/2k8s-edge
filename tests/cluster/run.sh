@@ -34,7 +34,7 @@ image=2k8s-hub:$name
 gateway=$name-gateway # the only way from the edge to the core
 kubelet_port=$(sed -n 's/^port: //p' deploy/node/kubelet-config.yaml)
 curl_image=quay.io/curl/curl:8.24.0
-nginx_image=docker.io/library/nginx:1.29-alpine
+nginx_image=docker.io/library/nginx:1.31-alpine
 
 clean() {
     docker rm -fv "$edge" "$edge-2" "$edge-3" "$gateway" "$name-releases" "$name-k3s" >/dev/null 2>&1 || :

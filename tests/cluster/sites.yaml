@@ -25,5 +25,5 @@ spec:
       terminationGracePeriodSeconds: 1
       containers:
         - name: everywhere
-          image: docker.io/library/nginx:1.29-alpine
+          image: docker.io/library/nginx:1.31-alpine
           ports: [{containerPort: 80}]

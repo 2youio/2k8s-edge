@@ -12,7 +12,7 @@ runc=1.3.6 runc_sum=3f3921dbbee7723e9868f97e88e51ffc910206e3ba55646e74d93d24ea76
 new=2.3.8 new_sum=71ff9e76ddf3091f3e8a19dac67a13ebdaa2c3c6d1202b582d30321208fe6597 # the one that hack/runtime.sh takes
 new_runc=1.5.3 new_runc_sum=50dcc0b257d724fe07f3852c2dda52340223f038227c7572644eec870741223e
 no_start=2.3.7 bad_runc=1.5.2 # made here, and good for nothing
-busybox=docker.io/library/busybox:1.37
+busybox=docker.io/library/busybox:1.38
 
 fetch_containerd() { # <name>-<version> <sum> <file>
     fetch "https://github.com/containerd/containerd/releases/download/v${1##*-}/$1-linux-$arch.tar.gz" "$2" "$3"
