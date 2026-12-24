@@ -112,11 +112,12 @@ none_terminating() {
     echo "$ending"
     [ -z "$ending" ]
 }
+# shellcheck disable=SC2254 # a pattern
+has_kubelet() { case $(node .status.nodeInfo.kubeletVersion) in $1) ;; *) return 1 ;; esac }
 # is_node <kubelet version, a pattern> <what runs> <what does not>
 is_node() {
     is_well
-    # shellcheck disable=SC2254 # a pattern
-    case $(node .status.nodeInfo.kubeletVersion) in $1) ;; *) fail "edge-1 runs $(node .status.nodeInfo.kubeletVersion), not $1" ;; esac
+    wait_for 60 has_kubelet "$1" # after a switch the Node has the other one's version for a moment
     on_edge systemctl is-active "$2.service" || fail "$2 does not run"
     ! on_edge systemctl is-active "$3.service" || fail "$3 runs too"
     [ "$(node .metadata.uid)" = "$node_uid" ] || fail "edge-1 is another Node now"
