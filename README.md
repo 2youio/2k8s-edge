@@ -144,6 +144,7 @@ compares 2k8s-edge as it is on `main` with the code of KubeEdge v1.23.1 and Open
 | Kubelet | stock | a modified one inside `edgecore` | stock |
 | Edge to core | tunnel of byte streams, TLS end to end to the apiserver | its own message protocol; `cloudcore` calls the apiserver for the edge | HTTPS from `YurtHub` on each node to the apiserver |
 | API requests of edge pods | sent with the pod's own credentials | checked on the edge, then sent by `cloudcore`: as itself, or as the node | sent with the pod's own credentials; data a node pool shares is read by `YurtHub` |
+| Whose tokens the edge API accepts | all that the apiserver accepts; offline, those it accepted before and any valid ServiceAccount token | with [`requireAuthorization`](https://github.com/kubeedge/kubeedge/blob/v1.23.1/pkg/features/features.go) only those of ServiceAccounts that [have a pod on this node](https://github.com/kubeedge/kubeedge/blob/v1.23.1/cloud/pkg/policycontroller/manager/reconcile.go); without it, the default, it does not check who asks | all that the apiserver accepts; offline it does not check them |
 | Local cache | by identity, any client | one for the node, any client | by component; by default a list of system components, more by configuration |
 | Offline: object not in the cache | `503` | `404`, and an empty list for a list | `404` |
 | Offline: writes | refused with `503` | refused | creates are answered as if done, deletes refused |
