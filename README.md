@@ -21,7 +21,9 @@ described here is built and tested there, unless it says otherwise; flags, forma
 2. **Full Kubernetes conformance.** An edge node runs the stock kubelet and containerd, and its pods
    use the ordinary Kubernetes API with their own credentials, in JSON or protobuf, with discovery and
    real watches. The measure is the upstream `[Conformance]` tests, run on edge nodes:
-   [the results](docs/conformance.md), with the reason for each failure.
+   [the results](docs/conformance.md), with the reason for each failure. They are the tests that
+   [Sonobuoy](https://sonobuoy.io) runs, from the same upstream image, started by
+   [our own runner](tests/conformance/README.md), which keeps the tests' pods on the edge nodes.
 3. **Security.** An edge node stands where others can touch it, so taking one over must not give more
    than that node had. One exception so far: its certificate for its own pods is good for
    `kubernetes.default` anywhere in the cluster, [until it expires](docs/requirements.md#pods-that-use-the-api).
@@ -150,7 +152,7 @@ compares 2k8s-edge as it is on `main` with the code of KubeEdge v1.23.1 and Open
 | Offline: writes | refused with `503` | refused | creates are answered as if done, deletes refused |
 | Protobuf from the edge API | yes | no, JSON and YAML | yes |
 | Discovery offline | all groups, OpenAPI | what was asked before | a few fixed paths |
-| Upstream conformance tests on edge nodes | all of them are run: 422 of 424 passed on Kubernetes 1.34 and 456 of 462 on 1.37, and all of them with `autonomySeconds: 300`; [full results](docs/conformance.md) | its CI runs a part, 222 of the 424 of 1.34: those of [six test packages](https://github.com/kubeedge/kubeedge/blob/v1.23.1/build/conformance/kubernetes/kube_conformance_test.go), without the serial ones and [a list of skips](https://github.com/kubeedge/kubeedge/blob/v1.23.1/build/conformance/kubernetes/edge_skip_case.yaml) | no such run found in its repository or documentation |
+| Upstream conformance tests on edge nodes | all of them are run: 422 of 424 passed on Kubernetes 1.34 and 456 of 462 on 1.37, and all of them with `autonomySeconds: 300`; [full results](docs/conformance.md) | its CI runs a part, 222 of the 424 of 1.34: those of [six test packages](https://github.com/kubeedge/kubeedge/blob/v1.23.1/build/conformance/kubernetes/kube_conformance_test.go), without the serial ones and [a list of skips](https://github.com/kubeedge/kubeedge/blob/v1.23.1/build/conformance/kubernetes/edge_skip_case.yaml) | its CI has [tests of its own](https://github.com/openyurtio/openyurt/tree/v1.7.0/test/e2e) only. The one result found is of 2021: [27 failures](https://github.com/openyurtio/openyurt/issues/562) with 0.5.0 on Kubernetes 1.20, which passed with pods not going through `YurtHub`; [WebSocket support](https://github.com/openyurtio/openyurt/pull/673) followed, but no newer result |
 | Clusters it joins | any conformant cluster with its own control plane hosts, so not yet a managed one | any conformant cluster | kubeadm and others, with `yurtadm` |
 | `exec`, `attach` and `logs` behind NAT | yes, through a port of the edge kubelets that leads to the hub | yes, through `cloudstream` | yes, through Raven |
 | `port-forward` behind NAT | yes, the same way | no: [`cloudstream`](https://github.com/kubeedge/kubeedge/blob/v1.23.1/cloud/pkg/cloudstream/streamserver.go) has no route for it | yes, through Raven |
