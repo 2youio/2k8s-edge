@@ -383,7 +383,8 @@ func (f *fakeAPI) serveGet(w http.ResponseWriter, r *http.Request, fp fakePath) 
 	}
 	f.mu.Unlock()
 	if !ok {
-		f.status(w, r, apierrors.NewNotFound(schema.GroupResource{Resource: fp.res}, fp.name))
+		res := strings.Split(fp.res, "/")
+		f.status(w, r, apierrors.NewNotFound(schema.GroupResource{Group: res[0], Resource: res[2]}, fp.name))
 		return
 	}
 	f.write(w, r, http.StatusOK, obj)

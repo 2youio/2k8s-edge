@@ -18,7 +18,7 @@ metadata:
 rules:
   - apiGroups: [""]
     resources: [configmaps]
-    resourceNames: [test]
+    resourceNames: [test, missing]
     verbs: [get]
   - apiGroups: [discovery.k8s.io]
     resources: [endpointslices]

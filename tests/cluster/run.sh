@@ -650,6 +650,8 @@ read_api() {
 read_config() {
     read_api "$edge" /api/v1/namespaces/default/configmaps/test | grep -q '"greeting": *"hello"'
 }
+# told_missing: the node's API says of a ConfigMap that there is none.
+told_missing() { read_api "$edge" /api/v1/namespaces/default/configmaps/missing 2>&1 | grep -q 'error: 404'; }
 read_node() {
     on_edge curl -fsS -m 20 --cacert /root/api-ca.crt --cert /var/lib/kubelet/pki/kubelet-client-current.pem \
         https://127.0.0.1:10550/api/v1/nodes/edge-1 | grep -q '"name": *"edge-1"'
@@ -672,6 +674,7 @@ discovers() {
 discovers_all() { api_resources && discovers; }
 wait_for 60 read_config
 wait_for 60 read_node
+wait_for 60 told_missing
 wait_for 60 in_cluster
 wait_for 90 discovers_all
 if [ "$with" = outage ]; then
@@ -688,6 +691,7 @@ api_diff
 docker pause "$gateway" >/dev/null # what is sent vanishes, as on a broken link
 wait_for 180 read_config
 wait_for 60 read_node
+wait_for 60 told_missing
 wait_for 60 offline_web
 wait_for 60 in_cluster
 wait_for 60 discovers
@@ -705,6 +709,7 @@ wait_for 60 hub_names_node
 keeps_containers 2k8s-kube-api.service kubelet.service # which now start from the disk
 wait_for 120 read_config
 wait_for 60 read_node
+wait_for 60 told_missing
 wait_for 60 offline_web
 wait_for 60 in_cluster
 wait_for 60 discovers
@@ -729,6 +734,7 @@ sleep 10 # for cgroup.service
 wait_for 300 started_again web client ticker in-cluster from-core
 wait_for 120 read_config
 wait_for 60 read_node
+wait_for 60 told_missing
 wait_for 120 offline_web
 wait_for 60 in_cluster
 

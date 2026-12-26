@@ -69,6 +69,32 @@ first seen offline. A token whose `exp` has passed SHALL get `401`.
 - **WHEN** a client sends a token past its `exp`
 - **THEN** it gets `401`
 
+### Requirement: Offline a client is told again that an object does not exist
+When the apiserver has answered a client's get with a `404` that names the object, `2k8s-kube-api` SHALL
+answer the client's identity the same while the tunnel is down, also after a restart of its own, but not once a
+get, list or watch of that identity has shown the object or a write of it may have created it. It SHALL keep
+the 100 such answers per identity used last.
+
+#### Scenario: calico-node after a reboot during an outage
+- **WHEN** calico-node, which reads the ConfigMap `kubeadm-config` whenever it starts, has got `404` for it online, and its node reboots during an outage
+- **THEN** it gets `404` again and starts, and pods on the pod network get their addresses
+
+#### Scenario: The object is created later
+- **WHEN** the object is created after the `404`, the client gets it, or it comes in one of the client's lists or watches, and then the tunnel goes down
+- **THEN** a get does not answer `404`
+
+#### Scenario: Asked for long ago
+- **WHEN** a client that got an object or a `404` runs on for longer than unused entries are kept, and its node then reboots during an outage
+- **THEN** it gets the same again: `2k8s-kube-api` has asked the apiserver meanwhile
+
+#### Scenario: No such path
+- **WHEN** the `404` was about the path, as for an API that the cluster does not serve
+- **THEN** the client gets `503` while the tunnel is down
+
+#### Scenario: Another identity
+- **WHEN** a client that never asked for the object gets it while the tunnel is down
+- **THEN** it gets `503`
+
 ### Requirement: A node restarts without the core
 `2k8s-kube-api` SHALL start and serve from its disk cache with no tunnel. The kubelet SHALL then start every pod of the node
 whose image containerd holds and need not be pulled, and with a CNI that needs no call to the API also those of the pod network. The CNI config of

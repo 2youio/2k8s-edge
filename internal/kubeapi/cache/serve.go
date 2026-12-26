@@ -54,8 +54,10 @@ func (c *Cache) serveRead(w http.ResponseWriter, r *http.Request, cl *client, re
 			answer, err = c.storedAnswer(req)
 		}
 	}
-	if err == nil {
+	if err == nil || apierrors.IsNotFound(err) {
 		c.touch(cl.id, sel)
+	}
+	if err == nil {
 		err = writeEncoded(w, req.target, http.StatusOK, answer)
 	}
 	if err != nil {
@@ -191,7 +193,8 @@ func (c *Cache) storedGet(req *request) (runtime.Object, error) {
 }
 
 // storedObject is the object of a get as the apiserver sent it, from the newest stored selection
-// that can tell: one holding it, or one that would hold it if it existed (404).
+// that can tell: one holding it, or one that would hold it if it existed (404). Without one, a
+// get that found no object can, which has no resourceVersion and so comes last.
 func (c *Cache) storedObject(id Identity, get selector) (runtime.Object, error) {
 	key, gvr := get.key(), get.gvr()
 	byName := request{gvr: gvr, namespace: get.Namespace, labels: labels.Everything(),
@@ -217,7 +220,7 @@ func (c *Cache) storedObject(id Identity, get selector) (runtime.Object, error) 
 			}
 			return obj, err
 		}
-		if !exists && covers(m, &byName) {
+		if !exists && (m.Missing || covers(m, &byName)) {
 			return nil, apierrors.NewNotFound(gvr.GroupResource(), get.Name)
 		}
 	}

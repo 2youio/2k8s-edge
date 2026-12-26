@@ -91,6 +91,11 @@ func (s selector) key() string {
 		s.Subresource, s.Labels, s.Fields}, "\x1f")
 }
 
+// getPrefix starts the keys of all gets in s's namespace of its resource.
+func (s selector) getPrefix() string {
+	return strings.Join([]string{"g", s.Group, s.Version, s.Resource, s.Namespace, ""}, "\x1f")
+}
+
 func (s selector) gvr() schema.GroupVersionResource {
 	return schema.GroupVersionResource{Group: s.Group, Version: s.Version, Resource: s.Resource}
 }
@@ -118,6 +123,15 @@ func splitPath(p string) (gv schema.GroupVersion, rest []string, ok bool) {
 	return gv, nil, false
 }
 
+// splitNamespace splits the namespace, if there is one, off the rest that splitPath returns.
+func splitNamespace(parts []string) (namespace string, rest []string) {
+	// As the apiserver: namespaces/<ns>/status and /finalize are of the Namespace.
+	if parts[0] == "namespaces" && len(parts) > 2 && parts[2] != "status" && parts[2] != "finalize" {
+		return parts[1], parts[2:]
+	}
+	return "", parts
+}
+
 // plainPath reports whether p has only segments that can be names: the cache asks upstream by
 // a path of its own, which would be another one with "..", "%2F" or nothing in it.
 func plainPath(p string) bool {
@@ -134,10 +148,7 @@ func parseRequest(r *http.Request, id Identity) (*request, bool) {
 		return nil, false
 	}
 	req := &request{id: id}
-	// As the apiserver: namespaces/<ns>/status and /finalize are of the Namespace.
-	if parts[0] == "namespaces" && len(parts) > 2 && parts[2] != "status" && parts[2] != "finalize" {
-		req.namespace, parts = parts[1], parts[2:]
-	}
+	req.namespace, parts = splitNamespace(parts)
 	req.gvr = gv.WithResource(parts[0])
 	if len(parts) > 1 {
 		req.name = parts[1]

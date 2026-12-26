@@ -771,7 +771,7 @@ func TestGetOfDeletedObjectLeavesNoEntry(t *testing.T) {
 	e.expect(http.StatusNotFound, tok, path)
 	e.tun.set(true)
 	resp, body := e.get(tok, path, mediaJSON)
-	if resp.StatusCode != http.StatusServiceUnavailable || bytes.Contains(body, []byte(`"uid"`)) {
+	if resp.StatusCode != http.StatusNotFound || bytes.Contains(body, []byte(`"uid"`)) {
 		t.Fatalf("offline get of deleted: %d %s", resp.StatusCode, body)
 	}
 	// A selection never listed online cannot be answered offline.
@@ -1023,7 +1023,8 @@ func TestPrune(t *testing.T) {
 	for _, m := range ms {
 		left = append(left, m.Selector.path())
 	}
-	if want := []string{configMaps + "/two", "/api/v1/namespaces/default/pods"}; !slices.Equal(left, want) {
+	// The gets are asked again, as long as there is a token to ask with.
+	if want := []string{configMaps + "/one", configMaps + "/two", "/api/v1/namespaces/default/pods"}; !slices.Equal(left, want) {
 		t.Fatalf("left %v, want %v", left, want)
 	}
 	if ms, _ := e.store.metas("system:serviceaccount:kube-system:b"); len(ms) != 0 {

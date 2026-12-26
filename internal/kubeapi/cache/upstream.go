@@ -184,14 +184,30 @@ func (b *timedBody) Close() error {
 	return b.ReadCloser.Close()
 }
 
+// missing reports whether err is an answer that sel's object does not exist. One about the path,
+// or of a server on the way, does not name the object.
+func missing(sel selector, err error) bool {
+	if !sel.Get || sel.Subresource != "" || !apierrors.IsNotFound(err) {
+		return false
+	}
+	d := statusObject(err).Details
+	return d != nil && d.Name == sel.Name && d.Group == sel.Group && d.Kind == sel.Resource
+}
+
 // refusedRead drops what is stored for sel, and ends its watches, when the
 // apiserver's err says that id may not read it any more, or the object is gone.
-func (c *Cache) refusedRead(id Identity, sel selector, cause error) {
+// It keeps that the object is missing if recent: the answer was not from an older state.
+func (c *Cache) refusedRead(id Identity, sel selector, recent bool, cause error) {
 	if !apierrors.IsForbidden(cause) && !(sel.Get && apierrors.IsNotFound(cause)) {
 		return
 	}
 	err := func() error {
-		if sel.Get {
+		switch gone := missing(sel, cause); {
+		case gone && recent:
+			return c.cfg.Store.markMissing(string(id), sel, c.usedNow())
+		case gone:
+			return c.cfg.Store.dropFound(string(id), sel.key())
+		case sel.Get:
 			return c.cfg.Store.drop(string(id), sel.key())
 		}
 		if m, _, err := c.state(id, sel); err != nil || !m.stored() {
@@ -204,7 +220,7 @@ func (c *Cache) refusedRead(id Identity, sel selector, cause error) {
 		return s.discard(cause)
 	}()
 	if err != nil {
-		c.cfg.Logf("cache: dropping %s of %s: %v", sel.path(), id, err)
+		c.cfg.Logf("cache: %s of %s, refused: %v", sel.path(), id, err)
 	}
 }
 
@@ -237,7 +253,7 @@ func statusError(resp *http.Response) error {
 func (c *Cache) fetch(ctx context.Context, cl *client, sel selector, q url.Values, background bool) (runtime.Object, error) {
 	resp, err := c.upstream(ctx, cl, sel, q, background)
 	if err != nil {
-		c.refusedRead(cl.id, sel, err)
+		c.refusedRead(cl.id, sel, q.Get("resourceVersion") == "", err)
 		return nil, err
 	}
 	defer resp.Body.Close()

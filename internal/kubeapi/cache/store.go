@@ -94,6 +94,8 @@ type selMeta struct {
 	// APIVersion and Kind are of the list, or of the object for a get.
 	APIVersion string `json:"apiVersion"`
 	Kind       string `json:"kind"`
+	// Missing is of a get that found no object: there is no set, but this can be told offline.
+	Missing bool `json:"missing,omitempty"`
 }
 
 // stored reports whether m is of a stored set: those always have a kind.
@@ -423,16 +425,22 @@ func (s *Store) meta(id, key string) (selMeta, error) {
 func (s *Store) metas(id string) ([]selMeta, error) {
 	var out []selMeta
 	err := s.view(func(tx *bolt.Tx) error {
-		idb := tx.Bucket(bucketIDs).Bucket([]byte(id))
-		if idb == nil {
-			return nil
-		}
-		return idb.ForEachBucket(func(k []byte) error {
-			out = append(out, readMeta(idb.Bucket(k)))
-			return nil
-		})
+		return each(tx, id, func(_ *bolt.Bucket, m selMeta) { out = append(out, m) })
 	})
 	return out, err
+}
+
+// each calls fn with id's stored selections.
+func each(tx *bolt.Tx, id string, fn func(*bolt.Bucket, selMeta)) error {
+	idb := tx.Bucket(bucketIDs).Bucket([]byte(id))
+	if idb == nil {
+		return nil
+	}
+	return idb.ForEachBucket(func(k []byte) error {
+		b := idb.Bucket(k)
+		fn(b, readMeta(b))
+		return nil
+	})
 }
 
 // errSetGone is of a set dropped since the caller learned of it.
@@ -548,7 +556,7 @@ func (s *Store) replace(id, key string, m selMeta, objs []storedObject, base uin
 			return err
 		}
 		for _, ch := range out.changes {
-			if err := applyChange(ob, ch); err != nil {
+			if err := applyChange(tx, id, m.Selector, ob, ch); err != nil {
 				return err
 			}
 		}
@@ -591,11 +599,21 @@ func dropWhere(tx *bolt.Tx, cond func(*bolt.Bucket, selMeta) bool) ([]storedSele
 	return dropped, nil
 }
 
-func applyChange(ob *bolt.Bucket, ch change) error {
+// applyChange applies ch to ob, the objects of id's selection sel. One in a list is not missing.
+func applyChange(tx *bolt.Tx, id string, sel selector, ob *bolt.Bucket, ch change) error {
 	if ch.Type == watch.Deleted {
 		return ob.Delete([]byte(ch.Obj.Key))
 	}
-	return ob.Put([]byte(ch.Obj.Key), ch.Obj.Data)
+	if err := ob.Put([]byte(ch.Obj.Key), ch.Obj.Data); err != nil || sel.Get {
+		return err
+	}
+	get := selector{Get: true, Group: sel.Group, Version: sel.Version, Resource: sel.Resource}
+	get.Namespace, get.Name, _ = strings.Cut(ch.Obj.Key, "/")
+	key := get.key()
+	if b := selBucket(tx, id, key); b != nil && readMeta(b).Missing {
+		return dropBucket(tx, id, key)
+	}
+	return nil
 }
 
 // apply stores the selection's new meta and the changes that lead to it, none
@@ -609,7 +627,7 @@ func (s *Store) apply(id, key string, m selMeta, changes ...change) error {
 		ob := b.Bucket(bucketObjects)
 		for i, ch := range changes {
 			changes[i].Old = bytes.Clone(ob.Get([]byte(ch.Obj.Key)))
-			if err := applyChange(ob, ch); err != nil {
+			if err := applyChange(tx, id, m.Selector, ob, ch); err != nil {
 				return err
 			}
 		}
@@ -617,9 +635,103 @@ func (s *Store) apply(id, key string, m selMeta, changes ...change) error {
 	})
 }
 
+// maxMissing bounds the gets kept per identity that found no object.
+const maxMissing = 100
+
+// markMissing keeps that the get sel found no object, instead of what is stored for it. Beyond
+// maxMissing the one longest unused goes.
+func (s *Store) markMissing(id string, sel selector, now time.Time) error {
+	key := sel.key()
+	if have, err := s.meta(id, key); err != nil || have.Missing {
+		return err
+	}
+	return s.update(func(tx *bolt.Tx) error {
+		if err := makeRoom(tx, id); err != nil {
+			return err
+		}
+		b, ob, err := createSelBucket(tx, id, key)
+		if err != nil {
+			return err
+		}
+		if b.Get(keyUsed) == nil {
+			if err := writeUsed(b, now); err != nil {
+				return err
+			}
+		}
+		if err := ob.Delete([]byte(objectKey(sel.Namespace, sel.Name))); err != nil {
+			return err
+		}
+		return writeMeta(b, selMeta{Selector: sel, Missing: true})
+	})
+}
+
+// makeRoom drops id's mark longest unused if there are maxMissing.
+func makeRoom(tx *bolt.Tx, id string) error {
+	marks := 0
+	var oldest string
+	var used time.Time
+	err := each(tx, id, func(b *bolt.Bucket, m selMeta) {
+		if !m.Missing {
+			return
+		}
+		if u := readUsed(b); marks == 0 || u.Before(used) {
+			oldest, used = m.Selector.key(), u
+		}
+		marks++
+	})
+	if err != nil || marks < maxMissing {
+		return err
+	}
+	return dropBucket(tx, id, oldest)
+}
+
+// dropMissing drops id's mark of the get sel, or with no name all of its resource and namespace.
+// It writes only when there is something to remove.
+func (s *Store) dropMissing(id string, sel selector) error {
+	prefix := []byte(sel.key())
+	if sel.Name == "" {
+		prefix = []byte(sel.getPrefix())
+	}
+	marked := func(tx *bolt.Tx) (keys []string) {
+		idb := tx.Bucket(bucketIDs).Bucket([]byte(id))
+		if idb == nil {
+			return nil
+		}
+		cur := idb.Cursor()
+		for k, _ := cur.Seek(prefix); bytes.HasPrefix(k, prefix); k, _ = cur.Next() {
+			if readMeta(idb.Bucket(k)).Missing {
+				keys = append(keys, string(k))
+			}
+		}
+		return keys
+	}
+	var keys []string
+	err := s.view(func(tx *bolt.Tx) error {
+		keys = marked(tx)
+		return nil
+	})
+	if err != nil || len(keys) == 0 {
+		return err
+	}
+	return s.update(func(tx *bolt.Tx) error {
+		for _, k := range marked(tx) {
+			if err := dropBucket(tx, id, k); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
 // drop removes a selection, as when its object is gone.
 func (s *Store) drop(id, key string) error {
 	_, err := s.dropIf(id, key, func(*bolt.Bucket) bool { return true })
+	return err
+}
+
+// dropFound removes a selection unless it is of a get that found no object.
+func (s *Store) dropFound(id, key string) error {
+	_, err := s.dropIf(id, key, func(b *bolt.Bucket) bool { return !readMeta(b).Missing })
 	return err
 }
 
@@ -698,6 +810,8 @@ type storedSelection struct {
 	id  Identity
 	sel selector
 	rv  uint64 // the set is current at
+	// missing is selMeta.Missing.
+	missing bool
 }
 
 // unused lists the selections of all identities not used since cutoff.
@@ -718,7 +832,7 @@ func selections(tx *bolt.Tx, keep func(*bolt.Bucket, selMeta) bool) ([]storedSel
 		return idb.ForEachBucket(func(k []byte) error {
 			b := idb.Bucket(k)
 			if m := readMeta(b); keep(b, m) {
-				out = append(out, storedSelection{Identity(id), m.Selector, m.RV})
+				out = append(out, storedSelection{Identity(id), m.Selector, m.RV, m.Missing})
 			}
 			return nil
 		})

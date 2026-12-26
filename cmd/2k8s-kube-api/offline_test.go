@@ -90,6 +90,10 @@ func TestStartsWithoutTheCore(t *testing.T) {
 		if l, err := e.client(tok, nil).CoreV1().ConfigMaps("kube-system").List(ctx, metav1.ListOptions{}); err != nil || len(l.Items) != 1 {
 			t.Fatalf("configmaps: %v %v", l, err)
 		}
+		// calico-node starts if it is told that there is none.
+		if _, err := e.client(tok, nil).CoreV1().ConfigMaps("kube-public").Get(ctx, "kubeadm-config", metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+			t.Fatalf("a configmap that does not exist: %v", err)
+		}
 	}
 	tok, err := token()
 	if err != nil {
