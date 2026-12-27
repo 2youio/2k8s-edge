@@ -18,13 +18,16 @@ described here is built and tested there, unless it says otherwise; flags, forma
    told it, or an error that says the apiserver cannot be reached. It never gets an empty list or a
    "not found" made up on the way. 2k8s-edge sets no time limit;
    [what expires](#how-long-a-node-can-stay-disconnected) in the cluster does.
-2. **Full Kubernetes conformance.** An edge node runs the stock kubelet and containerd, and its pods
+2. **Edge nodes behind NAT.** The core needs no way to dial an edge node: no public address, no open port, no
+   VPN. The node dials out to one TCP port of the core, and all that the core wants from it, such as `exec`,
+   `logs` and `port-forward`, goes back through that connection.
+3. **Full Kubernetes conformance.** An edge node runs the stock kubelet and containerd, and its pods
    use the ordinary Kubernetes API with their own credentials, in JSON or protobuf, with discovery and
    real watches. The measure is the upstream `[Conformance]` tests, run on edge nodes:
    [the results](docs/conformance.md), with the reason for each failure. They are the tests that
    [Sonobuoy](https://sonobuoy.io) runs, from the same upstream image, started by
    [our own runner](tests/conformance/README.md), which keeps the tests' pods on the edge nodes.
-3. **Security.** An edge node stands where others can touch it, so taking one over must not give more
+4. **Security.** An edge node stands where others can touch it, so taking one over must not give more
    than that node had. One exception so far: its certificate for its own pods is good for
    `kubernetes.default` anywhere in the cluster, [until it expires](docs/requirements.md#pods-that-use-the-api).
    - The apiserver authenticates and authorizes every client, kubelets included, as itself. Nothing
@@ -35,7 +38,7 @@ described here is built and tested there, unless it says otherwise; flags, forma
    - A cached answer goes only to the identity it was given to, offline too.
    - Every component has the fewest rights it can work with, tested against the calls it makes, and
      binaries are installed only if they match the sums the cluster holds.
-4. **Any conformant cluster.** The core is any Kubernetes that passes the conformance tests, in the
+5. **Any conformant cluster.** The core is any Kubernetes that passes the conformance tests, in the
    cloud or on your own machines. Nothing depends on one distribution, and one
    manifest serves all. For now it needs the hosts of the control plane, so not a managed one.
 
@@ -145,6 +148,7 @@ compares 2k8s-edge as it is on `main` with the code of KubeEdge v1.23.1 and Open
 |---|---|---|---|
 | Kubelet | stock | a modified one inside `edgecore` | stock |
 | Edge to core | tunnel of byte streams, TLS end to end to the apiserver | its own message protocol; `cloudcore` calls the apiserver for the edge | HTTPS from `YurtHub` on each node to the apiserver |
+| Who connects, core or edge | the edge only: `2k8s-kube-api` on each node dials `2k8s-hub`, one TCP port, 10443; calls from the core go back through that tunnel | the edge only: `edgecore` on each node dials `cloudcore`, 10000 for messages (or QUIC, 10001), 10002 for certificates and [10004 for `cloudstream`](https://github.com/kubeedge/kubeedge/blob/v1.23.1/edge/pkg/edgestream/edgestream.go), which carries calls from the core | the edge: `YurtHub` on each node dials the apiserver. Calls from the core need Raven: a gateway node of each site behind NAT [dials the core's gateway](https://github.com/openyurtio/raven/blob/v0.4.4/pkg/networkengine/vpndriver/libreswan/libreswan.go), which needs a public address |
 | API requests of edge pods | sent with the pod's own credentials | checked on the edge, then sent by `cloudcore`: as itself, or as the node | sent with the pod's own credentials; data a node pool shares is read by `YurtHub` |
 | Whose tokens the edge API accepts | all that the apiserver accepts; offline, those it accepted before and any valid ServiceAccount token | with [`requireAuthorization`](https://github.com/kubeedge/kubeedge/blob/v1.23.1/pkg/features/features.go) only those of ServiceAccounts that [have a pod on this node](https://github.com/kubeedge/kubeedge/blob/v1.23.1/cloud/pkg/policycontroller/manager/reconcile.go); without it, the default, it does not check who asks | all that the apiserver accepts; offline it does not check them |
 | Local cache | by identity, any client | one for the node, any client | by component; by default a list of system components, more by configuration |
