@@ -1,0 +1,167 @@
+# Calico in place of the CNI config of 2k8s-edge-daemonsets.yaml, on edge nodes only: pods get addresses of the
+# node's podCIDR, and one ServiceAccount is that of calico-node and of the CNI plugin. See calico.sh.
+apiVersion: crd.projectcalico.org/v1
+kind: IPPool
+metadata:
+  name: pods
+spec: {cidr: 10.244.0.0/16, ipipMode: Never, vxlanMode: Never, natOutgoing: true}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: calico-cni-plugin-as-calico-node
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: calico-cni-plugin
+subjects:
+  - {kind: ServiceAccount, name: calico-node, namespace: kube-system}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: calico-edge
+  namespace: kube-system
+data:
+  # install-cni would ask for a token whenever its pod starts, which offline nobody can give it.
+  credentials.sh: |
+    set -eu
+    from=/var/run/secrets/kubernetes.io/serviceaccount
+    to=/etc/cni/net.d # also on the host
+    while :; do
+      for f in token ca.crt; do
+        cp $from/$f $to/calico-$f.new
+        mv $to/calico-$f.new $to/calico-$f
+      done
+      cat >$to/calico-kubeconfig <<END
+    apiVersion: v1
+    kind: Config
+    clusters: [{name: node, cluster: {server: "https://127.0.0.1:10550", certificate-authority: $to/calico-ca.crt}}]
+    users: [{name: calico, user: {tokenFile: $to/calico-token}}]
+    contexts: [{name: node, context: {cluster: node, user: calico}}]
+    current-context: node
+    END
+      [ "$1" = loop ] || exit 0
+      sleep 60
+    done
+  config: |-
+    {
+      "name": "k8s-pod-network",
+      "cniVersion": "0.3.1",
+      "plugins": [
+        {
+          "type": "calico",
+          "datastore_type": "kubernetes",
+          "nodename": "__KUBERNETES_NODE_NAME__",
+          "ipam": {"type": "host-local", "subnet": "usePodCidr"},
+          "policy": {"type": "k8s"},
+          "kubernetes": {"kubeconfig": "__KUBECONFIG_FILEPATH__"}
+        },
+        {"type": "portmap", "snat": true, "capabilities": {"portMappings": true}}
+      ]
+    }
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: calico-edge
+  namespace: kube-system
+spec:
+  selector:
+    matchLabels: {k8s-app: calico-edge}
+  template:
+    metadata:
+      labels: {k8s-app: calico-edge}
+    spec:
+      nodeSelector: {node-role.kubernetes.io/edge: ""}
+      tolerations: [{operator: Exists}]
+      hostNetwork: true
+      priorityClassName: system-node-critical
+      serviceAccountName: calico-node
+      automountServiceAccountToken: false # install-cni must not see it
+      terminationGracePeriodSeconds: 5
+      initContainers:
+        - name: credentials
+          image: quay.io/curl/curl:8.24.0
+          command: [sh, /script/credentials.sh, once]
+          securityContext: {runAsUser: 0}
+          volumeMounts: &credentials
+            - {name: script, mountPath: /script}
+            - {name: net-d, mountPath: /etc/cni/net.d}
+            - {name: api, mountPath: /var/run/secrets/kubernetes.io/serviceaccount, readOnly: true}
+        - name: plugins
+          image: quay.io/calico/third-party-cni-plugins:v3.33.1
+          securityContext: {runAsUser: 0}
+          volumeMounts:
+            - {name: plugins, mountPath: /stage}
+        - name: install-cni
+          image: quay.io/calico/calico:v3.33.1
+          args: [component, cni, install]
+          securityContext: {privileged: true, runAsUser: 0}
+          env:
+            - {name: CNI_CONF_NAME, value: 05-calico.conflist}
+            - {name: CNI_NET_DIR, value: /etc/cni/net.d}
+            - {name: SLEEP, value: "false"}
+            - name: CNI_NETWORK_CONFIG
+              valueFrom: {configMapKeyRef: {name: calico-edge, key: config}}
+            - name: KUBERNETES_NODE_NAME
+              valueFrom: {fieldRef: {fieldPath: spec.nodeName}}
+          volumeMounts:
+            - {name: bin, mountPath: /host/opt/cni/bin}
+            - {name: net-d, mountPath: /host/etc/cni/net.d}
+            - {name: plugins, mountPath: /opt/cni/bin}
+      containers:
+        - name: credentials-loop
+          image: quay.io/curl/curl:8.24.0
+          command: [sh, /script/credentials.sh, loop]
+          securityContext: {runAsUser: 0}
+          volumeMounts: *credentials
+        - name: calico-node
+          image: quay.io/calico/node:v3.33.1
+          securityContext: {privileged: true}
+          env:
+            - {name: DATASTORE_TYPE, value: kubernetes}
+            - {name: KUBERNETES_SERVICE_HOST, value: 127.0.0.1}
+            - {name: KUBERNETES_SERVICE_PORT, value: "10550"}
+            - {name: KUBERNETES_SERVICE_PORT_HTTPS, value: "10550"}
+            - {name: WAIT_FOR_DATASTORE, value: "true"}
+            - {name: CALICO_API_GROUP, value: crd.projectcalico.org/v1}
+            - {name: CALICO_NETWORKING_BACKEND, value: vxlan} # Felix alone: no BIRD
+            - {name: CALICO_MANAGE_CNI, value: "false"}
+            - {name: CALICO_DISABLE_FILE_LOGGING, value: "true"}
+            - {name: CLUSTER_TYPE, value: "k8s,2k8s-edge"}
+            - {name: IP, value: autodetect}
+            - {name: IP_AUTODETECTION_METHOD, value: kubernetes-internal-ip}
+            - {name: IP6, value: none}
+            - {name: NO_DEFAULT_POOLS, value: "true"}
+            - {name: USE_POD_CIDR, value: "true"}
+            - {name: FELIX_IPV6SUPPORT, value: "false"}
+            - {name: FELIX_DEFAULTENDPOINTTOHOSTACTION, value: ACCEPT}
+            - {name: FELIX_HEALTHENABLED, value: "true"}
+            - name: NODENAME
+              valueFrom: {fieldRef: {fieldPath: spec.nodeName}}
+          readinessProbe:
+            exec: {command: [calico, component, node, health, --felix-ready]}
+            timeoutSeconds: 10
+          volumeMounts:
+            - {name: modules, mountPath: /lib/modules, readOnly: true}
+            - {name: xtables-lock, mountPath: /run/xtables.lock}
+            - {name: run-calico, mountPath: /var/run/calico}
+            - {name: lib-calico, mountPath: /var/lib/calico}
+            - {name: net-d, mountPath: /host/etc/cni/net.d}
+            - {name: api, mountPath: /var/run/secrets/kubernetes.io/serviceaccount, readOnly: true}
+      volumes:
+        - name: api
+          projected:
+            sources:
+              - serviceAccountToken: {path: token, expirationSeconds: 172800}
+              - configMap: {name: 2k8s-kube-api-ca, items: [{key: ca.crt, path: ca.crt}]}
+              - downwardAPI: {items: [{path: namespace, fieldRef: {fieldPath: metadata.namespace}}]}
+        - {name: script, configMap: {name: calico-edge}}
+        - {name: plugins, emptyDir: {}}
+        - {name: modules, hostPath: {path: /lib/modules}}
+        - {name: xtables-lock, hostPath: {path: /run/xtables.lock, type: FileOrCreate}}
+        - {name: run-calico, hostPath: {path: /var/run/calico, type: DirectoryOrCreate}}
+        - {name: lib-calico, hostPath: {path: /var/lib/calico, type: DirectoryOrCreate}}
+        - {name: bin, hostPath: {path: /opt/cni/bin, type: DirectoryOrCreate}}
+        - {name: net-d, hostPath: {path: /etc/cni/net.d, type: DirectoryOrCreate}}

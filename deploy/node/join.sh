@@ -38,7 +38,7 @@ set_value() {
     key=${1%%=*}
     value=${1#*=}
     case $key in
-    NODE_NAME | HUB_URL | HUB_CA | CLUSTER_CA | CLIENT_CA | TOKEN_FILE | KUBELET | KUBE_API | KUBELET_CONFIG) ;;
+    NODE_NAME | HUB_URL | HUB_CA | CLUSTER_CA | CLIENT_CA | TOKEN_FILE | KUBELET | KUBE_API | KUBELET_CONFIG | OFFLINE_WRITES) ;;
     NODE_LABELS | NODE_TAINTS | RESOLV_CONF | POD_SIGNER | RELEASES_URL | HTTPS_PROXY | NO_PROXY) ;;
     *) die "unknown key '$key'" ;;
     esac
@@ -135,7 +135,7 @@ check() {
 verify() {
     NODE_NAME='' HUB_URL='' HUB_CA='' CLUSTER_CA='' CLIENT_CA='' TOKEN_FILE='' KUBELET='' KUBE_API=''
     NODE_LABELS='' NODE_TAINTS='node-role.kubernetes.io/edge:NoSchedule'
-    KUBELET_CONFIG=$src/kubelet-config.yaml RESOLV_CONF='' POD_SIGNER='' RELEASES_URL='' HTTPS_PROXY='' NO_PROXY=''
+    KUBELET_CONFIG=$src/kubelet-config.yaml RESOLV_CONF='' POD_SIGNER='' RELEASES_URL='' OFFLINE_WRITES='' HTTPS_PROXY='' NO_PROXY=''
     unset https_proxy no_proxy # the service will not have them
     while [ $# -gt 0 ]; do
         if [ "$1" = -f ]; then
@@ -172,6 +172,10 @@ verify() {
     fi
     kubelet_version=$("$KUBELET" --version) || die "$KUBELET does not run"
     kube_api_version=$("$KUBE_API" version) || die "$KUBE_API does not run"
+    if [ -n "$OFFLINE_WRITES" ]; then
+        [ -r "$OFFLINE_WRITES" ] || die "cannot read $OFFLINE_WRITES"
+        "$KUBE_API" check-offline-writes "$OFFLINE_WRITES" || die "OFFLINE_WRITES: $OFFLINE_WRITES is not valid"
+    fi
 }
 
 join() {
@@ -206,6 +210,7 @@ join() {
     install_version 2k8s-kube-api "$kube_api_version" "$KUBE_API"
     put "$opt/etc/kubelet-config-first/config.yaml" 644 <"$KUBELET_CONFIG"
     link "$opt/etc/kubelet-config" kubelet-config-first
+    [ -z "$OFFLINE_WRITES" ] || put "$opt/etc/offline-writes.yaml" 644 <"$OFFLINE_WRITES"
     put "$opt/etc/node.env" 600 <<END
 NODE_NAME=$NODE_NAME
 NODE_LABELS=capability.2you.io/edge-agent=2k8s-edge${NODE_LABELS:+,$NODE_LABELS}

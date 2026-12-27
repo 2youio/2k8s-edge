@@ -1,0 +1,18 @@
+# Writes that 2k8s-kube-api answers as done while the core is out of reach, though nobody gets them, for components
+# that do not start without. See README.md. A preset has the annotations that one component writes. Put one in only if
+# the component repeats the write until the core has it, or if nobody needs the value: else it is lost.
+enabled: [calico]
+presets:
+  calico:
+    # Written by the CNI plugin whenever a pod gets a network or loses it. Calico prefers the addresses in the pod's
+    # status, which the kubelet reports; containerID only protects the annotations of a newer sandbox.
+    podAnnotations:
+      - cni.projectcalico.org/podIP
+      - cni.projectcalico.org/podIPs
+      - cni.projectcalico.org/containerID
+    # calico-node compares them with the Node every minute, and writes them again. Not so WireguardPublicKey and
+    # WireguardPublicKeyV6: Felix would not repeat them.
+    nodeAnnotations:
+      - projectcalico.org/IPv4Address
+      - projectcalico.org/IPv6Address
+      - projectcalico.org/Interfaces

@@ -72,8 +72,8 @@ first seen offline. A token whose `exp` has passed SHALL get `401`.
 ### Requirement: Offline a client is told again that an object does not exist
 When the apiserver has answered a client's get with a `404` that names the object, `2k8s-kube-api` SHALL
 answer the client's identity the same while the tunnel is down, also after a restart of its own, but not once a
-get, list or watch of that identity has shown the object or a write of it may have created it. It SHALL keep
-the 100 such answers per identity used last.
+get, list or watch of that identity has shown the object or a write of it may have created it. The same holds for the apiserver's `404` to a list, which says that it does not
+serve the API. It SHALL keep the 100 such answers per identity used last.
 
 #### Scenario: calico-node after a reboot during an outage
 - **WHEN** calico-node, which reads the ConfigMap `kubeadm-config` whenever it starts, has got `404` for it online, and its node reboots during an outage
@@ -87,9 +87,17 @@ the 100 such answers per identity used last.
 - **WHEN** a client that got an object or a `404` runs on for longer than unused entries are kept, and its node then reboots during an outage
 - **THEN** it gets the same again: `2k8s-kube-api` has asked the apiserver meanwhile
 
+#### Scenario: The client creates it
+- **WHEN** the client creates the object with a `POST` after the `404`, and starts again while the tunnel is down
+- **THEN** its get is answered with the object
+
 #### Scenario: No such path
-- **WHEN** the `404` was about the path, as for an API that the cluster does not serve
+- **WHEN** the `404` to a get was about the path, as for an API that the cluster does not serve
 - **THEN** the client gets `503` while the tunnel is down
+
+#### Scenario: List of an API that the cluster does not serve
+- **WHEN** the apiserver itself has answered a client's list with `404`, as Felix's of KubeVirt's migrations, and the client sends the list again while the tunnel is down
+- **THEN** it gets `404` again, or `503` if it has been shown, or has written, anything of that API
 
 #### Scenario: Another identity
 - **WHEN** a client that never asked for the object gets it while the tunnel is down
@@ -97,7 +105,7 @@ the 100 such answers per identity used last.
 
 ### Requirement: A node restarts without the core
 `2k8s-kube-api` SHALL start and serve from its disk cache with no tunnel. The kubelet SHALL then start every pod of the node
-whose image containerd holds and need not be pulled, and with a CNI that needs no call to the API also those of the pod network. The CNI config of
+whose image containerd holds and need not be pulled, and with a CNI that needs no call to the API, or with Calico as below, also those of the pod network. The CNI config of
 `2k8s-edge-daemonsets.yaml` SHALL be such a one, with addresses from the node's `spec.podCIDR`.
 
 #### Scenario: Reboot during an outage
@@ -172,9 +180,27 @@ asked for, so that the kubelet asks again soon after a reconnect.
 
 ### Requirement: Writes are refused, not queued
 While the tunnel is down, `2k8s-kube-api` SHALL answer a write with `503` and `Retry-After`,
-and SHALL NOT replay it later. Only the kubelet's TokenRequest can get an answer, as above. The refusal of the kubelet's patch of a pod's status SHALL have no
+and SHALL NOT replay it later. Only the kubelet's TokenRequest can get an answer, as above, the creation of an object that exists, as below, and what
+`2k8s-edge/offline-writes` names. The refusal of the kubelet's patch of a pod's status SHALL have no
 `Retry-After`.
 
 #### Scenario: Status after reconnect
 - **WHEN** the tunnel comes back after an outage
 - **THEN** the node and its pods' status in the cluster are current within 1 minute, from the kubelet's own retries
+
+### Requirement: Offline an object that the client knows exists already
+While the tunnel is down, `2k8s-kube-api` SHALL answer the creation of an object with `409 AlreadyExists` if a get
+by the same identity would be answered with that object, and as any other write if not. The kubelet SHALL get
+`503` for either.
+
+#### Scenario: calico-node's Tiers
+- **WHEN** calico-node, which creates its default Tiers whenever it starts and exits at any other error, starts while the tunnel is down
+- **THEN** it hears that they exist, and starts, if it has read them before, as Felix does where it does not use Typha
+
+#### Scenario: Deleted by the client
+- **WHEN** a client creates an object, deletes it, and creates it again while the tunnel is down, and none of its stored lists has the object
+- **THEN** it gets `503`
+
+#### Scenario: Node deleted during the outage
+- **WHEN** a node reboots during an outage in which its Node is deleted, and the tunnel comes back
+- **THEN** its kubelet registers it again

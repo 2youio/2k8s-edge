@@ -19,6 +19,7 @@ import (
 	edgev1 "github.com/2youio/2k8s-edge/api/edge/v1alpha1"
 	"github.com/2youio/2k8s-edge/internal/castore"
 	"github.com/2youio/2k8s-edge/internal/controller/nodes"
+	"github.com/2youio/2k8s-edge/internal/kubeapi/offlinewrites"
 	"github.com/2youio/2k8s-edge/internal/tunnel/tunneltest"
 )
 
@@ -555,5 +556,54 @@ func TestSettingsBeforeVersions(t *testing.T) {
 	h.settle()
 	if !strings.Contains(h.env(), "RELEASES_URL=https://mirror.example\n") {
 		t.Errorf("node.env\n%s", h.env())
+	}
+}
+
+func TestOfflineWritesSetting(t *testing.T) {
+	const good = "enabled: [a]\npresets: {a: {podAnnotations: [a.example/x]}}\n"
+	h := newJoinedHost(t)
+	file := func() string {
+		b, _ := os.ReadFile(offlinewrites.File(h.dir))
+		return string(b)
+	}
+	h.set(map[string]string{"offline-writes": ""})
+	h.settle()
+	if file() != "" || h.env() != joinEnv || h.annotation() == "" {
+		t.Errorf("nothing enabled: %q", file())
+	}
+	h.set(map[string]string{"offline-writes": good})
+	h.settle()
+	h.condition(edgev1.ReasonCurrent, "")
+	if file() != good || h.env() != joinEnv {
+		t.Errorf("%q, node.env\n%s", file(), h.env())
+	}
+	h.set(map[string]string{"offline-writes": "enabled: [other]"})
+	h.settle()
+	h.condition(edgev1.ReasonConfigInvalid, `offline-writes: "other" is enabled, but not among the presets`)
+	if file() != good {
+		t.Errorf("a bad one replaced it: %q", file())
+	}
+	h.set(map[string]string{})
+	h.settle()
+	h.condition(edgev1.ReasonCurrent, "")
+	if file() != good {
+		t.Errorf("a missing key changed it: %q", file())
+	}
+}
+
+func TestOfflineWritesRolledBack(t *testing.T) {
+	h := newJoinedHost(t)
+	h.works = func(env string) bool { return !strings.Contains(env, "bad") }
+	h.set(map[string]string{"offline-writes": "enabled: []", "pod-signer": "bad"})
+	h.settle()
+	h.condition(edgev1.ReasonConfigRolledBack, "")
+	if _, err := os.Stat(offlinewrites.File(h.dir)); !os.IsNotExist(err) {
+		t.Errorf("the file was not there before: %v", err)
+	}
+	h.set(map[string]string{"offline-writes": "enabled: [none]", "pod-signer": "good"})
+	h.settle()
+	h.condition(edgev1.ReasonConfigInvalid, "offline-writes")
+	if !strings.Contains(h.env(), "POD_SIGNER=good\n") {
+		t.Errorf("a bad config keeps the rest away:\n%s", h.env())
 	}
 }

@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"maps"
 	"net/http"
 	"net/netip"
@@ -20,13 +19,10 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/apimachinery/pkg/util/strategicpatch"
 	"k8s.io/utils/ptr"
 )
 
 const (
-	// maxPodStatus bounds the size of a patch of a pod's status, as the apiserver does.
-	maxPodStatus = 3 << 20
 	// reportsSettle is how long reports are collected before clients see them: after a reboot
 	// those of all pods come at once.
 	reportsSettle = 100 * time.Millisecond
@@ -78,9 +74,9 @@ func podStatusPath(r *http.Request) (types.NamespacedName, bool) {
 // servePodStatus passes the kubelet's patch of a pod's status on. With the apiserver out of reach
 // it is refused, for the kubelet to send it again, but the node's other clients see it.
 func (c *Cache) servePodStatus(w http.ResponseWriter, r *http.Request, cl *client, pod types.NamespacedName) {
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxPodStatus))
+	body, err := readBody(w, r, maxWrite)
 	if err != nil {
-		writeStatus(w, r, apierrors.NewBadRequest("reading the patch: "+err.Error()))
+		writeStatus(w, r, err)
 		return
 	}
 	resp, answer, err := c.sendBody(r, cl, body)
@@ -150,11 +146,7 @@ func (c *Cache) report(cl *client, name types.NamespacedName, patch []byte) erro
 }
 
 func patchedPod(pod *corev1.Pod, patch []byte) (*corev1.Pod, error) {
-	old, err := json.Marshal(pod)
-	if err != nil {
-		return nil, err
-	}
-	merged, err := strategicpatch.StrategicMergePatch(old, patch, corev1.Pod{})
+	merged, err := patched(pod, string(types.StrategicMergePatchType), patch)
 	if err != nil {
 		return nil, err
 	}

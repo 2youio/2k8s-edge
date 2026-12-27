@@ -199,6 +199,7 @@ func newHost(t *testing.T) *host {
 	h.write("values/2k8s-kube-api", kubeAPI)
 	h.write("values/hub-ca.crt", pem+"hub")
 	h.write("values/cluster-ca.crt", pem+"cluster")
+	h.write("values/offline-writes.yaml", "enabled: []")
 	h.write("values/SHA256SUMS", fmt.Sprintf("%x  2k8s-kube-api-0.9.0-linux-amd64\n%x  kubelet-v1.34.2-linux-amd64\n", sha256.Sum256([]byte(kubeAPI)), sha256.Sum256([]byte(kubelet))))
 	h.write("values/values", values)
 	for _, f := range []string{"convert.sh", "../node/join.sh", "../node/kubelet-config.yaml", "../node/kubelet.service", "../node/2k8s-kube-api.service", "../node/2k8s-kube-api-failed.service"} {
@@ -389,6 +390,7 @@ SUMS=SHA256SUMS
 KUBELET_VERSION=v1.34.2
 NODE_LABELS=topology.2you.io/site=berlin
 RELEASES_URL=https://mirror.example
+OFFLINE_WRITES=offline-writes.yaml
 `
 
 func TestConvertAndRevert(t *testing.T) {
@@ -397,6 +399,9 @@ func TestConvertAndRevert(t *testing.T) {
 	h.settled("2k8s-edge")
 	if env := h.read("opt/2k8s-edge/etc/node.env"); !strings.Contains(env, "NODE_NAME=edge-1\n") || !strings.Contains(env, "site=berlin\n") || !strings.Contains(env, "RELEASES_URL=https://mirror.example\n") {
 		t.Errorf("node.env:\n%s", env)
+	}
+	if got := h.read("opt/2k8s-edge/etc/offline-writes.yaml"); got != "enabled: []" {
+		t.Errorf("offline-writes.yaml: %q", got)
 	}
 	// As if KubeEdge's files had been cleaned up.
 	h.remove("etc/kubeedge")

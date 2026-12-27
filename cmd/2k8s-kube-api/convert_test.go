@@ -97,3 +97,21 @@ func TestConvertScriptUsesKnownFlags(t *testing.T) {
 		t.Errorf("found %d calls", calls)
 	}
 }
+
+func TestCheckOfflineWrites(t *testing.T) {
+	dir := t.TempDir()
+	for file, want := range map[string]string{
+		"../../deploy/node/offline-writes.yaml":                    "",
+		tunneltest.Write(t, dir, "empty", nil):                     "",
+		tunneltest.Write(t, dir, "bad", []byte("enabled: [none]")): "not among the presets",
+		dir + "/missing": "no such file",
+	} {
+		err := run(t.Context(), []string{checkFileCommand, file})
+		if (err == nil) != (want == "") || (err != nil && !strings.Contains(err.Error(), want)) {
+			t.Errorf("%s: %v, want %q", file, err, want)
+		}
+	}
+	if err := run(t.Context(), []string{checkFileCommand}); err == nil {
+		t.Error("no file given")
+	}
+}

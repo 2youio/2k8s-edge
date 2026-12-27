@@ -5,6 +5,7 @@ package main
 import (
 	"cmp"
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -24,6 +25,7 @@ import (
 	"github.com/2youio/2k8s-edge/internal/joinenv"
 	"github.com/2youio/2k8s-edge/internal/kubeapi/cache"
 	"github.com/2youio/2k8s-edge/internal/kubeapi/discovery"
+	"github.com/2youio/2k8s-edge/internal/kubeapi/offlinewrites"
 	"github.com/2youio/2k8s-edge/internal/kubeapi/podaccess"
 	"github.com/2youio/2k8s-edge/internal/kubeapi/serving"
 	"github.com/2youio/2k8s-edge/internal/kubeapi/sitelocal"
@@ -67,6 +69,15 @@ func run(ctx context.Context, args []string) error {
 			return rollback(ctx, args[1:])
 		case checkCommand:
 			return check(ctx, args[1:])
+		case checkFileCommand:
+			if len(args) != 2 {
+				return errors.New("usage: " + checkFileCommand + " <file>")
+			}
+			b, err := os.ReadFile(args[1])
+			if err == nil {
+				_, err = offlinewrites.Parse(b)
+			}
+			return err
 		case fetchCommand:
 			return fetch(ctx, args[1:])
 		case "version":
@@ -100,6 +111,10 @@ func serve(ctx context.Context, args []string) error {
 	releases, err := agent.ParseReleasesURL(*releasesURL)
 	if err != nil {
 		return fmt.Errorf("--releases-url: %w", err)
+	}
+	offlineWrites, err := offlinewrites.Read(offlinewrites.File(*agentDir))
+	if err != nil { // it may be of a later version; without it the node still works
+		slog.Error("no offline writes are answered", "file", offlinewrites.File(*agentDir), "err", err)
 	}
 	kubelet := tf.kubelet()
 	tunnelConfig, err := tf.config()
@@ -145,6 +160,7 @@ func serve(ctx context.Context, args []string) error {
 		Transport:        transport,
 		KubeletTransport: kubeletTransport,
 		KubeletName:      cache.CommonName(kubelet),
+		OfflineWrites:    offlineWrites,
 		Store:            store,
 		Offline:          func() bool { return tun.DownFor() > offlineAfter },
 		NonResource:      docs.Serve,

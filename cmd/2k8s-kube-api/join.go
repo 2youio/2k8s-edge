@@ -29,6 +29,9 @@ import (
 // checkCommand opens the tunnel once: the node's join script runs it before it starts anything.
 const checkCommand = "check"
 
+// checkFileCommand checks a file of package offlinewrites, for join.sh.
+const checkFileCommand = "check-offline-writes"
+
 // tunnelFlags are what the tunnel is dialled with.
 type tunnelFlags struct {
 	hubURL, hubCA, cert, key, tokenFile string

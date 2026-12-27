@@ -35,6 +35,16 @@ func isOffline(err error) bool {
 	return errors.As(err, &o)
 }
 
+// errNoAPI is the apiserver's 404 to a list: it serves no such resource, as before its CRD is there.
+type errNoAPI struct{ error }
+
+func (e errNoAPI) Unwrap() error { return e.error }
+
+func isNoAPI(err error) bool {
+	var e errNoAPI
+	return errors.As(err, &e)
+}
+
 // isStatus reports whether err has an API status, as the apiserver's own do.
 func isStatus(err error) bool {
 	var st apierrors.APIStatus
@@ -105,7 +115,12 @@ func (c *Cache) upstream(ctx context.Context, cl *client, sel selector, q url.Va
 		if resp.StatusCode == http.StatusUnauthorized {
 			c.refused(cl)
 		}
-		return nil, statusError(resp)
+		err := statusError(resp)
+		// The header is the apiserver's, or an aggregated one's: a proxy on the way does not audit.
+		if !sel.Get && resp.StatusCode == http.StatusNotFound && resp.Header.Get("Audit-Id") != "" {
+			err = errNoAPI{err}
+		}
+		return nil, err
 	}
 	return resp, nil
 }
@@ -184,10 +199,13 @@ func (b *timedBody) Close() error {
 	return b.ReadCloser.Close()
 }
 
-// missing reports whether err is an answer that sel's object does not exist. One about the path,
+// missing reports whether err is an answer that sel's object, or a list's API, does not exist. One about the path,
 // or of a server on the way, does not name the object.
 func missing(sel selector, err error) bool {
-	if !sel.Get || sel.Subresource != "" || !apierrors.IsNotFound(err) {
+	if !sel.Get {
+		return isNoAPI(err)
+	}
+	if sel.Subresource != "" || !apierrors.IsNotFound(err) {
 		return false
 	}
 	d := statusObject(err).Details
@@ -196,21 +214,27 @@ func missing(sel selector, err error) bool {
 
 // refusedRead drops what is stored for sel, and ends its watches, when the
 // apiserver's err says that id may not read it any more, or the object is gone.
-// It keeps that the object is missing if recent: the answer was not from an older state.
+// It keeps that the object is missing if recent: the answer was not from an older state. It keeps
+// too that there is no such API, unless there is a set of it.
 func (c *Cache) refusedRead(id Identity, sel selector, recent bool, cause error) {
-	if !apierrors.IsForbidden(cause) && !(sel.Get && apierrors.IsNotFound(cause)) {
+	gone := missing(sel, cause)
+	if !apierrors.IsForbidden(cause) && !gone && !(sel.Get && apierrors.IsNotFound(cause)) {
 		return
 	}
 	err := func() error {
-		switch gone := missing(sel, cause); {
-		case gone && recent:
+		switch {
+		case gone && (recent || !sel.Get):
 			return c.cfg.Store.markMissing(string(id), sel, c.usedNow())
 		case gone:
 			return c.cfg.Store.dropFound(string(id), sel.key())
 		case sel.Get:
 			return c.cfg.Store.drop(string(id), sel.key())
 		}
-		if m, _, err := c.state(id, sel); err != nil || !m.stored() {
+		m, _, err := c.state(id, sel)
+		if err == nil && m.Missing {
+			return c.cfg.Store.drop(string(id), sel.key())
+		}
+		if err != nil || !m.stored() {
 			return err
 		}
 		s, err := c.selection(id, sel)

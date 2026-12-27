@@ -67,6 +67,7 @@ var (
 var (
 	badToken  = expected{code: 401, why: "the node checks the token itself, and says what is wrong with it"}
 	anonymous = expected{code: 401, why: "a client without credentials is not let through, also where the cluster has rights for system:anonymous"}
+	notServed = expected{code: 404, why: "the cache keeps that the apiserver has no such API, but not the text of its answer"}
 	whole     = expected{code: 200, why: "the cache asks for whole sets, and answers them whatever the limit is"}
 	oldest    = expected{code: 200, why: "the cache's history begins with its own first list, so the watch ends with 410 sooner", may: true}
 )
@@ -193,7 +194,7 @@ var cases = []testCase{
 	get("a subresource that does not exist", configMaps+"/a/none", notCached),
 	get("the status of what has none", configMaps+"/a/status", notKnown),
 	get("a proxy to a pod", pods+"/waiting/proxy/", notCached),
-	get("a type that does not exist", inNamespace+"/nones", notKnown),
+	get("a type that does not exist", inNamespace+"/nones", notServed),
 	get("a group that does not exist", "/apis/none.2you.io/v1/nones", notKnown),
 	get("a version that does not exist", "/apis/apps/v0/deployments", notKnown),
 	{name: "HEAD", request: request{method: http.MethodHead, path: configMaps + "/a"}, offline: notCached},
@@ -233,7 +234,8 @@ var cases = []testCase{
 
 	// Writes, none of which changes anything.
 	send("create", http.MethodPost, dryRun(configMaps), newConfigMap),
-	send("create one that is there", http.MethodPost, dryRun(configMaps), `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"a"}}`),
+	{name: "create one that is there", request: request{method: http.MethodPost, path: dryRun(configMaps),
+		body: `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"a"}}`}, offline: same},
 	send("create an invalid one", http.MethodPost, dryRun(configMaps), `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"A B"}}`),
 	send("create from no JSON", http.MethodPost, dryRun(configMaps), `{`),
 	send("create, forbidden", http.MethodPost, dryRun(secrets), `{"apiVersion":"v1","kind":"Secret","metadata":{"name":"new"}}`),

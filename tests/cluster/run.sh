@@ -7,7 +7,7 @@ cd "$(dirname "$0")/../.."
 here=tests/cluster
 
 usage() {
-    echo "usage: $here/run.sh [--keep] [--sites] [--with conformance|containerd|hubs|kubeedge|outage|upgrade] kind|k3s|microk8s <Kubernetes minor version, such as 1.37>" >&2
+    echo "usage: $here/run.sh [--keep] [--sites] [--with calico|conformance|containerd|hubs|kubeedge|outage|upgrade] kind|k3s|microk8s <Kubernetes minor version, such as 1.37>" >&2
     echo "       $here/run.sh clean" >&2
     exit 2
 }
@@ -20,7 +20,7 @@ while :; do
     --keep) keep=yes ;;
     --sites) sites=yes ;; # two more edge nodes
     --with) # another test, in a file of its own
-        case ${2:-} in conformance | containerd | hubs | kubeedge | outage | upgrade) with=$2 ;; *) usage ;; esac
+        case ${2:-} in calico | conformance | containerd | hubs | kubeedge | outage | upgrade) with=$2 ;; *) usage ;; esac
         shift
         ;;
     *) break ;;
@@ -79,6 +79,7 @@ esac
 [ "$with" != upgrade ] || [ "$2" = 1.37 ] || usage # it has a kubelet of that version
 [ "$with" != hubs ] || [ "$distribution" = kind ] || usage
 [ "$with" != containerd ] || [ "$distribution" = kind ] || usage
+[ "$with" != calico ] || [ "$distribution" = kind ] || usage # calico.yaml has its pods' range
 [ -z "$with" ] || [ -z "$sites" ] || usage
 # site_status <site> <number>: it has so many nodes, all with a tunnel.
 site_status() { [ "$(kubectl get site "$1" -o 'jsonpath={.status.nodes} {.status.connectedTunnels}')" = "$2 $2" ]; }
@@ -657,6 +658,13 @@ read_node() {
         https://127.0.0.1:10550/api/v1/nodes/edge-1 | grep -q '"name": *"edge-1"'
 }
 container() { on_edge crictl ps -q --no-trunc --name "^$1\$"; }
+# started_again <name>... : the containers run, and are not those in $work/before.
+started_again() {
+    for c in "$@"; do
+        id=$(container "$c")
+        [ -n "$id" ] && ! grep -q "$id" "$work/before" || return 1
+    done
+}
 offline_web() {
     on_edge crictl exec "$(container client)" curl -fsS -m 5 http://web.default.svc.cluster.local/ | grep -q nginx
 }
@@ -680,6 +688,11 @@ wait_for 90 discovers_all
 if [ "$with" = outage ]; then
     # shellcheck source=/dev/null
     . "$here/outage.sh"
+    exit
+fi
+if [ "$with" = calico ]; then
+    # shellcheck source=/dev/null
+    . "$here/calico.sh"
     exit
 fi
 # api_diff compares the answers of the node's API with the apiserver's.
@@ -715,13 +728,6 @@ wait_for 60 in_cluster
 wait_for 60 discovers
 
 step "a container dies during the outage"
-# started_again <name>... : the containers run, and are not those in $work/before.
-started_again() {
-    for c in "$@"; do
-        id=$(container "$c")
-        [ -n "$id" ] && ! grep -q "$id" "$work/before" || return 1
-    done
-}
 containers >"$work/before"
 on_edge crictl stop --timeout 0 "$(container web)"
 wait_for 60 started_again web

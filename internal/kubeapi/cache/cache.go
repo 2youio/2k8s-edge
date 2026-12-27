@@ -20,6 +20,8 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/httpstream"
 	"k8s.io/apimachinery/pkg/util/wait"
+
+	"github.com/2youio/2k8s-edge/internal/kubeapi/offlinewrites"
 )
 
 const userAgent = "2k8s-kube-api"
@@ -37,6 +39,9 @@ type Config struct {
 	// KubeletName returns the kubelet certificate's subject: a verified local
 	// client certificate with this common name is the kubelet. See CommonName.
 	KubeletName func() (string, error)
+	// OfflineWrites are annotations of this node and its pods whose writes are answered as done with the apiserver out of reach,
+	// though nobody gets them.
+	OfflineWrites offlinewrites.Preset
 	// Store is the disk cache.
 	Store *Store
 
@@ -257,6 +262,8 @@ func (c *Cache) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		c.serveTokenRequest(w, r, cl, tokenOf)
 	case isPodStatus && cl.kubelet():
 		c.servePodStatus(w, r, cl, pod)
+	case !ok && isResource && c.offline():
+		c.serveWriteOffline(w, r, cl)
 	case !ok:
 		c.passthrough(w, r, cl)
 	case req.verb == verbWatch:

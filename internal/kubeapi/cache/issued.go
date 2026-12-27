@@ -13,7 +13,6 @@ import (
 
 	authnv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -65,9 +64,9 @@ func issuedKey(sa Identity, tr *authnv1.TokenRequest) string {
 // serveTokenRequest passes a TokenRequest of the kubelet's for a pod on and keeps the answer.
 // With the apiserver out of reach it answers with the token kept, if that is good for long enough.
 func (c *Cache) serveTokenRequest(w http.ResponseWriter, r *http.Request, cl *client, sa Identity) {
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxTokenRequest))
+	body, err := readBody(w, r, maxTokenRequest)
 	if err != nil {
-		writeStatus(w, r, apierrors.NewBadRequest("reading the TokenRequest: "+err.Error()))
+		writeStatus(w, r, err)
 		return
 	}
 	obj, _ := decode(body)

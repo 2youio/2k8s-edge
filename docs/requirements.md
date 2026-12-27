@@ -156,7 +156,8 @@ nodes that it does not run on:
   Kind's kindnet stops because of that; Flannel and Calico look only at nodes they run on.
 - An edge pod's address may be the same as in another cluster, but not as in this one: podCIDRs are the cluster's.
 
-Calico is optional. If its `IPPool`s are there, `2k8s-hub` keeps its own podCIDRs out of them.
+Calico is optional. If its `IPPool`s are there, `2k8s-hub` keeps its own podCIDRs out of them. If edge nodes have it,
+[set its preset](../deploy/node/README.md#calico-and-others-that-write-when-they-start): without it they do not start again during an outage.
 
 ## Cloud providers
 

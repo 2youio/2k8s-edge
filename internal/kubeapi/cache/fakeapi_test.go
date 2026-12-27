@@ -55,6 +55,7 @@ var fakeResources = map[string]fakeResource{
 	"coordination.k8s.io/v1/leases":       {schema.GroupVersionKind{Group: "coordination.k8s.io", Version: "v1", Kind: "Lease"}, true},
 	"discovery.k8s.io/v1/endpointslices":  {schema.GroupVersionKind{Group: "discovery.k8s.io", Version: "v1", Kind: "EndpointSlice"}, true},
 	"crd.projectcalico.org/v1/ippools":    {schema.GroupVersionKind{Group: "crd.projectcalico.org", Version: "v1", Kind: "IPPool"}, false},
+	"crd.projectcalico.org/v1/tiers":      {schema.GroupVersionKind{Group: "crd.projectcalico.org", Version: "v1", Kind: "Tier"}, false},
 	"/v1/endpoints":                       {schema.GroupVersionKind{Version: "v1", Kind: "Endpoints"}, true},
 }
 
@@ -103,6 +104,8 @@ type fakeAPI struct {
 	unversioned bool   // watch events have no resourceVersion
 	users       map[string]string
 	deny        map[string]bool // user|verb|resource
+	unaudited   atomic.Bool     // answers are those of a proxy on the way
+	unserved    map[string]bool // resources without their CRD
 	writeStatus int
 	reqs        []fakeReq
 	changed     chan struct{}
@@ -116,7 +119,7 @@ type fakeAPI struct {
 func newFakeAPI(t testing.TB) *fakeAPI {
 	return &fakeAPI{
 		objs: map[string]map[string]runtime.Object{}, users: map[string]string{},
-		deny: map[string]bool{}, changed: make(chan struct{}), activeWatch: map[string]int{},
+		deny: map[string]bool{}, unserved: map[string]bool{}, changed: make(chan struct{}), activeWatch: map[string]int{},
 		rv: 100, issuer: satokentest.New(t), lifetime: 365 * 24 * time.Hour,
 	}
 }
@@ -187,6 +190,13 @@ func (f *fakeAPI) denyFor(user, verb, res string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.deny[user+"|"+verb+"|"+res] = true
+}
+
+// unserve takes a resource out of the API, or brings it back.
+func (f *fakeAPI) unserve(res string, gone bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.unserved[res] = gone
 }
 
 // compact makes every watch from before the current resourceVersion get 410.
@@ -287,6 +297,9 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if c := r.Header.Get("X-Fake-Cert"); c != "" {
 		user = c
 	}
+	if !f.unaudited.Load() {
+		w.Header().Set("Audit-Id", "x")
+	}
 	body, _ := io.ReadAll(r.Body)
 	f.mu.Lock()
 	f.reqs = append(f.reqs, fakeReq{user: user, method: r.Method, path: r.URL.Path, query: r.URL.RawQuery,
@@ -306,8 +319,11 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	fp, ok := parseFakePath(r.URL.Path)
+	f.mu.Lock()
+	ok = ok && !f.unserved[fp.res]
+	f.mu.Unlock()
 	if !ok {
-		f.status(w, r, apierrors.NewNotFound(schema.GroupResource{}, r.URL.Path))
+		http.Error(w, "404 page not found", http.StatusNotFound)
 		return
 	}
 	q := r.URL.Query()

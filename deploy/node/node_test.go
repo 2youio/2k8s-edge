@@ -51,6 +51,7 @@ esac`)
 	h.command("in/kubelet", "echo Kubernetes v1.34.2")
 	h.command("in/2k8s-kube-api", `case $1 in
 version) echo 0.9.0 ;;
+check-offline-writes) ! grep -q bad "$2" ;;
 check)
 	case "$*" in *--wait-for-node*) [ -e "$JOIN_TEST_ROOT/var/lib/kubelet/pki/kubelet-client-current.pem" ]; exit ;; esac
 	[ ! -e "$JOIN_TEST_ROOT/refused" ] || { echo "the hub refuses the bootstrap token: it has expired" >&2; exit 1; } ;;
@@ -132,7 +133,7 @@ func (h *host) link(name string) string {
 
 func TestJoinAFreshHost(t *testing.T) {
 	h := newHost(t)
-	h.mustJoin("NODE_LABELS=a.example/site=berlin", "POD_SIGNER=example.com/serving", "RELEASES_URL=https://mirror.example/x", "HTTPS_PROXY=http://proxy.example:3128")
+	h.mustJoin("NODE_LABELS=a.example/site=berlin", "POD_SIGNER=example.com/serving", "RELEASES_URL=https://mirror.example/x", "OFFLINE_WRITES="+h.write("in/offline-writes", "enabled: []"), "HTTPS_PROXY=http://proxy.example:3128")
 
 	for link, want := range map[string]string{"bin/kubelet": "kubelet-v1.34.2", "bin/2k8s-kube-api": "2k8s-kube-api-0.9.0", "etc/kubelet-config": "kubelet-config-first"} {
 		if got := h.link(link); got != want {
@@ -155,6 +156,9 @@ NO_PROXY=
 `
 	if got := h.read("opt/2k8s-edge/etc/node.env"); got != want {
 		t.Errorf("node.env:\n%s", got)
+	}
+	if got := h.read("opt/2k8s-edge/etc/offline-writes.yaml"); got != "enabled: []" {
+		t.Errorf("offline-writes.yaml: %q", got)
 	}
 	// In this order, and the check before all of it.
 	last := -1
@@ -281,6 +285,7 @@ func TestRefusesBadValues(t *testing.T) {
 		{"KUBELET=/bin/false", "does not run"},
 		{"KUBE_API=/bin/true", "does not tell its version"},
 		{"KUBELET_CONFIG=/none", "cannot read"},
+		{"OFFLINE_WRITES=/none", "cannot read"},
 		{"TOKEN_FILE=", "TOKEN_FILE is required"},
 		{"TOKEN_FILE=/none", "cannot read"},
 		{"TOKEN_FILE=/dev/null", "no bootstrap token"},
@@ -579,4 +584,30 @@ func TestJoinAgainEndsAChange(t *testing.T) {
 		}
 	}
 	h.mustJoin("RELEASES_URL=https://[2001:db8::1]:8443/a%20b/c")
+}
+
+func TestJoinWithBadOfflineWrites(t *testing.T) {
+	h := newHost(t)
+	if h.join("OFFLINE_WRITES="+h.write("in/offline-writes", "bad")) || !strings.Contains(h.lastOutput, "is not valid") || h.exists("opt") {
+		t.Errorf("%s", h.lastOutput)
+	}
+}
+
+// TestRejoinKeepsOfflineWrites: a join with the values in node.env, as for another hub address, has no file.
+func TestRejoinKeepsOfflineWrites(t *testing.T) {
+	h := newHost(t)
+	given := h.write("in/offline-writes", "enabled: []")
+	h.mustJoin("OFFLINE_WRITES=" + given)
+	if err := os.Remove(given); err != nil { // convert.sh's is temporary
+		t.Fatal(err)
+	}
+	const file = "opt/2k8s-edge/etc/offline-writes.yaml"
+	h.mustJoin("-f", filepath.Join(h.root, "opt/2k8s-edge/etc/node.env"), "HUB_URL=wss://hub.example:10443/tunnel")
+	if got := h.read(file); got != "enabled: []" {
+		t.Errorf("%q", got)
+	}
+	h.mustJoin("OFFLINE_WRITES=" + filepath.Join(h.root, file)) // onto itself
+	if got := h.read(file); got != "enabled: []" {
+		t.Errorf("onto itself: %q", got)
+	}
 }

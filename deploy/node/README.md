@@ -39,6 +39,7 @@ it to their namespaces, where the hub needs the ClusterRole `2k8s-hub-ca-publish
 | `RESOLV_CONF` | the pods' upstream resolvers; default: the host's |
 | `POD_SIGNER` | the signer of the certificate that pods get for `kubernetes.default`, if `--pod-signer` of `2k8s-hub` is set |
 | `RELEASES_URL` | a [mirror of the releases](../../docs/releases.md#how-nodes-download) |
+| `OFFLINE_WRITES` | a file like [offline-writes.yaml](offline-writes.yaml), if the node has Calico or another component that writes when it starts, see [below](#calico-and-others-that-write-when-they-start). Without it a node that has joined keeps the one it has |
 | `HTTPS_PROXY`, `NO_PROXY` | for the tunnel and the downloads |
 
 It checks that the hub accepts the token before it starts anything, and deletes the token once the
@@ -77,13 +78,32 @@ drop-in with its own `ExecStart=` keeps the flags of a release away; the conditi
 DaemonSets in a cluster of 20 000 Services. A drop-in raises both. Its `cache.db` in `/var/lib/2k8s-kube-api` takes about 15 KiB of disk for
 each Service that kube-proxy and CoreDNS read.
 
+## Calico, and others that write when they start
+
+calico-node and Calico's CNI plugin write to the API when they start, and fail without an answer. So that a node with
+Calico starts again during an outage, give all nodes the config [offline-writes.yaml](offline-writes.yaml), before the outage:
+
+```sh
+kubectl -n 2k8s-edge patch configmap node-settings --type merge \
+    -p "$(kubectl create configmap x --from-file=offline-writes=offline-writes.yaml --dry-run=client -o json | jq '{data}')"
+```
+
+It has the preset `calico`: the annotations that Calico writes to the node and its pods. While the core is out of reach,
+`2k8s-kube-api` answers writes of nothing but these as done, though nobody gets them. The spec says
+[why that is safe](../../openspec/specs/2k8s-edge/offline-writes/spec.md#the-calico-preset). Pods need addresses from the
+node's podCIDR (`host-local` with `usePodCidr`), and calico-node must not use Typha.
+
+For another component add a preset of your own to the file, and its name to `enabled`; this needs no new version. **An annotation
+is safe there only if its writer repeats the write until the core has it, or if nobody needs the value. Any other is lost:**
+nobody notices, and the writer believes that it is done.
+
 ## Another hub address, signer, mirror or CA
 
 The node agent also takes these from the cluster, on all nodes at once:
 
 | From | For |
 |---|---|
-| ConfigMap `2k8s-edge/node-settings`: `hub-url`, `pod-signer`, `releases-url` | `HUB_URL`, `POD_SIGNER`, `RELEASES_URL` of the join |
+| ConfigMap `2k8s-edge/node-settings`: `hub-url`, `pod-signer`, `releases-url`; `offline-writes`, the file itself | `HUB_URL`, `POD_SIGNER`, `RELEASES_URL`; `OFFLINE_WRITES` of the join |
 | ConfigMap `2k8s-edge/2k8s-hub-ca`, which the hubs keep | `HUB_CA` |
 | ConfigMap `2k8s-edge/kube-root-ca.crt`, which kube-controller-manager keeps | `CLUSTER_CA` |
 | ConfigMap `kube-system/extension-apiserver-authentication`, which the apiserver keeps | `CLIENT_CA` |
@@ -99,9 +119,10 @@ kubectl -n 2k8s-edge patch configmap node-settings --type merge -p '{"data":{"hu
   the node then does not reach the apiserver, all go back, and it tries again after 6 hours, then 12 and so on, or once
   something in the cluster's settings changes. While the cluster's manifests do not let nodes read all of these ConfigMaps, only
   after that time.
-- **A missing key** changes nothing: to take a value back, set the old one, or `""` for the default of the last two.
+- **A missing key** changes nothing: to take a value back, set the old one, or `""` for the default of the last three.
 - **`pod-signer`** must be the `--pod-signer` of `2k8s-hub`, and nothing tries it. It counts from the next certificate
   on: a wrong one shows only when pods no longer trust the API, as the present certificate has expired.
+- **`offline-writes`** is only checked for mistakes. A node with 26.12.0-rc3 or older ignores it.
 - **The CA of clients** must also be that of the apiserver's `--kubelet-client-certificate`, else `exec`, `logs` and webhooks
   to kubelets end. kubeadm, k3s and MicroK8s have it so.
 

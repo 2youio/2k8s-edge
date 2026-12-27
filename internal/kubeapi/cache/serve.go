@@ -151,14 +151,21 @@ func (c *Cache) candidates(id Identity, keep func(selMeta) bool) ([]selMeta, err
 
 // storedList answers a list from the newest stored selection that covers it.
 func (c *Cache) storedList(req *request) (runtime.Object, error) {
-	cands, err := c.candidates(req.id, func(m selMeta) bool { return covers(m, req) })
+	served := false // as anything but a list's mark tells
+	cands, err := c.candidates(req.id, func(m selMeta) bool {
+		served = served || (m.Selector.gvr() == req.gvr && (m.stored() || m.Selector.Get))
+		return covers(m, req)
+	})
 	if err != nil {
 		return nil, err
 	}
-	if len(cands) == 0 {
+	if len(cands) == 0 || (cands[0].Missing && served) {
 		return nil, c.unavailable()
 	}
 	m := cands[0]
+	if m.Missing {
+		return nil, apierrors.NewGenericServerResponse(http.StatusNotFound, verbList, req.gvr.GroupResource(), "", "", 0, false)
+	}
 	objs, err := c.cfg.Store.decoded(string(req.id), m.Selector.key())
 	if err != nil {
 		return nil, err
@@ -201,7 +208,7 @@ func (c *Cache) storedObject(id Identity, get selector) (runtime.Object, error) 
 		fields: fields.OneTermEqualSelector("metadata.name", get.Name)}
 	cands, err := c.candidates(id, func(m selMeta) bool {
 		s := m.Selector
-		return s.key() == key || (!s.Get && s.gvr() == gvr && (s.Namespace == "" || s.Namespace == get.Namespace))
+		return s.key() == key || (!s.Get && !m.Missing && s.gvr() == gvr && (s.Namespace == "" || s.Namespace == get.Namespace))
 	})
 	if err != nil {
 		return nil, err

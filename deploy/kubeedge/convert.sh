@@ -130,7 +130,7 @@ read_values() {
         case $line in '' | '#'*) continue ;; *=*) ;; *) refuse "a line of $1 is not KEY=value" ;; esac
         key=${line%%=*} val=${line#*=}
         case $key in
-        HUB_CA | CLUSTER_CA | CLIENT_CA | KUBELET | KUBE_API | KUBELET_CONFIG | SUMS)
+        HUB_CA | CLUSTER_CA | CLIENT_CA | KUBELET | KUBE_API | KUBELET_CONFIG | OFFLINE_WRITES | SUMS)
             case $val in '' | /*) ;; *) val=$beside/$val ;; esac
             ;;
         NODE_NAME | HUB_URL | NODE_LABELS | NODE_TAINTS | RESOLV_CONF | POD_SIGNER | RELEASES_URL | HTTPS_PROXY | NO_PROXY) ;;
@@ -188,7 +188,7 @@ gather_new() {
     for key in HUB_CA CLUSTER_CA KUBE_API SUMS; do # join.sh looks at the rest
         eval "[ -n \"\$$key\" ]" || refuse "$key is required"
     done
-    for key in HUB_CA CLUSTER_CA CLIENT_CA KUBE_API KUBELET KUBELET_CONFIG SUMS; do
+    for key in HUB_CA CLUSTER_CA CLIENT_CA KUBE_API KUBELET KUBELET_CONFIG OFFLINE_WRITES SUMS; do
         eval "f=\$$key"
         [ -z "$f" ] || [ -s "$f" ] || refuse "$key: cannot read $f"
     done
@@ -232,6 +232,7 @@ gather_new() {
     cp "$CLUSTER_CA" "$files/cluster-ca.crt"
     [ -z "$CLIENT_CA" ] || cp "$CLIENT_CA" "$files/client-ca.crt"
     [ -z "$KUBELET_CONFIG" ] || cp "$KUBELET_CONFIG" "$files/kubelet-config.yaml"
+    [ -z "$OFFLINE_WRITES" ] || cp "$OFFLINE_WRITES" "$files/offline-writes.yaml"
     {
         for key in NODE_NAME HUB_URL NODE_LABELS RESOLV_CONF POD_SIGNER RELEASES_URL HTTPS_PROXY NO_PROXY; do
             eval "printf '%s=%s\n' $key \"\$$key\""
@@ -240,6 +241,7 @@ gather_new() {
         echo "HUB_CA=$files/hub-ca.crt"
         echo "CLUSTER_CA=$files/cluster-ca.crt"
         [ -z "$CLIENT_CA" ] || echo "CLIENT_CA=$files/client-ca.crt"
+        [ -z "$OFFLINE_WRITES" ] || echo "OFFLINE_WRITES=$files/offline-writes.yaml"
         echo "TOKEN_FILE=$token_file"
         echo "KUBELET=$files/bin/kubelet-$KUBELET_VERSION"
         echo "KUBE_API=$files/bin/2k8s-kube-api-$kube_api_version"
@@ -267,7 +269,7 @@ begin() { # check|start 2k8s-edge|kubeedge ...
     shift 2
     id='' until='' values=''
     # shellcheck disable=SC2034 # read by eval
-    NODE_NAME='' HUB_URL='' HUB_CA='' CLUSTER_CA='' CLIENT_CA='' KUBELET='' KUBELET_VERSION='' KUBE_API='' KUBELET_CONFIG='' SUMS=''
+    NODE_NAME='' HUB_URL='' HUB_CA='' CLUSTER_CA='' CLIENT_CA='' KUBELET='' KUBELET_VERSION='' KUBE_API='' KUBELET_CONFIG='' OFFLINE_WRITES='' SUMS=''
     # shellcheck disable=SC2034
     NODE_LABELS='' NODE_TAINTS=unset RESOLV_CONF='' POD_SIGNER='' RELEASES_URL='' HTTPS_PROXY='' NO_PROXY=''
     unset https_proxy no_proxy

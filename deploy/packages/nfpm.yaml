@@ -35,6 +35,9 @@ contents:
   - src: deploy/node/kubelet-config.yaml
     dst: /usr/lib/2k8s-edge/kubelet-config.yaml
     file_info: {mode: 0644}
+  - src: deploy/node/offline-writes.yaml
+    dst: /usr/lib/2k8s-edge/offline-writes.yaml
+    file_info: {mode: 0644}
   - src: deploy/node/*.service
     dst: /usr/lib/2k8s-edge/
     file_info: {mode: 0644}

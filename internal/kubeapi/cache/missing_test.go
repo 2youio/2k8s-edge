@@ -60,7 +60,7 @@ func TestMissingObjectAppears(t *testing.T) {
 			if resp, body := e.do(http.MethodPost, tok, configMaps, mediaJSON, strings.NewReader("{}")); resp.StatusCode != http.StatusOK {
 				e.t.Fatalf("create: %d %s", resp.StatusCode, body)
 			}
-		}, http.StatusServiceUnavailable},
+		}, http.StatusOK},
 		"own apply": {func(e *env, tok string) {
 			e.api.put(object)
 			if resp, body := e.do(http.MethodPatch, tok, kubeadmConfig, mediaJSON, strings.NewReader("{}")); resp.StatusCode != http.StatusOK {

@@ -25,9 +25,10 @@ const (
 	verbWatch = "watch"
 )
 
-// Resources with field selectors of their own.
+// Resources that the cache treats in a way of their own.
 var (
 	podsResource     = schema.GroupVersionResource{Version: "v1", Resource: "pods"}
+	nodesResource    = schema.GroupVersionResource{Version: "v1", Resource: "nodes"}
 	servicesResource = schema.GroupVersionResource{Version: "v1", Resource: "services"}
 )
 
@@ -94,6 +95,11 @@ func (s selector) key() string {
 // getPrefix starts the keys of all gets in s's namespace of its resource.
 func (s selector) getPrefix() string {
 	return strings.Join([]string{"g", s.Group, s.Version, s.Resource, s.Namespace, ""}, "\x1f")
+}
+
+// listPrefix starts the keys of all lists of s's resource.
+func (s selector) listPrefix() string {
+	return strings.Join([]string{"l", s.Group, s.Version, s.Resource, ""}, "\x1f")
 }
 
 func (s selector) gvr() schema.GroupVersionResource {

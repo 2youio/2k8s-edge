@@ -25,13 +25,17 @@ import (
 	edgev1 "github.com/2youio/2k8s-edge/api/edge/v1alpha1"
 	"github.com/2youio/2k8s-edge/internal/castore"
 	"github.com/2youio/2k8s-edge/internal/joinenv"
+	"github.com/2youio/2k8s-edge/internal/kubeapi/offlinewrites"
 )
 
-// NodeSettings is what the cluster has for the files that join.sh wrote: node.env and the CAs.
+// NodeSettings is what the cluster has for the files that join.sh wrote: node.env, the CAs and offline-writes.yaml.
 const NodeSettings Component = "node-settings"
 
 // caPeriod is how long the CAs that were read count. A change of ConfigMap node-settings ends it early.
 const caPeriod = time.Hour
+
+// offlineWritesKey is the key of ConfigMap node-settings for the file of package offlinewrites.
+const offlineWritesKey = "offline-writes"
 
 // CAFiles are the paths of the CAs that 2k8s-kube-api reads at its start.
 type CAFiles struct {
@@ -55,6 +59,8 @@ type publishedCAs struct {
 type published struct {
 	env map[string]string // by variable
 	cas map[string][]byte // by path
+	// offlineWrites is the file of that name, if the cluster has one.
+	offlineWrites *string
 	// digest is of all this, the same on each node that has it.
 	digest string
 	// problems are what is wrong with the rest. hidden: some of it is not shown to this node.
@@ -91,6 +97,16 @@ func (a *Agent) applySettings(ctx context.Context, n *corev1.Node, st *state) (d
 			return "", nil, err
 		}
 		if !sameCerts(have[path], b) {
+			now[path] = b
+		}
+	}
+	if p.offlineWrites != nil {
+		path, b := offlinewrites.File(a.Dir), []byte(*p.offlineWrites)
+		old, err := os.ReadFile(path)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return "", nil, err
+		}
+		if have[path] = old; !bytes.Equal(old, b) {
 			now[path] = b
 		}
 	}
@@ -215,11 +231,21 @@ func (a *Agent) published(ctx context.Context) (published, error) {
 		}
 		p.env[s.variable] = value
 	}
+	if b, ok := settings[offlineWritesKey]; ok {
+		if _, err := offlinewrites.Parse([]byte(b)); err != nil {
+			p.problems = append(p.problems, fmt.Sprintf("ConfigMap %s/%s: %s: %v", ConfigNamespace, edgev1.NodeSettingsName, offlineWritesKey, err))
+		} else {
+			p.offlineWrites = &b
+		}
+	}
 	if err := a.readCAs(ctx, &p, version); err != nil {
 		return p, err
 	}
 	files := maps.Clone(p.cas)
 	files[a.envPath()] = setVariables(nil, p.env)
+	if p.offlineWrites != nil {
+		files[offlineWritesKey] = []byte(*p.offlineWrites)
+	}
 	p.digest = digestOf(files)
 	return p, nil
 }

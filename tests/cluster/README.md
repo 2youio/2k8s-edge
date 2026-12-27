@@ -11,6 +11,7 @@ does not have.
 tests/cluster/run.sh kind 1.37
 tests/cluster/run.sh --sites kind 1.37 # and two more edge nodes, see below
 tests/cluster/run.sh k3s 1.34
+tests/cluster/run.sh --with calico kind 1.37
 tests/cluster/run.sh --with containerd kind 1.37
 tests/cluster/run.sh --with hubs kind 1.37
 tests/cluster/run.sh --with outage kind 1.37
@@ -41,6 +42,7 @@ have routes, which here stand for a CNI that connects them. At last two nodes ha
 
 | | |
 |---|---|
+| `calico` | the edge's pods are on Calico's network, with addresses of the node's podCIDR. The edge's host restarts during an outage, and has one interface less since: calico-node must become ready, and the pods must start and reach each other. After the reconnect the core has the present interfaces. Only with `kind` |
 | `conformance` | no test of its own: a second edge node in the same site, with routes between the pods of both, as [the conformance tests](../conformance/README.md) need. Only with `--keep` and `kind` |
 | `containerd` | two more edge nodes, whose hosts have containerd 1.7 and 2.2, both get 2.3 and another `runc`, go back, and get them again, with the power cut on one of them. Refused: a containerd that others use too. Rolled back: a containerd that does not start, and a `runc` that does not work. Containers run on, but for those that 1.7 cannot take over from 2.3; the shims these leave end, and those of others stay. At last `upgrade-node.sh` gives a node its own back, and fails with one that does not start. Only with `kind`, on amd64 |
 | `hubs` | three control plane nodes, and an address that leads to each hub in turn. `exec` works from each apiserver, through a peer where the hub has no tunnel. Then the hub that leads the controllers is killed, then the one with the tunnel: the edge has another within 40 s, and an edge of another hub notices nothing. A rolling upgrade leaves no edge without a tunnel for more than 60 s. A control plane node goes down: a tunnel again within 2 minutes. `kubectl top` here goes through `--kubelet-proxy-listen` |

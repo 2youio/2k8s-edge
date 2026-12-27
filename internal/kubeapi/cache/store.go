@@ -94,7 +94,8 @@ type selMeta struct {
 	// APIVersion and Kind are of the list, or of the object for a get.
 	APIVersion string `json:"apiVersion"`
 	Kind       string `json:"kind"`
-	// Missing is of a get that found no object: there is no set, but this can be told offline.
+	// Missing is of a get that found no object, or of a list of an API that is not served: there
+	// is no set, but this can be told offline.
 	Missing bool `json:"missing,omitempty"`
 }
 
@@ -621,7 +622,7 @@ func applyChange(tx *bolt.Tx, id string, sel selector, ob *bolt.Bucket, ch chang
 func (s *Store) apply(id, key string, m selMeta, changes ...change) error {
 	return s.update(func(tx *bolt.Tx) error {
 		b := selBucket(tx, id, key)
-		if b == nil {
+		if b == nil || !readMeta(b).stored() {
 			return errSetGone
 		}
 		ob := b.Bucket(bucketObjects)
@@ -635,17 +636,21 @@ func (s *Store) apply(id, key string, m selMeta, changes ...change) error {
 	})
 }
 
-// maxMissing bounds the gets kept per identity that found no object.
+// maxMissing bounds the reads kept per identity that found nothing.
 const maxMissing = 100
 
-// markMissing keeps that the get sel found no object, instead of what is stored for it. Beyond
-// maxMissing the one longest unused goes.
+// markMissing keeps that sel found no object, or no such API, instead of what is stored for it. Beyond
+// maxMissing the one longest unused goes. A list's set stays: what the client has been shown is worth more.
 func (s *Store) markMissing(id string, sel selector, now time.Time) error {
 	key := sel.key()
-	if have, err := s.meta(id, key); err != nil || have.Missing {
+	known := func(m selMeta) bool { return m.Missing || (!sel.Get && m.stored()) }
+	if have, err := s.meta(id, key); err != nil || known(have) {
 		return err
 	}
 	return s.update(func(tx *bolt.Tx) error {
+		if b := selBucket(tx, id, key); b != nil && known(readMeta(b)) {
+			return nil
+		}
 		if err := makeRoom(tx, id); err != nil {
 			return err
 		}
@@ -685,36 +690,45 @@ func makeRoom(tx *bolt.Tx, id string) error {
 	return dropBucket(tx, id, oldest)
 }
 
-// dropMissing drops id's mark of the get sel, or with no name all of its resource and namespace.
-// It writes only when there is something to remove.
-func (s *Store) dropMissing(id string, sel selector) error {
-	prefix := []byte(sel.key())
-	if sel.Name == "" {
-		prefix = []byte(sel.getPrefix())
+// missingMarks are the keys of id's marks that a write to sel may make wrong: that of the get sel,
+// or with no name all of its resource and namespace, and those of lists of its resource.
+func missingMarks(tx *bolt.Tx, id string, sel selector) (keys []string) {
+	idb := tx.Bucket(bucketIDs).Bucket([]byte(id))
+	if idb == nil {
+		return nil
 	}
-	marked := func(tx *bolt.Tx) (keys []string) {
-		idb := tx.Bucket(bucketIDs).Bucket([]byte(id))
-		if idb == nil {
-			return nil
-		}
-		cur := idb.Cursor()
+	get := sel.key()
+	if sel.Name == "" {
+		get = sel.getPrefix()
+	}
+	cur := idb.Cursor()
+	for _, p := range []string{get, sel.listPrefix()} {
+		prefix := []byte(p)
 		for k, _ := cur.Seek(prefix); bytes.HasPrefix(k, prefix); k, _ = cur.Next() {
 			if readMeta(idb.Bucket(k)).Missing {
 				keys = append(keys, string(k))
 			}
 		}
-		return keys
 	}
-	var keys []string
-	err := s.view(func(tx *bolt.Tx) error {
-		keys = marked(tx)
+	return keys
+}
+
+// hasMissing reports whether id has any missingMarks of sel.
+func (s *Store) hasMissing(id string, sel selector) (has bool, err error) {
+	err = s.view(func(tx *bolt.Tx) error {
+		has = len(missingMarks(tx, id, sel)) > 0
 		return nil
 	})
-	if err != nil || len(keys) == 0 {
+	return has, err
+}
+
+// dropMissing drops id's missingMarks of sel. It writes only when there are any.
+func (s *Store) dropMissing(id string, sel selector) error {
+	if has, err := s.hasMissing(id, sel); err != nil || !has {
 		return err
 	}
 	return s.update(func(tx *bolt.Tx) error {
-		for _, k := range marked(tx) {
+		for _, k := range missingMarks(tx, id, sel) {
 			if err := dropBucket(tx, id, k); err != nil {
 				return err
 			}
