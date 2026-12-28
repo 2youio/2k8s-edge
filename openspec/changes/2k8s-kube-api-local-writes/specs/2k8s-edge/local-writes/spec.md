@@ -1,7 +1,8 @@
 ## Purpose
 
 Some components write to the API what only their own node needs to know, and read it back. This is how such writes work during
-an outage: `2k8s-kube-api` keeps them on the node, shows them, and delivers them later. Which ones is configured.
+an outage: `2k8s-kube-api` keeps them on the node, shows them, and delivers them later. Of resources that stay the core's, as only it can decide on them, the node
+keeps a client's lists as new as the client's own last write. Which resources is configured.
 
 Marks: [v] checked in the source of Calico v3.33.1 or with it in a kind cluster (see the design); [i] inferred; [?] to check.
 
@@ -21,6 +22,7 @@ A cluster uses `calico-ipam`, and its edge nodes are to give their pods addresse
 | a sandbox ends | its address is free again, also for the next pod |
 | the node's blocks are full | new pods wait for a free address or for the core |
 | the node has no block yet, or none in the pool that the pod must use | the pod does not start, as today |
+| the outage begins right after the node has claimed a block | the node knows the block at once. If the outage begins within the claim, new pods of that pool wait for the reconnect |
 | the node has several blocks, and one that is empty on the core gets used | it stays the node's, unless kube-controllers has taken it meanwhile: see `leakGracePeriod` in the setup |
 | Calico's garbage collection frees an address on the core, as its pod was deleted there | the node's version replaces that; the kubelet then stops the pod, and the address is freed, at the latest by the next garbage collection |
 | the node's block is given to another node | the node overwrites nothing and reports it; its pods must be restarted |
@@ -35,6 +37,8 @@ A cluster uses `calico-ipam`, and its edge nodes are to give their pods addresse
 
 - **Not in it:** `blockaffinities` and the creation of `ipamblocks`: which node gets which block, only the core can decide. Pools and the IPAM configuration
   are not a node's.
+- **In `refreshLists`:** `blockaffinities`. The CNI plugin finds the node's blocks by a list of them at each start of a pod [v], and offline it gets the last one stored. That must have a block
+  that the node has just claimed.
 - **Not enough alone:** the preset `calico` is needed too (`2k8s-edge/offline-writes`), and what `2k8s-edge/disconnected-operation` has of `404` and `409`.
 
 ### Setup for Calico
@@ -123,11 +127,16 @@ It MAY say what to do on the node when an object cannot be delivered. `2k8s-kube
 - **WHEN** a preset names Secrets or a resource of a built-in API, or two enabled presets name the same resource
 - **THEN** the config is refused as a whole, and `EdgeSoftwareCurrent` says why
 
+### Requirement: Lists to refresh are configured
+A preset SHALL be able to name custom resources in `refreshLists`, with the same checks as in `localWrites`. Writes of a resource that is only there SHALL still be refused offline.
+
+#### Scenario: Claim of a block offline
+- **WHEN** Calico creates a `BlockAffinity` during an outage
+- **THEN** it gets `503`
+
 ### Requirement: A client's lists have what it has written
-A preset SHALL be able to name custom resources in `refreshLists`, with the same checks as in `localWrites`. After the apiserver has accepted a client's create, update, patch
-or delete of such a resource, `2k8s-kube-api` SHALL send the list requests of that resource that it has stored for that client's identity again, with the client's own token, and SHALL store
-the answers before the client gets the answer to its write. All of them together SHALL take 5 seconds at most. If that fails, the client SHALL get the answer to its write all the same, and the lists
-stay as they were, unless the apiserver says that the client may not read them any more: then they go. Writes of such a resource SHALL still be refused offline.
+After the apiserver has accepted a client's create, update, patch or delete of a resource in `refreshLists`, `2k8s-kube-api` SHALL repeat the list requests of that resource that it has stored
+for the client's identity, with the client's own token, and SHALL store the answers before the client gets the answer to its write. Whatever becomes of that, the client SHALL get that answer.
 
 #### Scenario: Outage right after a block was claimed
 - **WHEN** the first pod of a pool has made Calico claim a block for the node, and an outage begins before another pod starts
@@ -136,6 +145,14 @@ stay as they were, unless the apiserver says that the client may not read them a
 #### Scenario: Outage during the refresh
 - **WHEN** the connection breaks after the apiserver has accepted the write, while the lists are read again
 - **THEN** the client gets the whole answer to its write, and offline the lists from before
+
+#### Scenario: Slow apiserver
+- **WHEN** the lists are not there 5 seconds after the write was accepted
+- **THEN** the client gets the answer to its write, and those lists stay as they were
+
+#### Scenario: Lists no longer allowed
+- **WHEN** the apiserver answers a repeated list with `403`
+- **THEN** that stored list goes, as after any such answer
 
 ### Requirement: Online writes go to the apiserver unchanged
 While the tunnel is up, `2k8s-kube-api` SHALL pass a write of an object that is not waiting for delivery on as any other, and the client SHALL get the

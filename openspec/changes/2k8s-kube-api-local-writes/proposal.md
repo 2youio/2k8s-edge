@@ -46,16 +46,16 @@ again, and delivered.
 
 ### New Capabilities
 
-- `2k8s-edge/local-writes`: which writes are kept and delivered, how, and what is reported; Calico's IPAM as the use case, with its setup.
+- `2k8s-edge/local-writes`: which writes are kept and delivered, how, and what is reported; `refreshLists`, for lists of what stays the core's; Calico's IPAM as the use case, with its setup.
 
 ### Modified Capabilities
 
-- `2k8s-edge/offline-writes`: a preset has annotations, resources, or both.
+- `2k8s-edge/offline-writes`: a preset has annotations, `localWrites`, `refreshLists`, or several of them.
 - `2k8s-edge/disconnected-operation`: "Writes are refused, not queued" gets this exception.
 
 ## Impact
 
 - `internal/kubeapi/offlinewrites` (config), `internal/kubeapi/cache` (record, overlay, delivery), a second file beside `cache.db`,
   a Node condition and metrics. Nothing in `2k8s-hub`, and no new rights.
-- An older `2k8s-kube-api` refuses a config with `localWrites`, keeps the one it has, and `EdgeSoftwareCurrent` says so: upgrade the nodes first.
+- An older `2k8s-kube-api` refuses a config with `localWrites` or `refreshLists`, keeps the one it has, and `EdgeSoftwareCurrent` says so: upgrade the nodes first.
 - Nothing changes on nodes whose presets have neither `localWrites` nor `refreshLists`.

@@ -13,8 +13,8 @@ or of an object that the client has not read before. Only what `2k8s-edge/local-
 - **THEN** it gets `503`, and writes it again until the core has it
 
 ### Requirement: Presets are configured
-The config SHALL define any number of presets by name, each with its annotations of pods and of the node, with resources whose writes are kept (`2k8s-edge/local-writes`), or with both, and SHALL name
-those that are enabled. `2k8s-kube-api` SHALL have no preset built in, so that a new one needs no new version. Without a
+The config SHALL define any number of presets by name, each with any of these: annotations of pods and of the node, `localWrites`, the resources whose writes are kept, and `refreshLists`, those whose
+lists are read again after a client's own write (both `2k8s-edge/local-writes`). It SHALL name those that are enabled. `2k8s-kube-api` SHALL have no preset built in, so that a new one needs no new version. Without a
 config no write SHALL be answered as done.
 
 ```yaml

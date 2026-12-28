@@ -206,7 +206,8 @@ What it does for that:
   unless kube-controller-manager does.
 - **Services follow** the pods that restart offline: the node's clients are shown the addresses that the kubelet could not
   report. Other nodes, also of the same site, learn them only from the core (S7, O4).
-- **Writes** are refused offline (`503`), and none is queued. An object that the client knows exists cannot be created again
+- **Writes** are refused offline (`503`), and none is queued, except those of a node's own objects that a preset names: they are kept and delivered later
+  ([`local-writes`](../../changes/2k8s-kube-api-local-writes/), S16). An object that the client knows exists cannot be created again
   (`409`), and with the preset `calico` what Calico notes of a node's and its pods' addresses is answered as if done, for it to start. All Calico cases: [reference](../calico/README.md).
 - **Images:** a pod restarted offline needs its image in containerd. One with `imagePullPolicy: Always` cannot restart
   offline: a limit (Q8).
