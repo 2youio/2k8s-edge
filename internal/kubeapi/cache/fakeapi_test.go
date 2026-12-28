@@ -520,7 +520,8 @@ func (f *fakeAPI) writeCustom(w http.ResponseWriter, r *http.Request, fp fakePat
 			return
 		}
 		f.remove(have)
-		f.write(w, r, http.StatusOK, &metav1.Status{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Status"}, Status: metav1.StatusSuccess})
+		f.write(w, r, http.StatusOK, &metav1.Status{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Status"}, Status: metav1.StatusSuccess,
+			Details: &metav1.StatusDetails{Name: name, Group: gr.Group, Kind: gr.Resource, UID: have.GetUID()}})
 		return
 	case r.Method == http.MethodPut:
 		if now.GetResourceVersion() != have.GetResourceVersion() || (now.GetUID() != "" && now.GetUID() != have.GetUID()) {

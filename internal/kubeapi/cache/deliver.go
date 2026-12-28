@@ -188,7 +188,7 @@ func (l *localWrites) sendCreate(ctx context.Context, cl *client, k *kept) (done
 		return false, err
 	}
 	done, err = l.sendObject(ctx, cl, http.MethodPost, sent, bare(k.Object))
-	if !done && !before && (err == nil || apierrors.IsForbidden(err)) { // an answer that nothing was created
+	if !done && !before && (err == nil || isStatus(err) && statusObject(err).Code/100 == 4) { // nothing was created
 		_, aerr := l.amend(sent, func(n *kept) { n.Sent = "" })
 		err = errors.Join(err, aerr)
 	}

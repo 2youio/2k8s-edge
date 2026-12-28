@@ -380,6 +380,10 @@ func (c *Cache) passthrough(w http.ResponseWriter, r *http.Request, cl *client) 
 		sel, _, _ := objectPath(r.URL.Path)
 		if f := c.local.begin(sel); f != nil { // of one that is not kept offline, as with impersonation
 			defer c.local.end(f)
+			if c.local.waits(sel) {
+				writeStatus(w, r, c.unavailableAs("the apiserver has yet to get the node's version of the object"))
+				return
+			}
 			ctx = context.WithValue(ctx, flightKey{}, f)
 		}
 	}

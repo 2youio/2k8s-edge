@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -15,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/2youio/2k8s-edge/internal/kubeapi/offlinewrites"
@@ -325,6 +327,48 @@ func TestLocalWritesImpersonated(t *testing.T) {
 		t.Errorf("the node has %s, the core %s", got.GetResourceVersion(), want)
 	}
 	e.send(503, e.tok, http.MethodPut, widgets+"/w1", use(w, "3"), "Impersonate-User", "someone")
+
+	// While the node's version waits, theirs does not reach the core.
+	e.send(200, e.tok, http.MethodPut, widgets+"/w1", use(e.read(200, widgets+"/w1"), "4"))
+	e.api.denyFor(userA, "update", "example.com/v1/widgets")
+	e.tun.set(false)
+	e.send(503, e.tok, http.MethodPut, widgets+"/w1", use(e.core("widgets", "w1"), "5"), "Impersonate-User", "someone")
+	if got := e.core("widgets", "w1").GetResourceVersion(); got != want {
+		t.Error("written to the core")
+	}
+}
+
+// An object of the same name appears on the core after it has refused the node's.
+func TestLocalWritesRefusedCreate(t *testing.T) {
+	var refuse atomic.Bool
+	refused := make(chan bool, 1)
+	e := newLocalEnv(t, func(c *Config) {
+		tr := c.Transport
+		c.Transport = roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+			if r.Method == http.MethodPost && refuse.CompareAndSwap(true, false) {
+				rec := httptest.NewRecorder()
+				writeStatus(rec, r, apierrors.NewTooManyRequests("later", 1))
+				refused <- true
+				return rec.Result(), nil
+			}
+			return tr.RoundTrip(r)
+		})
+	})
+	e.ready()
+	e.tun.set(true)
+	e.send(201, e.tok, http.MethodPost, gadgets, gadget("g2"))
+	refuse.Store(true)
+	e.tun.set(false)
+	<-refused
+	other := gadget("g2")
+	other.Object["spec"] = map[string]any{"a": "other"}
+	other.SetUID("other")
+	e.api.put(other)
+	e.delivered()
+	if a, _, _ := unstructured.NestedString(e.core("gadgets", "g2").Object, "spec", "a"); a != "other" {
+		t.Error("overwritten with", a)
+	}
+	e.aside(1)
 }
 
 func widgetAs(w *unstructured.Unstructured, owner string) *unstructured.Unstructured {
@@ -533,6 +577,88 @@ func TestLocalWritesRecreated(t *testing.T) {
 	e.aside(0)
 }
 
+// heldEnv is a localEnv in which the answer to one request can come late.
+type heldEnv struct {
+	*localEnv
+	method        atomic.Value // of the next request to be held
+	arrived, goOn chan bool
+}
+
+func newHeldEnv(t *testing.T) *heldEnv {
+	h := &heldEnv{arrived: make(chan bool), goOn: make(chan bool)}
+	h.method.Store("")
+	h.localEnv = newLocalEnv(t, func(c *Config) {
+		tr := c.Transport
+		c.Transport = roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+			resp, err := tr.RoundTrip(r)
+			if h.method.CompareAndSwap(r.Method, "") {
+				h.arrived <- true
+				<-h.goOn
+			}
+			return resp, err
+		})
+	})
+	return h
+}
+
+// hold sends a request, and returns once the core has done it. answer lets the answer go, and returns its code.
+func (h *heldEnv) hold(method, path string, obj any) (answer func() int) {
+	body, _ := json.Marshal(obj)
+	code := make(chan int)
+	h.method.Store(method)
+	go func() {
+		req, _ := http.NewRequest(method, h.env.local.URL+path, bytes.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+h.tok)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			code <- 0
+			return
+		}
+		resp.Body.Close()
+		code <- resp.StatusCode
+	}()
+	<-h.arrived
+	return func() int { h.goOn <- true; return <-code }
+}
+
+// The object is deleted online while another request for it runs.
+func TestLocalWritesDeletedMeanwhile(t *testing.T) {
+	gone := func(t *testing.T, e *heldEnv, code int) {
+		t.Helper()
+		e.tun.set(true)
+		e.read(code, gadgets+"/g1")
+		e.tun.set(false)
+		e.delivered()
+		e.read(404, gadgets+"/g1")
+		e.aside(0)
+	}
+	t.Run("read since", func(t *testing.T) {
+		e := newHeldEnv(t)
+		e.ready()
+		g := e.core("gadgets", "g1").DeepCopy()
+		answer := e.hold(http.MethodDelete, gadgets+"/g1", nil)
+		// What an event says of it that was on its way.
+		g.SetResourceVersion(g.GetResourceVersion() + "0")
+		e.cache.local.event(selector{Group: "example.com", Version: "v1", Resource: "gadgets"}, g, false)
+		if c := answer(); c != 200 {
+			t.Error(c)
+		}
+		gone(t, e, 404)
+	})
+	t.Run("written before", func(t *testing.T) {
+		e := newHeldEnv(t)
+		e.ready()
+		g := e.core("gadgets", "g1").DeepCopy()
+		_ = unstructured.SetNestedField(g.Object, "c", "spec", "a")
+		answer := e.hold(http.MethodPut, gadgets+"/g1", g)
+		e.send(200, e.tok, http.MethodDelete, gadgets+"/g1", nil)
+		if c := answer(); c != 200 {
+			t.Error(c)
+		}
+		gone(t, e, 503) // nobody knows
+	})
+}
+
 // The answer to an online write comes when the outage has begun.
 func TestLocalWritesOvertaken(t *testing.T) {
 	for _, tc := range []struct {
@@ -547,45 +673,18 @@ func TestLocalWritesOvertaken(t *testing.T) {
 		{"created", false, http.MethodPost, gadgets, 201, "gadgets/g9", "b", "changed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			arrived, goOn := make(chan bool), make(chan bool)
-			var hold atomic.Bool
-			e := newLocalEnv(t, func(c *Config) {
-				tr := c.Transport
-				c.Transport = roundTripperFunc(func(r *http.Request) (*http.Response, error) {
-					resp, err := tr.RoundTrip(r)
-					if r.Method == tc.method && hold.CompareAndSwap(true, false) {
-						arrived <- true
-						<-goOn
-					}
-					return resp, err
-				})
-			})
+			e := newHeldEnv(t)
 			w := e.ready()
-			hold.Store(true)
 			sent := use(w, "2")
 			if tc.method == http.MethodPost {
 				sent = gadget("g9")
 			}
-			body, _ := json.Marshal(sent)
-			code := make(chan int)
-			go func() {
-				req, _ := http.NewRequest(tc.method, e.env.local.URL+tc.path, bytes.NewReader(body))
-				req.Header.Set("Authorization", "Bearer "+e.tok)
-				resp, err := http.DefaultClient.Do(req)
-				if err != nil {
-					code <- 0
-					return
-				}
-				resp.Body.Close()
-				code <- resp.StatusCode
-			}()
-			<-arrived
+			answer := e.hold(tc.method, tc.path, sent)
 			e.tun.down.Store(true) // the connection stays
 			if tc.written {
 				e.send(200, e.tok, http.MethodPut, widgets+"/w1", use(w, "3"))
 			}
-			goOn <- true
-			if c := <-code; c != tc.code {
+			if c := answer(); c != tc.code {
 				t.Error("the client got", c)
 			}
 			res, name, _ := strings.Cut(tc.core, "/")
@@ -722,6 +821,10 @@ func TestLocalWritesOtherWriter(t *testing.T) {
 	e.restart()
 	other := e.token("kube-system:b")
 	e.tun.set(false)
+	waitFor(t, 5*time.Second, "what waits", func() bool { // the gadget too, though it was not written
+		_, waiting := e.cache.LocalWrites(time.Now())
+		return len(waiting) == 2
+	})
 	e.send(200, other, http.MethodGet, widgets+"/w1", nil)
 	time.Sleep(50 * time.Millisecond)
 	if got := used(e.core("widgets", "w1")); got != "1" {

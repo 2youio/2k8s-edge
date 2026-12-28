@@ -121,6 +121,8 @@ Therefore in Calico's setup the CNI plugin and calico-node use one ServiceAccoun
   until an administrator clears it; its pods must be restarted. If all was delivered, it starts afresh with what it reads online.
 - An object that nobody on the node has written since the preset was enabled has no writer to deliver it: after an outage the core's version counts.
 - Not kept: server-side apply, `dryRun`, `generateName`, `deletecollection`, foreground deletion, and objects with finalizers. They get `503`.
+- While an object waits for its delivery with the tunnel up, some reads show the core's version: Tables, as `kubectl get` asks for, and lists with
+  `continue` or `resourceVersionMatch=Exact`. Writes with impersonation get `503` until then.
 - KubeVirt virtual machines that keep their address over a migration use handles that several nodes share: not `createdHere`.
 - The apiserver reaches pods through the hub only by podCIDR (`pod-ranges`), so not those with addresses of a pool.
 - Defaults and pruning of the CRD's schema, and webhooks, apply only at delivery.

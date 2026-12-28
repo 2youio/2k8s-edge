@@ -83,7 +83,7 @@ func (c *Cache) createdBefore(_ *http.Request, cl *client, sel selector, body []
 		return nil, c.unavailable()
 	}
 	sel.Name = acc.GetName()
-	if _, err := c.storedObject(cl.id, sel); err != nil {
+	if _, err := c.storedOrKept(cl.id, sel); err != nil {
 		return nil, c.unavailable()
 	}
 	return nil, apierrors.NewAlreadyExists(sel.gvr().GroupResource(), sel.Name)

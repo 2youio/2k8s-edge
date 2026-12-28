@@ -41,7 +41,7 @@ delivered() {
 new_sandboxes() {
     containers >"$work/before"
     # shellcheck disable=SC2016 # for the shell there
-    on_edge sh -c 'crictl stopp $(crictl pods -q --state ready --label ipam=test)' >/dev/null
+    on_edge sh -c 'crictl --timeout 60s stopp $(crictl pods -q --state ready --label ipam=test)' >/dev/null
     wait_for 180 started_again ipam-1 ipam-2 ipam-3 ipam-4
 }
 rolled_out() { for n in 1 2 3 4; do kubectl rollout status "daemonset/ipam-$n" --timeout=180s; done; }
@@ -99,7 +99,7 @@ other_web=$(on_edge2 given | sed -n 's/ ipam-1-.*//p')
 wait_for 60 reaches_other
 
 step "an outage: one host restarts, on the other all pods get new sandboxes"
-docker pause "$gateway" >/dev/null
+start_outage
 wait_for 180 offline_web
 containers >"$work/before"
 docker restart "$edge" >/dev/null

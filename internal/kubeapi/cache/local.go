@@ -17,6 +17,7 @@ import (
 
 	bolt "go.etcd.io/bbolt"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -627,6 +628,9 @@ func (l *localWrites) see(f *flight, obj runtime.Object, from whence) error {
 		}
 	case from == seenMaybeOld, from == seenPresent && f.hasChanged(key):
 		return nil // a newer one may be known to somebody
+	case have == nil && f.hasChanged(key): // maybe deleted since it was written
+		l.unknown(f, key)
+		return nil
 	case f.rule.Owned.CreatedHere && from != seenCreated && have == nil:
 		return nil
 	}
@@ -666,10 +670,10 @@ func (l *localWrites) answered(resp *http.Response, f *flight) error {
 	if !forbidden && resp.StatusCode/100 != 2 || resp.Request.URL.Query().Has("dryRun") {
 		return nil
 	}
+	var obj runtime.Object
 	var u *unstructured.Unstructured
 	var err error
 	if !forbidden {
-		var obj runtime.Object
 		obj, err = answeredObject(resp)
 		u, _ = obj.(*unstructured.Unstructured)
 	}
@@ -706,7 +710,7 @@ func (l *localWrites) answered(resp *http.Response, f *flight) error {
 			}
 		}
 	case deleted && (u == nil || u.GetDeletionTimestamp() == nil):
-		err = l.gone(f, key)
+		err = l.deleted(f, key, deletedUID(obj))
 	case u == nil:
 		l.unknown(f, key)
 	case resp.StatusCode == http.StatusCreated:
@@ -718,6 +722,34 @@ func (l *localWrites) answered(resp *http.Response, f *flight) error {
 		l.unknown(f, key)
 	}
 	return err
+}
+
+// deletedUID is that of the object of which obj says that it is deleted, "" if it does not say.
+func deletedUID(obj runtime.Object) types.UID {
+	switch o := obj.(type) {
+	case *metav1.Status:
+		if o.Details != nil {
+			return o.Details.UID
+		}
+	case *unstructured.Unstructured:
+		return o.GetUID()
+	}
+	return ""
+}
+
+// deleted drops the object that a client has deleted online, also if it changed while the request ran. l.mu is held.
+func (l *localWrites) deleted(f *flight, key keptKey, uid types.UID) error {
+	have := l.kept[key]
+	switch {
+	case have == nil:
+		return nil
+	case uid != "" && uid == have.CoreUID:
+		return l.drop(have, false)
+	case uid == "" && f.hasChanged(key):
+		l.unknown(f, key)
+		return nil
+	}
+	return l.gone(f, key)
 }
 
 // unknown notes that the node does not have the newest version of an object, if it has one at all.
@@ -774,6 +806,14 @@ func (k *kept) newer(answer runtime.Object) bool {
 	rv, err := objectRV(answer)
 	have, _ := parseRV(k.CoreRV)
 	return err == nil && rv < have
+}
+
+// waits reports whether the core is to get the node's version of an object, with the tunnel up.
+func (l *localWrites) waits(sel selector) bool {
+	l.lock()
+	defer l.mu.Unlock()
+	k := l.kept[sel.keptKey()]
+	return !l.outage && k != nil && k.local()
 }
 
 // get is what an online read of an object is answered with: the node's version if that is newer.
@@ -906,7 +946,7 @@ func (c *Cache) LocalWrites(before time.Time) (aside []SetAside, waiting []Undel
 		aside = append(aside, l.aside[id])
 	}
 	for key, f := range l.failed {
-		if k := l.kept[key]; k != nil && k.Dirty && f.since.Before(before) {
+		if k := l.kept[key]; k != nil && k.local() && f.since.Before(before) {
 			waiting = append(waiting, Undelivered{k.Resource.String(), k.Namespace, k.Name, f.why, f.since})
 		}
 	}
