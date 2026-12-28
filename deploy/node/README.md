@@ -126,7 +126,7 @@ presets:
   `2k8s-kube-api` the delivery waits for the next request of the writer, or of another client that writes the resource: such clients must be trusted alike.
 - **All nodes first need a version that knows `localWrites`.** An older one refuses the whole file, keeps the one it has, and says so in `EdgeSoftwareCurrent`.
 - The records are in `/var/lib/2k8s-kube-api/local-writes.db`. Do not delete it: it is the only place that has them. If one is lost while something was undelivered, that is
-  reported, and such writes get `503` offline until you clear it. If an older version ran in between, or
+  reported, and such writes get `503` offline until you clear it. Do not delete `cache.db` beside it either. If an older version ran in between, or
   `cache.db` is lost, the node does not trust the records either: it reports what was not delivered, and reads the objects online first.
 
 What could not be delivered is in the Node's condition `EdgeLocalWritesDelivered`, which is `False` then and says what to do; so is what waits longer than 5 minutes

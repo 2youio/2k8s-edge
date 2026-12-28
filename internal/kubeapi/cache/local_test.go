@@ -661,6 +661,24 @@ func TestLocalWritesDeletedMeanwhile(t *testing.T) {
 	})
 }
 
+// The answer to an online write comes when a later write from the outage was refused by the core.
+func TestLocalWritesOvertakenAndSetAside(t *testing.T) {
+	e := newHeldEnv(t)
+	w := e.ready()
+	answer := e.hold(http.MethodPut, widgets+"/w1", use(w, "2"))
+	e.tun.down.Store(true) // the connection stays
+	e.send(200, e.tok, http.MethodPut, widgets+"/w1", use(w, "3"))
+	e.api.mu.Lock()
+	e.api.writeStatus = 422
+	e.api.mu.Unlock()
+	e.tun.set(false)
+	e.delivered()
+	e.aside(1)
+	if c := answer(); c != 409 {
+		t.Error("the client got", c)
+	}
+}
+
 // The answer to an online write comes when the outage has begun.
 func TestLocalWritesOvertaken(t *testing.T) {
 	for _, tc := range []struct {

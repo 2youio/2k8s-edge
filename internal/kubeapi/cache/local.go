@@ -110,6 +110,8 @@ type flight struct {
 	by   Identity // who writes, if its writes can be kept
 	// changed has the keys that changed while it ran: true if offline or by a delivery.
 	changed map[keptKey]bool
+	// written has those that were true once, also if they were set aside since.
+	written map[keptKey]bool
 }
 
 func (f *flight) hasChanged(key keptKey) bool {
@@ -427,6 +429,7 @@ func (l *localWrites) set(key keptKey, next *kept, written bool) {
 	for f := range l.flights {
 		if f.rule.GroupResource() == key.GroupResource {
 			f.changed[key] = written || next != nil && f.changed[key]
+			f.written[key] = written || f.written[key]
 		}
 	}
 }
@@ -508,7 +511,7 @@ func (l *localWrites) flight(sel selector) *flight {
 	if !ok {
 		return nil
 	}
-	return &flight{rule: rule, sel: sel, changed: map[keptKey]bool{}}
+	return &flight{rule: rule, sel: sel, changed: map[keptKey]bool{}, written: map[keptKey]bool{}}
 }
 
 // begin notes an online request. It is nil if nothing is kept of the resource.
@@ -731,7 +734,7 @@ func (l *localWrites) answered(resp *http.Response, f *flight) error {
 		l.unknown(f, key)
 		return err
 	}
-	if have := l.kept[key]; f.changed[key] || have != nil && have.local() { // the node's version counts since
+	if have := l.kept[key]; f.written[key] || have != nil && have.local() { // the node's version counts since
 		return apierrors.NewConflict(key.GroupResource, key.name, errors.New("it was written meanwhile, while the apiserver was out of reach"))
 	}
 	deleted := resp.Request.Method == http.MethodDelete
