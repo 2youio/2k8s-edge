@@ -65,7 +65,7 @@ An example of the DaemonSet and the CNI config is `tests/cluster/calico.yaml`, w
 
 ### With calico-ipam
 
-Needs a version of `2k8s-kube-api` with `localWrites` on all nodes first. A node that has used `host-local` is drained before: its pods' addresses are in no block.
+Needs a version of `2k8s-kube-api` with `localWrites` and `refreshLists` on all nodes first. A node that has used `host-local` is drained before: its pods' addresses are in no block.
 
 1. **Only the owner of a block takes addresses from it.** This is for the whole cluster, core nodes too:
 

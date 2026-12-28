@@ -89,7 +89,7 @@ nodes' first pods:
 4. **One ServiceAccount for calico-node and the CNI plugin, with the pod's own token.** `calico-kubeconfig` names the file of that token, and
    `CALICO_MANAGE_CNI` is `false`. Calico's own way asks for a token valid for 24 hours, which cannot be renewed offline [v].
 5. **The CNI config** has `"ipam": {"type": "calico-ipam"}`.
-6. **Both presets**, once all nodes have a version that knows `localWrites`:
+6. **Both presets**, once all nodes have a version that knows `localWrites` and `refreshLists`:
 
    ```yaml
    enabled: [calico, calico-ipam]
@@ -128,10 +128,10 @@ It MAY say what to do on the node when an object cannot be delivered. `2k8s-kube
 - **THEN** the config is refused as a whole, and `EdgeSoftwareCurrent` says why
 
 ### Requirement: Lists to refresh are configured
-A preset SHALL be able to name custom resources in `refreshLists`, with the same checks as in `localWrites`. Writes of a resource that is only there SHALL still be refused offline.
+A preset SHALL be able to name custom resources in `refreshLists`, with the same checks of the resource as in `localWrites`; several presets may name the same one. Writes of a resource that is only there SHALL still be refused offline.
 
 #### Scenario: Claim of a block offline
-- **WHEN** Calico creates a `BlockAffinity` during an outage
+- **WHEN** Calico creates a `BlockAffinity` that the node does not know, or updates one, during an outage
 - **THEN** it gets `503`
 
 ### Requirement: A client's lists have what it has written
