@@ -171,5 +171,6 @@ nobody can say who is right. Here there is one side.
 
 **So a conflict means that the block is no longer the node's.** Calico does that by itself in one case only: the node has several blocks, one is empty on the core, and
 `leakGracePeriod` is over (step 2 of the setup). Otherwise somebody has given the block away by hand. The node then overwrites nothing: it goes on with the core's version, and its condition
-`EdgeLocalWritesDelivered` names the block. Restart the pods with addresses of it, as another node may use them now. If the Node itself was deleted, there is no delivery at all: the hub
+`EdgeLocalWritesDelivered` names the block. Restart the pods with addresses of it, as another node may use them now. What
+the node freed in that block during the outage stays taken until the garbage collection [v]. If the Node itself was deleted, there is no delivery at all: the hub
 refuses the machine until it is reset and joins again, without its old pods.

@@ -216,7 +216,8 @@ rolled_out
 cleared
 wait_for 60 on_edge2 has_block
 [ "$(on_edge2 blocks)" != "$block" ] || fail "edge-2 has the block of another node"
-wait_for 60 on_edge2 agrees "$there_pods"
+# What the node freed there was not delivered: that is left to the garbage collection.
+wait_for 300 on_edge2 agrees "$there_pods"
 no_address_twice
 
 # kube-controllers takes a block that is empty on the core from a node with two, after leakGracePeriod.
@@ -285,7 +286,7 @@ no_second_block || fail "the node has made the block again"
 kubectl delete pod third
 grace 1m
 cleared
-wait_for 60 on_edge2 agrees "$there_pods"
+wait_for 300 on_edge2 agrees "$there_pods"
 
 # The hub refuses a node whose Node was deleted: it delivers nothing, and joins again as a new one.
 step "a Node is deleted during an outage"
@@ -302,7 +303,7 @@ on_edge2 on_edge sh /root/join/join.sh reset
 join_node "$edge-2" edge-2 "$labels"
 for ds in calico-edge kube-proxy-edge coredns-edge; do kubectl -n kube-system rollout status "daemonset/$ds" --timeout=300s; done
 rolled_out
-wait_for 60 on_edge2 agrees "$there_pods"
+wait_for 300 on_edge2 agrees "$there_pods"
 wait_for 60 agrees "$here_pods"
 no_address_twice
 if on_edge2 delivered False; then fail "a node that has joined again reports what was before"; fi
