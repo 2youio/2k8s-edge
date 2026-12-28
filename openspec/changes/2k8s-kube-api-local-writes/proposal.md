@@ -30,6 +30,7 @@ again, and delivered.
         - resource: ipamhandles.crd.projectcalico.org
           verbs: [create, update, delete]
           owned: {createdHere: true}
+      refreshLists: [blockaffinities.crd.projectcalico.org]
   ```
 
 - **Online writes go as they are**, to the apiserver, and its answer goes to the client. The node only keeps the newest version it has seen.
@@ -38,6 +39,7 @@ again, and delivered.
 - **After the reconnect** the records are delivered with the credentials of the client that wrote them; until then the objects stay local.
   Where both sides changed an object that is still the node's, the node's content counts. An object that is no longer the node's is not
   overwritten: it is reported.
+- **`refreshLists`** names resources that stay the core's alone: after a client's online write its stored lists of them are read again, so that an outage right after finds them up to date.
 - **The sample config gets the preset `calico-ipam`**, not enabled.
 
 ## Capabilities
@@ -56,4 +58,4 @@ again, and delivered.
 - `internal/kubeapi/offlinewrites` (config), `internal/kubeapi/cache` (record, overlay, delivery), a second file beside `cache.db`,
   a Node condition and metrics. Nothing in `2k8s-hub`, and no new rights.
 - An older `2k8s-kube-api` refuses a config with `localWrites`, keeps the one it has, and `EdgeSoftwareCurrent` says so: upgrade the nodes first.
-- Nothing changes on nodes whose presets have no `localWrites`.
+- Nothing changes on nodes whose presets have neither `localWrites` nor `refreshLists`.

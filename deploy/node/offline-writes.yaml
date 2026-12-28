@@ -29,3 +29,5 @@ presets:
       - resource: ipamhandles.crd.projectcalico.org
         verbs: [create, update, delete]
         owned: {createdHere: true}
+    # Which blocks the node has: the CNI plugin lists them at each start of a pod. Such writes are refused offline.
+    refreshLists: [blockaffinities.crd.projectcalico.org]

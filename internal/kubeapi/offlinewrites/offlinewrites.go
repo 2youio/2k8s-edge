@@ -25,6 +25,13 @@ type Preset struct {
 	NodeAnnotations []string `json:"nodeAnnotations,omitempty"` // of this node
 	// LocalWrites are the resources whose writes the node keeps, to deliver them later.
 	LocalWrites []LocalWrite `json:"localWrites,omitempty"`
+	// RefreshLists are resources, <plural>.<group>, of which a client's stored lists are read again after each write of its own.
+	RefreshLists []string `json:"refreshLists,omitempty"`
+}
+
+// Refreshes reports whether RefreshLists has gr.
+func (p Preset) Refreshes(gr schema.GroupResource) bool {
+	return slices.ContainsFunc(p.RefreshLists, func(r string) bool { return schema.ParseGroupResource(r) == gr })
 }
 
 // LocalWrite is a resource whose objects are a node's own.
@@ -68,13 +75,20 @@ const (
 	VerbDelete = "delete"
 )
 
-func (l LocalWrite) check() error {
-	gr := l.GroupResource()
+func checkResource(resource string) error {
+	gr := schema.ParseGroupResource(resource)
 	if len(validation.IsDNS1035Label(gr.Resource)) > 0 || len(validation.IsDNS1123Subdomain(gr.Group)) > 0 {
 		return errors.New("is not <plural>.<group>, as widgets.example.com")
 	}
 	if builtinGroup(gr.Group) {
-		return errors.New("is of a built-in API: only custom resources can be a node's own")
+		return errors.New("is of a built-in API: only custom resources can be here")
+	}
+	return nil
+}
+
+func (l LocalWrite) check() error {
+	if err := checkResource(l.Resource); err != nil {
+		return err
 	}
 	if len(l.Verbs) == 0 {
 		return errors.New("has no verbs")
@@ -129,6 +143,15 @@ func Parse(b []byte) (Preset, error) {
 				return Preset{}, fmt.Errorf("preset %s: localWrites: %q %w", name, l.Resource, err)
 			}
 		}
+		for i, r := range p.RefreshLists {
+			err := checkResource(r)
+			if err == nil && slices.Contains(p.RefreshLists[:i], r) {
+				err = errors.New("is there twice")
+			}
+			if err != nil {
+				return Preset{}, fmt.Errorf("preset %s: refreshLists: %q %w", name, r, err)
+			}
+		}
 	}
 	var all Preset
 	from := map[string]string{} // the preset of a resource
@@ -139,6 +162,7 @@ func Parse(b []byte) (Preset, error) {
 		}
 		all.PodAnnotations = append(all.PodAnnotations, p.PodAnnotations...)
 		all.NodeAnnotations = append(all.NodeAnnotations, p.NodeAnnotations...)
+		all.RefreshLists = append(all.RefreshLists, p.RefreshLists...)
 		for _, l := range p.LocalWrites {
 			if other, ok := from[l.Resource]; ok {
 				return Preset{}, fmt.Errorf("localWrites: %s is in the presets %s and %s, or twice in one", l.Resource, other, name)

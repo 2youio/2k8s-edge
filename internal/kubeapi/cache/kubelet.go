@@ -12,6 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
 // noteWritten notes what a client's write says of the objects stored for it.
@@ -44,10 +45,39 @@ func (c *Cache) noteWritten(resp *http.Response) error {
 	if err != nil {
 		c.cfg.Logf("cache: %s of %s, written: %v", sel.path(), cl.id, err)
 	}
+	if c.cfg.OfflineWrites.Refreshes(sel.gvr().GroupResource()) {
+		if _, err := answeredObject(resp); err != nil { // first: the connection may break meanwhile
+			return err
+		}
+		if err := c.refreshLists(r.Context(), cl, sel.gvr().GroupResource()); err != nil {
+			c.cfg.Logf("cache: lists of %s of %s, after a write: %v", sel.Resource, cl.id, err)
+		}
+	}
 	if cl.kubelet() && sel.gvr() == storagev1.SchemeGroupVersion.WithResource("csinodes") {
 		return c.noteCSINode(resp, cl, sel)
 	}
 	return nil
+}
+
+// refreshLists reads the lists of gr again that are stored for cl, so that they have what cl has just written.
+func (c *Cache) refreshLists(ctx context.Context, cl *client, gr schema.GroupResource) error {
+	lists, err := c.candidates(cl.id, func(m selMeta) bool {
+		return !m.Selector.Get && m.stored() && m.Selector.gvr().GroupResource() == gr
+	})
+	if err != nil {
+		return err
+	}
+	// Also if the client is gone: the write is done.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), c.cfg.UpstreamTimeout/2)
+	defer cancel()
+	for _, m := range lists {
+		obj, ferr := c.fetch(ctx, cl, m.Selector, m.Selector.query(), false)
+		if ferr == nil {
+			ferr = c.storeRead(cl.id, m.Selector, obj, m.RV)
+		}
+		err = errors.Join(err, ferr)
+	}
+	return err
 }
 
 // noteCreated keeps an object that its client looked for in vain and then created: when it starts

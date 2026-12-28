@@ -114,6 +114,7 @@ presets:
         verbs: [update] # create, update (also patches), delete
         owned: {field: spec.nodeName, value: "{node}"} # or {createdHere: true}
         ifLost: restart the agent on the node # optional: what the condition below advises
+    refreshLists: [nodepools.example.com] # optional, custom resources too
 ```
 
 - **When a resource is safe there:** nobody else needs the write before the reconnect, **and** whatever others change in the object meanwhile may be
@@ -124,7 +125,9 @@ presets:
   another one, or is no longer the node's.
 - **With the writer's credentials:** a client whose write of the resource the apiserver has never accepted gets `503` offline. After a restart of
   `2k8s-kube-api` the delivery waits for the next request of the writer, or of another client that writes the resource: such clients must be trusted alike.
-- **All nodes first need a version that knows `localWrites`.** An older one refuses the whole file, keeps the one it has, and says so in `EdgeSoftwareCurrent`.
+- **`refreshLists`** is for what the client lists and writes itself, but only online: after each such write its stored lists of the resource are read again, before it gets
+  the answer. So an outage right after the write finds them as new as the write. If that fails, within 5 seconds, they stay as they were.
+- **All nodes first need a version that knows `localWrites` and `refreshLists`.** An older one refuses the whole file, keeps the one it has, and says so in `EdgeSoftwareCurrent`.
 - The records are in `/var/lib/2k8s-kube-api/local-writes.db`. Do not delete it: it is the only place that has them. If one is lost while something was undelivered, that is
   reported, and such writes get `503` offline until you clear it. Do not delete `cache.db` beside it either. If an older version ran in between, or
   `cache.db` is lost, the node does not trust the records either: it reports what was not delivered, and reads the objects online first.

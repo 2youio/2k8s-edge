@@ -4,6 +4,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
 func TestSample(t *testing.T) {
@@ -43,6 +45,27 @@ presets:
 	}
 	if p, err := Read("/none"); err != nil || p.PodAnnotations != nil {
 		t.Errorf("no file: %+v %v", p, err)
+	}
+}
+
+func TestRefreshLists(t *testing.T) {
+	p, err := Parse([]byte("enabled: [a, b]\npresets: {a: {refreshLists: [widgets.example.com]}, b: {refreshLists: [widgets.example.com, gadgets.example.com]}, c: {refreshLists: [things.example.com]}}"))
+	is := func(resource string) bool {
+		return p.Refreshes(schema.GroupResource{Group: "example.com", Resource: resource})
+	}
+	if err != nil || !is("widgets") || !is("gadgets") || is("things") || p.Refreshes(schema.GroupResource{Resource: "widgets"}) {
+		t.Errorf("%+v %v", p, err)
+	}
+	for resources, want := range map[string]string{
+		"secrets":                    "is not <plural>.<group>",
+		"Widgets.example.com":        "is not <plural>.<group>",
+		"''":                         "is not <plural>.<group>",
+		"leases.coordination.k8s.io": "of a built-in API",
+		"widgets.example.com, widgets.example.com": "is there twice",
+	} {
+		if _, err := Parse([]byte("presets: {a: {refreshLists: [" + resources + "]}}")); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v", resources, err)
+		}
 	}
 }
 

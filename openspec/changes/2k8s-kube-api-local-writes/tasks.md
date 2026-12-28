@@ -28,6 +28,9 @@
 - [x] 3.4 Gets and lists show the records; versions from 2^63 up get `409` online.
   Seen: `TestLocalWritesLists`, `TestLocalVersionsAreRefused`
 
+- [x] 3.5 `refreshLists`: a client's stored lists of a resource are read again after its own write, before it gets the answer.
+  Seen: `TestRefreshLists`, `TestRefreshListsOnly`, `TestRefreshListsFails`, `TestRefreshListsBesideWatch`
+
 ## 4. Delivery
 
 - [x] 4.1 Deliver with the writer's credentials, wait for them after a restart; an object stays local until it is delivered.

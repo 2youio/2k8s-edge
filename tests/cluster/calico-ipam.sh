@@ -221,8 +221,7 @@ wait_for 60 on_edge2 has_block
 wait_for 300 on_edge2 agrees "$there_pods"
 no_address_twice
 
-# kube-controllers takes a block that is empty on the core from a node with two, after leakGracePeriod.
-step "a second block, which gets used only during an outage"
+step "an outage right after the first pod of a pool, which has claimed a block"
 kubectl apply -f - <<END
 apiVersion: crd.projectcalico.org/v1
 kind: IPPool
@@ -252,15 +251,25 @@ no_second_block() { [ -z "$(second_block)" ]; }
 allow() { on_edge2 on_edge touch "/root/$1"; }
 second_empty() { [ -n "$(second_block)" ] && ! on_edge2 recorded | grep '^10[.]51[.]'; }
 has_second() { on_edge2 given | grep "^10[.]51[.].* $1\$"; }
-grace 720h
+second_pod early
+sleep 20 # the kubelet and the node's cache have it
 allow first
-for n in 1 2; do # the first claims the block, the second lists the node's blocks, for the cache
-    second_pod first
-    kubectl wait --for=condition=Ready pod/first --timeout=120s
-    kubectl delete pod first
-    wait_for 60 second_empty
-done
+second_pod first
+kubectl wait --for=condition=Ready pod/first --timeout=120s
 block=$(second_block)
+start_outage
+allow early
+wait_for 300 has_second early
+end_outage edge-2
+wait_for 60 on_edge2 agrees $((there_pods + 2))
+[ "$(second_block)" = "$block" ] || fail "edge-2 has another block than $block"
+no_address_twice
+
+# kube-controllers takes a block that is empty on the core from a node with two, after leakGracePeriod.
+step "a second block, which gets used only during an outage"
+grace 720h
+kubectl delete pod first early
+wait_for 60 second_empty
 second_pod second
 sleep 20 # the kubelet and the node's cache have it
 start_outage

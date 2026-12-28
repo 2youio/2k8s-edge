@@ -100,11 +100,11 @@ nodes' first pods:
          - resource: ipamhandles.crd.projectcalico.org
            verbs: [create, update, delete]
            owned: {createdHere: true}
+       refreshLists: [blockaffinities.crd.projectcalico.org]
    ```
 
    Where Calico keeps its data in `projectcalico.org/v3`, that is the group in the names.
-7. **Check** that each edge node has a confirmed `BlockAffinity`, one in each pool that its pods use, and has started another pod of that pool
-   since, while connected: Calico lists the node's blocks at each start of a pod, and offline gets the last such list.
+7. **Check** that each edge node has a confirmed `BlockAffinity`, one in each pool that its pods use. Offline it cannot claim one.
 
 A node that has used `host-local` is drained first: its pods' addresses are in no block.
 
@@ -122,6 +122,20 @@ It MAY say what to do on the node when an object cannot be delivered. `2k8s-kube
 #### Scenario: Not allowed
 - **WHEN** a preset names Secrets or a resource of a built-in API, or two enabled presets name the same resource
 - **THEN** the config is refused as a whole, and `EdgeSoftwareCurrent` says why
+
+### Requirement: A client's lists have what it has written
+A preset SHALL be able to name custom resources in `refreshLists`, with the same checks as in `localWrites`. After the apiserver has accepted a client's create, update, patch
+or delete of such a resource, `2k8s-kube-api` SHALL send the list requests of that resource that it has stored for that client's identity again, with the client's own token, and SHALL store
+the answers before the client gets the answer to its write. All of them together SHALL take 5 seconds at most. If that fails, the client SHALL get the answer to its write all the same, and the lists
+stay as they were. Writes of such a resource SHALL still be refused offline.
+
+#### Scenario: Outage right after a block was claimed
+- **WHEN** the first pod of a pool has made Calico claim a block for the node, and an outage begins before another pod starts
+- **THEN** a new pod of that pool gets an address of that block during the outage
+
+#### Scenario: Outage during the refresh
+- **WHEN** the connection breaks after the apiserver has accepted the write, while the lists are read again
+- **THEN** the client gets the whole answer to its write, and offline the lists from before
 
 ### Requirement: Online writes go to the apiserver unchanged
 While the tunnel is up, `2k8s-kube-api` SHALL pass a write of an object that is not waiting for delivery on as any other, and the client SHALL get the

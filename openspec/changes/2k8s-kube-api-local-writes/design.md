@@ -52,6 +52,14 @@ dropped, and what was not delivered is set aside [v: tests, with each kind of st
 names the epoch of that file as its previous one, if that file tells it, and the node goes on. If not, or if the file is gone and no damaged one is beside it, nobody knows which version ran, and it counts as another epoch: offline no pod gets
 an address until the node has read the objects online. After that, addresses given in the outage are free on the core, until the pods are restarted as the condition says; an older version that ran leaves no better way.
 
+**Lists of what the node does not keep.** The CNI plugin finds the node's blocks by a list of the `BlockAffinity` objects at each start of a pod. The cache had the one from before the claim, so after the
+first pod of a pool the node did not know its new block offline [v: kind]. The objects cannot be in `localWrites`: the node's version would count after an outage, and which node has a block is the
+core's to say. So a preset names them in `refreshLists`: after a client's own write its stored lists are read again, before it gets the answer.
+- Calico repeats the same list: by labels, without a `resourceVersion`, and in pages, which the cache reads as one [v: source, `customresource.go`, `block_affinity.go`].
+- A claim is a create (`pending`) and an update (`confirmed`), and each is followed by a refresh. After an outage in between, Calico has to confirm it first, gets `503`, and the pod waits [i: source, `getPendingAffinity`].
+- A get of the object is answered from the newest of what is stored, which is the list then. A watch that is ahead of the list wins, as with any list [v: tests].
+- The answer to the write is read whole before the refresh, so an outage during it does not cost the client that answer [v: tests].
+
 ## L3 — Offline: record, then answer
 
 - The same checks as the apiserver's: `409` for another `resourceVersion` or an existing name, `404` for a missing object, `409` for another UID.
@@ -125,8 +133,7 @@ Therefore in Calico's setup the CNI plugin and calico-node use one ServiceAccoun
 ## Limits
 
 - No block is claimed offline: a node needs one from before the outage, and when all it has are full, new pods wait.
-- Nor does the node know a block offline if no pod of its pool has started since the claim: the CNI plugin finds blocks by a list of the `BlockAffinity` objects, and the cache has the
-  one from before [v: kind]. They are not in the preset, as the node's version would count after an outage, and which node has a block is the core's to say. New pods wait then.
+- If the refresh of `refreshLists` fails right after a claim, as when the outage begins just then, the node does not know that block offline: new pods wait [v: tests].
 - A lost record file loses which addresses are taken. If a file beside it says that something was not delivered, the node refuses offline writes and says so
   until an administrator clears it; its pods must be restarted. If all was delivered, it starts afresh with what it reads online.
 - An object that nobody on the node has written since the preset was enabled has no writer to deliver it: after an outage the core's version counts.
