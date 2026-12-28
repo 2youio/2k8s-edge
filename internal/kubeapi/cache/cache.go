@@ -177,7 +177,11 @@ func (c *Cache) prune(ctx context.Context) {
 		return
 	}
 	now := c.now()
-	if err := errors.Join(c.local.seenOnline(now), c.cfg.Store.SeenOnline(now)); err != nil {
+	err := c.local.seenOnline(now)
+	if err == nil { // else the next start would take it that another version ran in between
+		err = c.cfg.Store.SeenOnline(now)
+	}
+	if err != nil {
 		c.cfg.Logf("cache: recording the time online: %v", err)
 	}
 	gone, err := c.cfg.Store.pruneTokens(now)

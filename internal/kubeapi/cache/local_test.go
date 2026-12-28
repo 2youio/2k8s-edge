@@ -772,6 +772,21 @@ func TestLocalWritesBypassed(t *testing.T) {
 	e.aside(1)
 }
 
+// The time online is not in the cache file if it could not be put in that of the local writes.
+func TestLocalWritesTimeNotKept(t *testing.T) {
+	e := newLocalEnv(t)
+	e.ready()
+	before := e.cache.cfg.Store.online.Load().Seen
+	if err := e.cache.local.store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(time.Millisecond)
+	e.cache.prune(t.Context())
+	if now := e.cache.cfg.Store.online.Load().Seen; !now.Equal(before) {
+		t.Error("it is", now, "after", before)
+	}
+}
+
 // The preset is taken away while something is undelivered.
 func TestLocalWritesDisabled(t *testing.T) {
 	on := true

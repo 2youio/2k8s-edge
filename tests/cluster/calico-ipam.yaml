@@ -1,4 +1,4 @@
-# What calico-ipam needs on the edge, before the first pods. See openspec/specs/2k8s-edge/local-writes/spec.md.
+# What calico-ipam needs on the edge, before the first pods. See deploy/node/README.md.
 apiVersion: crd.projectcalico.org/v1
 kind: IPAMConfig
 metadata:
