@@ -45,16 +45,17 @@ What the core can change meanwhile is Calico's garbage collection: it only frees
 free that of a pod that still runs on the node, **also in a block that nobody wrote offline**. So after each outage the node compares every object it has
 with the core's, not only those written, and until then the object stays local. It does so at a start too: it cannot know what happened while it was off.
 
-A version of `2k8s-kube-api` without `localWrites`, installed in between, would let writes pass unseen, and the bases would be old. The time last seen online is kept in both
-files, and that version writes it only in `cache.db`: if it is later there, the bases are dropped. That version
-writes it one minute after its start and then every hour, if the node is online at that moment. **So a run that is shorter than a minute, or than an hour if the node was offline
-at its first minute, is not noticed**, and the node may then deliver an old block. After a downgrade leave the older version on for longer than an hour online, or drain the node.
+A version of `2k8s-kube-api` without `localWrites` that ran in between, as after the rollback of a failed upgrade, may have let writes pass unseen. The bases would be old, and
+an address in use would be given again. So each transaction of `cache.db` puts its own ID in the file. If at an opening the last one's is not there, another version has written since, and an older
+one always does when it opens the file. The file then gets a new random **epoch**, in the same transaction as the next ID, so a crash cannot hide it. `local-writes.db` names the epoch that it goes with: with another, the bases are
+dropped, and what was not delivered is set aside [v: tests, with each kind of stop]. If `cache.db` is damaged, the epoch is taken from the damaged file, if that tells it. If not, or if the file is gone, nobody knows which version ran, and it counts as another epoch:
+better no pod starts than two with one address.
 
 ## L3 — Offline: record, then answer
 
 - The same checks as the apiserver's: `409` for another `resourceVersion` or an existing name, `404` for a missing object, `409` for another UID.
 - Only for an identity whose last write of that resource the apiserver has accepted; others get `503`, also after a `403` of an admission webhook. The node cannot evaluate RBAC.
-- The record is synced to disk before the answer. The file is not `cache.db`, which is dropped when damaged and can be fetched again; this cannot.
+- The record is synced to disk before the answer. The file is not `cache.db`, which is dropped when damaged and can be fetched again; this cannot. If `cache.db` is lost altogether, L2 applies.
 - **Local versions**: `resourceVersion`s from 2^63 up, which etcd's signed revisions never reach. So a client that read a local version and
   writes after the switch back is recognised and gets `409`, which makes it read again. New objects get a random UID. Calico goes on with both, for blocks
   and handles, also when it deletes a handle by its UID [v: kind].

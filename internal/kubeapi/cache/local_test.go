@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	bolt "go.etcd.io/bbolt"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -750,66 +751,110 @@ func TestLocalWritesFileLost(t *testing.T) {
 	}
 }
 
-// A version that does not know the file was online in between.
-func TestLocalWritesBypassed(t *testing.T) {
-	e := newLocalEnv(t)
-	w := e.ready()
-	e.tun.set(true)
-	e.send(201, e.tok, http.MethodPost, gadgets, gadget("g2"))
-	e.stop()
-	s, err := OpenStore(filepath.Join(e.dir, "cache.db"))
+// olderVersion opens and closes the cache file as versions before localWrites do.
+func olderVersion(t *testing.T, path string) {
+	db, err := bolt.Open(path, fileMode, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := errors.Join(s.SeenOnline(time.Now().Add(time.Hour)), s.Close()); err != nil {
+	err = db.Update(func(tx *bolt.Tx) error {
+		for _, b := range [][]byte{bucketTokens, bucketIDs, bucketOpen, bucketState, bucketIssued, bucketReports} {
+			if _, err := tx.CreateBucketIfNotExists(b); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err = errors.Join(err, db.Close()); err != nil {
 		t.Fatal(err)
-	}
-	e.start()
-	e.send(503, e.tok, http.MethodPut, widgets+"/w1", use(w, "2"))
-	if a := e.aside(1)[0]; a.Name != "g2" {
-		t.Errorf("%+v", a)
-	}
-	e.restart()
-	e.aside(1)
-}
-
-// The time online is not in the cache file if it could not be put in that of the local writes.
-func TestLocalWritesTimeNotKept(t *testing.T) {
-	e := newLocalEnv(t)
-	e.ready()
-	before := e.cache.cfg.Store.online.Load().Seen
-	if err := e.cache.local.store.Close(); err != nil {
-		t.Fatal(err)
-	}
-	time.Sleep(time.Millisecond)
-	e.cache.prune(t.Context())
-	if now := e.cache.cfg.Store.online.Load().Seen; !now.Equal(before) {
-		t.Error("it is", now, "after", before)
 	}
 }
 
-// A new cache file whose first process stopped early is no sign of another version.
-func TestLocalWritesNewCache(t *testing.T) {
-	e := newLocalEnv(t)
-	w := e.ready()
-	e.tun.set(true)
-	w = e.send(200, e.tok, http.MethodPut, widgets+"/w1", use(w, "2"))
-	e.stop()
-	path := filepath.Join(e.dir, "cache.db")
-	if err := os.Remove(path); err != nil {
-		t.Fatal(err)
+// Whether another version had the cache file in between, with w1 kept and g2 not delivered.
+func TestLocalWritesBypassed(t *testing.T) {
+	read := func(t *testing.T, path string) []byte {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
 	}
-	s, err := OpenStore(path)
-	if err = errors.Join(err, s.Close()); err != nil {
-		t.Fatal(err)
+	damage := func(t *testing.T, path string) { // a page that is not the state's
+		s, err := OpenStore(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.putRecord(bucketTokens, "x", strings.Repeat("y", 100_000)); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.db.Close(); err != nil { // not cleanly
+			t.Fatal(err)
+		}
+		data := read(t, path)
+		i := bytes.Index(data, []byte("yyyyyyyy"))
+		for at := i &^ 4095; at < i; at++ {
+			data[at] = 0xff
+		}
+		if err := os.WriteFile(path, data, fileMode); err != nil {
+			t.Fatal(err)
+		}
 	}
-	e.start()
-	e.aside(0)
-	e.tun.set(false)
-	e.send(200, e.tok, http.MethodGet, widgets+"/w1", nil) // brings the credentials
-	e.delivered()
-	if got := used(e.core("widgets", "w1")); got != used(w) {
-		t.Error("the core has", got)
+	for name, tc := range map[string]struct {
+		between  func(t *testing.T, path string)
+		bypassed bool
+	}{
+		"stop":  {func(*testing.T, string) {}, false},
+		"older": {olderVersion, true},
+		"older, then an early stop of this one": {func(t *testing.T, path string) {
+			olderVersion(t, path)
+			s, err := OpenStore(path)
+			if err = errors.Join(err, s.Close()); err != nil {
+				t.Fatal(err)
+			}
+		}, true},
+		"lost":           {func(t *testing.T, path string) { _ = os.Remove(path) }, true},
+		"damaged":        {damage, false},
+		"older, damaged": {func(t *testing.T, path string) { damage(t, path); olderVersion(t, path) }, true},
+	} {
+		for _, crash := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, crash %t", name, crash), func(t *testing.T) {
+				e := newLocalEnv(t)
+				w := e.ready()
+				e.tun.set(true)
+				e.send(201, e.tok, http.MethodPost, gadgets, gadget("g2"))
+				path := filepath.Join(e.dir, "cache.db")
+				if crash { // the files as they are in use
+					cacheFile, localFile := read(t, path), read(t, e.file())
+					e.stop()
+					if err := errors.Join(os.WriteFile(path, cacheFile, fileMode), os.WriteFile(e.file(), localFile, fileMode)); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					e.stop()
+				}
+				tc.between(t, path)
+				e.start()
+				if !tc.bypassed {
+					e.aside(0)
+					if name == "stop" { // else the cache does not know the client
+						e.send(200, e.tok, http.MethodPut, widgets+"/w1", use(w, "2"))
+					}
+					e.tun.set(false)
+					e.read(200, widgets+"/w1")
+					e.delivered()
+					if e.core("gadgets", "g2") == nil {
+						t.Error("not delivered")
+					}
+					return
+				}
+				e.send(503, e.tok, http.MethodPut, widgets+"/w1", use(w, "2"))
+				if a := e.aside(1)[0]; a.Name != "g2" {
+					t.Errorf("%+v", a)
+				}
+				e.restart()
+				e.aside(1)
+			})
+		}
 	}
 }
 

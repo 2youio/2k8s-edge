@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	bolt "go.etcd.io/bbolt"
@@ -21,6 +22,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/util/uuid"
 	"k8s.io/apimachinery/pkg/watch"
 )
 
@@ -43,8 +45,6 @@ type Store struct {
 	// crash ends the process on damage met while the file is in use.
 	crash  func(any)
 	online atomic.Pointer[onlineTime]
-	// created is of a file that had no time online.
-	created bool
 }
 
 // crash moves the file at path aside, for an empty start, and panics where no
@@ -69,7 +69,63 @@ func (s *Store) Ping() error { return s.view(func(*bolt.Tx) error { return nil }
 
 func (s *Store) view(fn func(*bolt.Tx) error) error { return s.run(s.db.View, fn) }
 
-func (s *Store) update(fn func(*bolt.Tx) error) error { return s.run(s.db.Update, fn) }
+func (s *Store) update(fn func(*bolt.Tx) error) error {
+	return s.run(s.db.Update, func(tx *bolt.Tx) error {
+		if err := fn(tx); err != nil {
+			return err
+		}
+		return stamp(tx)
+	})
+}
+
+// Each transaction puts its ID in the file. If the last one's is not there, a version that knows nothing of it has
+// written since, as it does whenever it opens the file. A new epoch then begins, as in a new file.
+const (
+	stateStamp = "stamp"
+	stateEpoch = "epoch"
+)
+
+func stamp(tx *bolt.Tx) error {
+	return tx.Bucket(bucketState).Put([]byte(stateStamp), strconv.AppendInt(nil, int64(tx.ID()), 10))
+}
+
+// epochAt returns the epoch if the transaction id put its ID in the file, else "".
+func epochAt(tx *bolt.Tx, id int) string {
+	state := tx.Bucket(bucketState)
+	if state == nil || string(state.Get([]byte(stateStamp))) != strconv.Itoa(id) {
+		return ""
+	}
+	return string(state.Get([]byte(stateEpoch)))
+}
+
+// epochOf returns the epoch of a damaged file, "" if it cannot be told.
+func epochOf(path string) (epoch string) {
+	defer debug.SetPanicOnFault(debug.SetPanicOnFault(true))
+	defer func() {
+		if recover() != nil {
+			epoch = ""
+		}
+	}()
+	db, err := bolt.Open(path, fileMode, &bolt.Options{Timeout: 5 * time.Second, ReadOnly: true})
+	if err != nil {
+		return ""
+	}
+	defer db.Close()
+	_ = db.View(func(tx *bolt.Tx) error {
+		epoch = epochAt(tx, tx.ID())
+		return nil
+	})
+	return epoch
+}
+
+// epoch is a name for the time since when only versions that stamp have written the file.
+func (s *Store) epoch() (epoch string, err error) {
+	err = s.view(func(tx *bolt.Tx) error {
+		epoch = string(tx.Bucket(bucketState).Get([]byte(stateEpoch)))
+		return nil
+	})
+	return epoch, err
+}
 
 func (s *Store) run(tx func(func(*bolt.Tx) error) error, fn func(*bolt.Tx) error) error {
 	defer func() {
@@ -132,18 +188,25 @@ var errDamaged = errors.New("damaged cache file")
 const fileMode = 0o600
 
 // openSound opens the file, creates its buckets and runs then, if there is one. After an unclean stop
-// it checks all of the file: bbolt panics on a bad page, or faults past its end.
-func openSound(path string, buckets [][]byte, then func(*bolt.Tx) error) (db *bolt.DB, err error) {
+// it checks all of the file: bbolt panics on a bad page, or faults past its end. A new file goes on with epoch, if there is one.
+func openSound(path string, buckets [][]byte, then func(*bolt.Tx) error, epoch string) (db *bolt.DB, err error) {
 	defer debug.SetPanicOnFault(debug.SetPanicOnFault(true))
+	var file *os.File
 	defer func() {
 		if r := recover(); r != nil {
+			_ = syscall.Flock(int(file.Fd()), syscall.LOCK_UN) // the mapping that stays would keep it
+			file.Close()
 			db, err = nil, fmt.Errorf("%w: %v", errDamaged, r)
 		}
 	}()
 	if err := os.Chmod(path, fileMode); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
-	db, err = bolt.Open(path, fileMode, &bolt.Options{Timeout: 5 * time.Second})
+	db, err = bolt.Open(path, fileMode, &bolt.Options{Timeout: 5 * time.Second, OpenFile: func(name string, flag int, mode os.FileMode) (*os.File, error) {
+		var err error
+		file, err = os.OpenFile(name, flag, mode)
+		return file, err
+	}})
 	if err != nil {
 		if errors.Is(err, berrors.ErrInvalid) || errors.Is(err, berrors.ErrChecksum) ||
 			errors.Is(err, berrors.ErrVersionMismatch) || strings.Contains(err.Error(), "file size too small") {
@@ -158,10 +221,17 @@ func openSound(path string, buckets [][]byte, then func(*bolt.Tx) error) (db *bo
 					return err
 				}
 			}
-			if then == nil {
-				return nil
+			if epochAt(tx, tx.ID()-1) == "" {
+				if err := tx.Bucket(bucketState).Put([]byte(stateEpoch), []byte(cmp.Or(epoch, string(uuid.NewUUID())))); err != nil {
+					return err
+				}
 			}
-			return then(tx)
+			if then != nil {
+				if err := then(tx); err != nil {
+					return err
+				}
+			}
+			return stamp(tx)
 		})
 	}
 	if err != nil {
@@ -230,11 +300,12 @@ func OpenStore(path string) (*Store, error) {
 
 // openFile is openSound, with an empty file in place of a damaged one.
 func openFile(path string, buckets [][]byte, then func(*bolt.Tx) error, logf func(string, ...any)) (*Store, error) {
-	db, err := openSound(path, buckets, then)
+	db, err := openSound(path, buckets, then, "")
 	if errors.Is(err, errDamaged) {
 		logf("cache: %s: %v; starting empty", path, err)
+		epoch := epochOf(path)
 		if err = os.Rename(path, path+".damaged"); err == nil {
-			db, err = openSound(path, buckets, then)
+			db, err = openSound(path, buckets, then, epoch)
 		}
 	}
 	if err != nil {

@@ -119,8 +119,11 @@ func (f *flight) hasChanged(key keptKey) bool {
 
 type flightKey struct{}
 
-// stateLastID has the number of what was set aside last, also once that is cleared.
-const stateLastID = "last-set-aside"
+const (
+	// stateLastID has the number of what was set aside last, also once that is cleared.
+	stateLastID     = "last-set-aside"
+	stateCacheEpoch = "cache-epoch"
+)
 
 // SetAside is what could not be delivered.
 type SetAside struct {
@@ -208,14 +211,17 @@ func (c *Cache) openLocalWrites() (*localWrites, error) {
 
 // load reads the file.
 func (l *localWrites) load() error {
-	var seen time.Time // zero in a new file
-	err := l.store.record(bucketState, stateOnline, &seen)
+	var known string // the epoch of the cache file when this file was last in use, "" in a new one
+	err := l.store.record(bucketState, stateCacheEpoch, &known)
 	if err != nil {
 		return err
 	}
-	now := l.c.cfg.Store.online.Load().Seen
-	// A version that knows nothing of this file keeps the time online in the cache file only: writes went by unseen.
-	bypassed := !seen.IsZero() && now.After(seen) && !l.c.cfg.Store.created
+	epoch, err := l.c.cfg.Store.epoch()
+	if err != nil {
+		return err
+	}
+	// Writes may have gone by unseen, by a version that knows nothing of this file.
+	bypassed := known != "" && known != epoch
 	if l.aside, err = l.readSetAside(); err != nil {
 		return err
 	}
@@ -225,7 +231,7 @@ func (l *localWrites) load() error {
 	if l.writers, err = records[string, bool](l.store, bucketWriters); err != nil {
 		return err
 	}
-	if l.marked && seen.IsZero() {
+	if l.marked && known == "" {
 		if err := l.setAside(nil, SetAside{Why: "the file of the writes kept offline was damaged or lost"}); err != nil {
 			return err
 		}
@@ -252,7 +258,7 @@ func (l *localWrites) load() error {
 		rule, configured := l.rules[k.Resource]
 		switch {
 		case bypassed && k.Dirty:
-			err = l.setAside(k, SetAside{Why: "a version of 2k8s-kube-api that does not know it ran in between", IfLost: rule.IfLost})
+			err = l.setAside(k, SetAside{Why: "a version of 2k8s-kube-api that does not know it ran in between, or the cache file was lost", IfLost: rule.IfLost})
 		case bypassed, !configured:
 			gone = append(gone, k.key().String())
 			delete(l.kept, k.key())
@@ -265,7 +271,7 @@ func (l *localWrites) load() error {
 		return err
 	}
 	l.unverify()
-	return errors.Join(l.unmark(), l.seenOnline(now))
+	return errors.Join(l.unmark(), l.store.putRecord(bucketState, stateCacheEpoch, epoch)) // last: until then a start does the same again
 }
 
 func (l *localWrites) readSetAside() (map[uint64]SetAside, error) {
@@ -307,14 +313,6 @@ func (l *localWrites) loadRules(undelivered map[schema.GroupResource]bool) error
 		}
 		return err
 	})
-}
-
-// seenOnline is to be called before Store.SeenOnline.
-func (l *localWrites) seenOnline(now time.Time) error {
-	if l == nil {
-		return nil
-	}
-	return l.store.putRecord(bucketState, stateOnline, now)
 }
 
 func (l *localWrites) close() error {

@@ -219,8 +219,8 @@ administrator has cleared it. If all was delivered, it SHALL start afresh, and r
 - **THEN** new sandboxes wait instead of getting an address that may be in use
 
 #### Scenario: Another version in between
-- **WHEN** a version of `2k8s-kube-api` without `localWrites` was online a minute after its start or at one of the full hours since, and then one with them starts
-- **THEN** it takes no object from its file as the newest version
+- **WHEN** a version of `2k8s-kube-api` without `localWrites` ran, however short, and then one with them starts, or the cache file is lost
+- **THEN** it takes no object from its file as the newest version, and reports what was not delivered
 
 ### Requirement: Only a node's own resources belong in such a preset
 The documentation SHALL say that a resource is safe there only if no one else needs the write before the reconnect, and if whatever others change in the object

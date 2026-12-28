@@ -152,9 +152,6 @@ func New(cfg Config) (*Cache, error) {
 	if c.local, err = c.openLocalWrites(); err != nil {
 		return nil, fmt.Errorf("the writes kept offline: %w", err)
 	}
-	if err := cfg.Store.keepOnline(); err != nil {
-		return nil, errors.Join(err, c.local.close())
-	}
 	if c.local != nil {
 		c.wg.Go(func() { c.local.run(c.ctx) })
 	}
@@ -180,11 +177,7 @@ func (c *Cache) prune(ctx context.Context) {
 		return
 	}
 	now := c.now()
-	err := c.local.seenOnline(now)
-	if err == nil { // else the next start would take it that another version ran in between
-		err = c.cfg.Store.SeenOnline(now)
-	}
-	if err != nil {
+	if err := c.cfg.Store.SeenOnline(now); err != nil {
 		c.cfg.Logf("cache: recording the time online: %v", err)
 	}
 	gone, err := c.cfg.Store.pruneTokens(now)
