@@ -114,7 +114,9 @@ Needs a version of `2k8s-kube-api` with `localWrites` on all nodes first. A node
          owned: {createdHere: true}
    ```
 
-6. **Check** that each edge node has a confirmed `BlockAffinity`, one in each pool that its pods use: offline it cannot claim one.
+6. **In a cluster without a DaemonSet `calico-node` in `kube-system`,** as when only edge nodes have Calico: set `migration: {policyNameMigrator: Disabled}` beside `node` in the
+   `KubeControllersConfiguration`. Else kube-controllers wait for that DaemonSet, and free no leaked address until it is there [v].
+7. **Check** that each edge node has a confirmed `BlockAffinity`, one in each pool that its pods use: offline it cannot claim one.
 
 ### With host-local
 

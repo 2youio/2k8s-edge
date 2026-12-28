@@ -12,3 +12,4 @@ metadata:
 spec:
   controllers:
     node: {leakGracePeriod: 1m} # 15 minutes else, which is long for a test
+    migration: {policyNameMigrator: Disabled} # it waits for a DaemonSet calico-node, and all garbage collection for it
