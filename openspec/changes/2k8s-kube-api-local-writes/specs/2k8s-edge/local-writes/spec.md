@@ -49,7 +49,9 @@ For most clusters `host-local` on the node's podCIDR is enough, is simpler, and 
    spec: {strictAffinity: true, autoAllocateBlocks: true, maxBlocksPerHost: 1}
    ```
 
-2. **A pool with blocks large enough** for the pods of a node and its tunnel address. A pool can be for one site:
+2. **A pool with `blockSize: 25`,** recommended: 128 addresses, enough for the kubelet's default of 110 pods and the node's tunnel address. With
+   the default, 26, a node has 64, and further pods are scheduled to it but wait in `ContainerCreating`; that is enough only where `maxPods` is about 60 or
+   less. The size of a pool that exists cannot be changed [i], so set it when the pool is made. A /16 has 512 such blocks, one per node. A pool can be for one site:
 
    ```yaml
    apiVersion: crd.projectcalico.org/v1
@@ -57,7 +59,7 @@ For most clusters `host-local` on the node's podCIDR is enough, is simpler, and 
    metadata: {name: berlin}
    spec:
      cidr: 10.50.0.0/16 # not in the range of a Site or the cluster's podCIDRs
-     blockSize: 25      # 128 addresses; the default, 26, has 64
+     blockSize: 25
      nodeSelector: topology.kubernetes.io/zone == "berlin"
      natOutgoing: true
    ```

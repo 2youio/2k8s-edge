@@ -40,7 +40,7 @@ calico-node and the CNI plugin do more with the API when they start than when th
 |---|---|---|
 | New sandboxes offline | yes | only with S16, not built |
 | Addresses from | the `Site`'s range, or kube-controller-manager's | Calico's pools, which can be per site by `nodeSelector` |
-| Addresses per node | the podCIDR | one block |
+| Addresses per node | the podCIDR | one block; `blockSize: 25` recommended, 128 addresses for 110 pods |
 | Needs of the rest of the cluster | nothing | strict affinity and one block per node, core nodes too |
 | The apiserver reaches edge pods (`pod-ranges`) | yes | no |
 | `calicoctl ipam`, reservations, fixed addresses by annotation | no | yes |

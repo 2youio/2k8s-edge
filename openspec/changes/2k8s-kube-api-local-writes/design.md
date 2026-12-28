@@ -74,7 +74,7 @@ Therefore in Calico's setup the CNI plugin and calico-node use one ServiceAccoun
 - `maxBlocksPerHost: 1`: kube-controllers takes an empty block from a node that has more than one [v: source, `node/ipam.go`], while the node,
   offline, may be filling it. It needs `strictAffinity` [v: source, `SetIPAMConfig`].
 - Both hold for the whole cluster, core nodes included. With one block per node its size limits the pods: a /26 has 64 addresses, the kubelet's default
-  is 110 pods. `blockSize: 25` has 128. It cannot be changed in a pool that exists [i]. **Where core nodes use more than one block, this
+  is 110 pods. `blockSize: 25`, with 128, is recommended. It cannot be changed in a pool that exists [i]. **Where core nodes use more than one block, this
   setup is not possible**, and `host-local` is the way.
 
 ## Alternatives
