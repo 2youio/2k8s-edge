@@ -1,7 +1,7 @@
 # Calico on edge nodes: use cases
 
 Every case in which Calico needs something of 2k8s-edge, and the spec that has it. The specs count; this page lists the cases, and has the setup and the reasons in one place.
-Checked against the source of Calico v3.33 and, where the table says so, in `tests/cluster/run.sh --with calico`, which CI runs.
+Checked against the source of Calico v3.33 and, where the table says so, in `tests/cluster/run.sh --with calico` and `--with calico-ipam`, which CI runs.
 Calico is optional: 2k8s-edge works without it ([`any-cluster`](../../specs/2k8s-edge/any-cluster/spec.md)).
 
 [offline]: ../../specs/2k8s-edge/disconnected-operation/spec.md
@@ -21,7 +21,7 @@ calico-node and the CNI plugin do more with the API when they start than when th
 | 5 | calico-node writes the node's addresses and interfaces to the Node's annotations | the same; calico-node writes them again after the reconnect | [`offline-writes`: The calico preset][writes] | built, tested |
 | 6 | Felix writes a new WireGuard key | `503`, so that Felix repeats it until the core has it. Encrypted traffic with other nodes waits for that | [`offline-writes`: Why not all writes are answered as done][writes] | built |
 | 7 | pods with `host-local` get addresses of the node's podCIDR | needs no write | [`disconnected-operation`: A node restarts without the core][offline] | built, tested |
-| 8 | pods with `calico-ipam` get addresses of the node's block, by writes to the API | kept on the node, shown and delivered later, with the preset `calico-ipam` | [`local-writes`][local], [design](../../changes/2k8s-kube-api-local-writes/design.md) | S16, not released yet. Without it no new sandbox starts offline |
+| 8 | pods with `calico-ipam` get addresses of the node's block, by writes to the API | kept on the node, shown and delivered later, with the preset `calico-ipam` | [`local-writes`][local], [design](../../changes/2k8s-kube-api-local-writes/design.md) | built, tested. Without the preset no new sandbox starts offline |
 | 9 | calico-node and the CNI plugin need a token | the kubelet mounts the last one again; its default lifetime is a year. Calico's own `install-cni` and token refresher ask for one of 24 hours instead, which nobody can give or renew offline: see the setup | [`disconnected-operation`: The kubelet gets the last issued token offline][offline] | built, tested with the setup below |
 
 ## While connected, and in the cluster
@@ -38,13 +38,13 @@ calico-node and the CNI plugin do more with the API when they start than when th
 
 | | `host-local` on the podCIDR | `calico-ipam` |
 |---|---|---|
-| New sandboxes offline | yes | with the preset `calico-ipam` (S16, not released yet) |
+| New sandboxes offline | yes | with the preset `calico-ipam` |
 | Addresses from | the `Site`'s range, or kube-controller-manager's | Calico's pools, which can be per site by `nodeSelector` |
 | Addresses per node | the podCIDR | those of its blocks; none is claimed offline. `blockSize: 25` recommended |
 | Needs of the rest of the cluster | nothing | `strictAffinity`, and either `maxBlocksPerHost: 1` or `leakGracePeriod: 720h` |
 | The apiserver reaches edge pods (`pod-ranges`) | yes | no |
 | `calicoctl ipam`, reservations, fixed addresses by annotation | no | yes |
-| If the Node is deleted during an outage | the podCIDR may go to another node | the block may |
+| If the Node is deleted during an outage | the podCIDR may go to another node. The hub refuses this one until it is reset and joins again | the same with the block |
 
 Both give new sandboxes their addresses during an outage. Marks below: [v] checked, in Calico's source or in a cluster; [i] inferred.
 
@@ -157,11 +157,12 @@ nobody can say who is right. Here there is one side.
 
 | Object | What the node did | What the core can have done | Result |
 |---|---|---|---|
-| a handle | created it, changed it, deleted it | deleted it, if its pod is gone there | the name has the ID of a sandbox, so no other node has one of that name. The node's last state counts |
+| a handle | created it, changed it, deleted it | deleted it, if its pod is gone there | the name has the ID of a sandbox, so no other node has one of that name. What the node did counts; one that it has not touched stays deleted |
 | a block | took and freed addresses | **only freed** some: the garbage collection, for pods that the core no longer has [v] | the node's content replaces the core's as a whole |
 
 - **Why the node's content is right:** which addresses are in use is a fact of the node's sandboxes. The core only concludes it, from pods and their status, which are old after an outage.
-  To take over an address that the core has freed would be wrong: its pod may still run. If the pod is gone on the core, the kubelet stops it, and the address is freed then.
+  To take over an address that the core has freed would be wrong: its pod may still run. If the pod is gone on the core, the kubelet stops it.
+  Its address is freed then, or, if the core has deleted its handle, by the next garbage collection, after `leakGracePeriod` [v].
 - **A `409` at the delivery is no conflict.** It says that the garbage collection has changed the block meanwhile. The node reads it again, sees that it is still its own, and writes again.
 - **The switch has no gap.** An object stays on the node until it is delivered. A write in between is delivered next; one with a version of the outage gets `409` afterwards, and is repeated.
 - **Also blocks that nobody wrote offline are compared,** as the core may have freed the address of a pod that still runs.

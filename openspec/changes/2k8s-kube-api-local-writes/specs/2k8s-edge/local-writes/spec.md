@@ -39,8 +39,8 @@ A cluster uses `calico-ipam`, and its edge nodes are to give their pods addresse
 
 ### Setup for Calico
 
-For most clusters `host-local` on the node's podCIDR is enough, is simpler, and works today: see `openspec/reference/calico/README.md`. For
-`calico-ipam`, before the nodes' first pods:
+How it compares with `host-local`, and why nothing has to be merged after an outage, is in `openspec/reference/calico/README.md`. Before the
+nodes' first pods:
 
 1. **Blocks for one node alone, and one block per node or a long `leakGracePeriod`.** This is for the whole cluster, core nodes too. `strictAffinity` is needed in
    both cases. With one block per node:

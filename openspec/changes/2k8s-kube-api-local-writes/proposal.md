@@ -7,7 +7,7 @@ Needs S7. All Calico cases are listed in `openspec/reference/calico/README.md`.
 
 With Calico's own IPAM (`calico-ipam`) a pod's address is written to the API before the pod starts. During an outage that write gets
 `503`, so no pod gets a new sandbox, and after a reboot none on the pod network starts. Today such nodes need `host-local` on the
-node's podCIDR instead. That is simpler and stays the recommendation, but a cluster may want Calico's pools on its edge nodes too.
+node's podCIDR instead, without the addresses of Calico's pools.
 
 To answer the write with `200` and forget it is no way: the next pod would get the same address. It must be kept, shown when it is read
 again, and delivered.

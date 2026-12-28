@@ -79,6 +79,9 @@ For Calico, 4 means that the node's block was given away during the outage while
 be restarted, as another node may use them. If the Node was deleted, the block is free for others too, but then the node delivers nothing at all: the hub refuses
 its certificate until it has been reset and has joined again, which removes its pods and its records. It is the risk that `host-local` has with a podCIDR.
 
+kube-controllers also take an address for unused if its pod has none in its status and another sandbox in the annotation `containerID`, which the preset
+`calico` does not deliver [v: source, `fromReplacedSandbox`]. The kubelet's status is there before `leakGracePeriod` is over, and they ask the apiserver once more.
+
 A pod whose handle the garbage collection has deleted keeps its address in the block; when the pod ends, Calico finds no handle and leaves the address to the
 next garbage collection [v: source].
 
@@ -109,7 +112,7 @@ Therefore in Calico's setup the CNI plugin and calico-node use one ServiceAccoun
 
 | | Why not |
 |---|---|
-| `host-local` on the podCIDR | nothing against it: built, needs no writes, and has the same limit as one block per node. Recommended unless the cluster needs Calico's pools, reservations or `calicoctl ipam` for edge nodes |
+| `host-local` on the podCIDR | it works too, and needs no writes, but gives no addresses of Calico's pools, no reservations and no `calicoctl ipam`: `openspec/reference/calico/README.md` compares both |
 | Answer `200` and forget | two pods with one address |
 | A local etcd or apiserver per node | a second control plane to run and to merge |
 | Queue and replay all writes | the core has moved on; for most objects somebody else writes too, and nobody can say who is right |
