@@ -79,6 +79,13 @@ func (e *refreshEnv) has(path, want string) {
 	}
 }
 
+// storedLabelled is how many objects the stored list by labels has.
+func (e *refreshEnv) storedLabelled() int {
+	objs, _ := e.cache.cfg.Store.decoded("system:serviceaccount:kube-system:a",
+		selector{Group: "example.com", Version: "v1", Resource: "widgets", Labels: "of=a"}.key())
+	return len(objs)
+}
+
 // An outage right after each write: the lists have it, and so has a get.
 func TestRefreshLists(t *testing.T) {
 	e := newRefreshEnv(t)
@@ -117,15 +124,41 @@ func TestRefreshListsKept(t *testing.T) {
 		Owned: offlinewrites.Owned{Field: "spec.owner", Value: "node:{node}"}})
 	e.has(widgets+ofA, "w1:")
 	w := e.send(201, e.tok, http.MethodPost, widgets, labelled("w2"))
+	if n := e.storedLabelled(); n != 2 {
+		t.Error("not refreshed:", n)
+	}
 	e.tun.set(true)
 	e.has(widgets+ofA, "w1: w2:")
-	w = e.send(200, e.tok, http.MethodPut, widgets+"/w2", use(w, "1"))
+	e.send(200, e.tok, http.MethodPut, widgets+"/w2", use(w, "1"))
 	e.has(widgets+ofA, "w1: w2:1")
 	e.tun.set(false)
 	e.delivered()
 	e.send(200, e.tok, http.MethodPut, widgets+"/w2", use(e.read(200, widgets+"/w2"), "2"))
 	e.tun.set(true)
 	e.has(widgets+ofA, "w1: w2:12")
+}
+
+// The lists are read at once, and the token is refused meanwhile: a matter for the race detector.
+func TestRefreshListsAtOnce(t *testing.T) {
+	e := newRefreshEnv(t)
+	e.has(widgets+ofA, "w1:")
+	e.has(widgets, "w1:")
+	var asked atomic.Int32
+	both := make(chan struct{})
+	on := func(_ *http.Request, resp *http.Response) (*http.Response, error) {
+		if asked.Add(1) == 2 {
+			close(both)
+		}
+		select {
+		case <-both:
+		case <-time.After(time.Second):
+			t.Error("one after the other")
+		}
+		resp.StatusCode = 401
+		return resp, nil
+	}
+	e.onList.Store(&on)
+	e.send(201, e.tok, http.MethodPost, widgets, labelled("w2"))
 }
 
 // The client leaves while a list is read again.
@@ -151,11 +184,7 @@ func TestRefreshListsClientLeaves(t *testing.T) {
 	}
 	close(left)
 	e.onList.Store(nil)
-	waitFor(t, 5*time.Second, "the list", func() bool {
-		objs, err := e.cache.cfg.Store.decoded("system:serviceaccount:kube-system:a",
-			selector{Group: "example.com", Version: "v1", Resource: "widgets", Labels: "of=a"}.key())
-		return err == nil && len(objs) == 2
-	})
+	waitFor(t, 5*time.Second, "the list", func() bool { return e.storedLabelled() == 2 })
 }
 
 // A client that may not list any more does not keep its list.

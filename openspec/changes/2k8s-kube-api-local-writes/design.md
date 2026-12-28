@@ -133,7 +133,7 @@ Therefore in Calico's setup the CNI plugin and calico-node use one ServiceAccoun
 ## Limits
 
 - No block is claimed offline: a node needs one from before the outage, and when all it has are full, new pods wait.
-- If the refresh of `refreshLists` fails right after a claim, as when the outage begins just then, or if the client leaves before the answer to its write, the node does not know that block offline: new pods wait [v: tests].
+- If the refresh of `refreshLists` fails right after a claim, as when the outage begins just then, or if the client leaves before the apiserver's answer has come, the node does not know that block offline: new pods wait [v: tests].
 - A lost record file loses which addresses are taken. If a file beside it says that something was not delivered, the node refuses offline writes and says so
   until an administrator clears it; its pods must be restarted. If all was delivered, it starts afresh with what it reads online.
 - An object that nobody on the node has written since the preset was enabled has no writer to deliver it: after an outage the core's version counts.

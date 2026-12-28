@@ -75,7 +75,8 @@ func (c *Cache) refreshLists(ctx context.Context, cl *client, gr schema.GroupRes
 	var wg sync.WaitGroup
 	for i, m := range lists { // at once: a long one is not to take the time of the others
 		wg.Go(func() {
-			obj, err := c.fetch(ctx, cl, m.Selector, m.Selector.query(), false)
+			own := *cl // its standing may change
+			obj, err := c.fetch(ctx, &own, m.Selector, m.Selector.query(), false)
 			if err == nil {
 				err = c.storeRead(cl.id, m.Selector, obj, m.RV)
 			}
