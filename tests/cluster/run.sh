@@ -440,10 +440,13 @@ join_node() {
     wait_for 300 kubectl wait --for=condition=Ready "node/$2" --timeout=5s
     wait_for 60 kubectl wait --for=condition=EdgeConnected "node/$2" --timeout=5s
 }
-join_node "$edge" edge-1 "$labels"
-if [ "$with" = conformance ]; then # its tests take two nodes whose pods reach each other for granted
+add_edge2() {
     start_host "$edge-2" edge-2
     join_node "$edge-2" edge-2 "$labels"
+}
+join_node "$edge" edge-1 "$labels"
+if [ "$with" = conformance ]; then # its tests take two nodes whose pods reach each other for granted
+    add_edge2
     connect_pods "$edge" edge-1 "$edge-2" edge-2
 fi
 for ds in cni-edge kube-proxy-edge coredns-edge; do

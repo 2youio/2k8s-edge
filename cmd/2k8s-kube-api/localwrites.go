@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"log/slog"
 	"strconv"
@@ -13,6 +12,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/kubernetes"
 
 	edgev1 "github.com/2youio/2k8s-edge/api/edge/v1alpha1"
@@ -34,60 +34,64 @@ func reportLocalWrites(ctx context.Context, c *cache.Cache, client kubernetes.In
 	if err != nil {
 		return // ctx ended
 	}
+	r := localWritesReport{cache: c, client: client, node: node}
 	var logged string
-	for {
+	wait.UntilWithContext(ctx, func(ctx context.Context) {
 		msg := ""
-		if err := reportLocalWritesOnce(ctx, c, client, node); err != nil {
+		if err := r.once(ctx); err != nil {
 			msg = err.Error()
 		}
 		if msg != logged && msg != "" && ctx.Err() == nil {
 			slog.Warn("local writes: the Node's condition is not written", "err", msg)
 		}
 		logged = msg
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(reportEvery):
-		}
-	}
+	}, reportEvery)
 }
 
-func reportLocalWritesOnce(ctx context.Context, c *cache.Cache, client kubernetes.Interface, node string) error {
-	obj, err := c.Stored(cache.Identity(edgev1.NodeUserPrefix+node), corev1.SchemeGroupVersion.WithResource("nodes"), "", node)
-	n, ok := obj.(*corev1.Node)
-	if err != nil || !ok {
+type localWritesReport struct {
+	cache interface { // a *cache.Cache
+		storedObjects
+		LocalWrites(before time.Time) ([]cache.SetAside, []cache.Undelivered)
+		ClearLocalWrites(upTo uint64) error
+	}
+	client kubernetes.Interface
+	node   string
+	well   bool // the Node says that there is nothing to do, or nothing at all
+}
+
+func (r *localWritesReport) once(ctx context.Context) error {
+	now := time.Now()
+	aside, waiting := r.cache.LocalWrites(now.Add(-waitsLong))
+	if r.well && len(aside)+len(waiting) == 0 {
+		return nil
+	}
+	n, err := storedNode(r.cache, r.node)
+	if err != nil {
 		return nil // not read yet
 	}
 	if upTo, err := strconv.ParseUint(n.Annotations[edgev1.AnnotationLocalWritesCleared], 10, 64); err == nil {
-		if err := c.ClearLocalWrites(upTo); err != nil {
+		if err := r.cache.ClearLocalWrites(upTo); err != nil {
 			return err
 		}
+		aside, _ = r.cache.LocalWrites(now)
 	}
-	want := localWritesCondition(c, node, time.Now())
-	if want.Status == corev1.ConditionTrue && nodes.Condition(n, want.Type) == nil {
+	want := conditionOf(aside, waiting, r.node)
+	well := want.Status == corev1.ConditionTrue
+	r.well = well && nodes.Condition(n, want.Type) == nil
+	if n = n.DeepCopy(); r.well || !nodes.SetCondition(n, want, metav1.NewTime(now)) {
+		r.well = well
 		return nil
 	}
-	if n = n.DeepCopy(); !nodes.SetCondition(n, want, metav1.Now()) {
-		return nil
-	}
-	patch, err := json.Marshal(map[string]any{"status": map[string]any{"conditions": []any{nodes.Condition(n, want.Type)}}})
-	if err != nil {
-		return err
-	}
-	_, err = client.CoreV1().Nodes().Patch(ctx, node, types.StrategicMergePatchType, patch, metav1.PatchOptions{}, "status")
+	patch := nodes.Encode(map[string]any{"status": map[string]any{"conditions": []any{nodes.Condition(n, want.Type)}}})
+	_, err = r.client.CoreV1().Nodes().Patch(ctx, r.node, types.StrategicMergePatchType, []byte(patch), metav1.PatchOptions{}, "status")
 	return err
-}
-
-func localWritesCondition(c *cache.Cache, node string, now time.Time) corev1.NodeCondition {
-	aside, waiting := c.LocalWrites(now.Add(-waitsLong))
-	return conditionOf(aside, waiting, node)
 }
 
 func conditionOf(aside []cache.SetAside, waiting []cache.Undelivered, node string) corev1.NodeCondition {
 	want := corev1.NodeCondition{Type: edgev1.ConditionEdgeLocalWritesDelivered, Status: corev1.ConditionFalse}
 	var says []string
 	for i, a := range aside {
-		if a.All {
+		if a.All() {
 			want.Reason = edgev1.ReasonRecordsLost
 			says = append(says, fmt.Sprintf("%s: writes are refused offline until this is cleared; restart the node's pods that depend on them", a.Why))
 			continue
@@ -110,12 +114,11 @@ func conditionOf(aside []cache.SetAside, waiting []cache.Undelivered, node strin
 		}
 		says = append(says, fmt.Sprintf("when that is done: kubectl annotate --overwrite node %s %s=%d", node, edgev1.AnnotationLocalWritesCleared, aside[len(aside)-1].ID))
 	}
-	for i, w := range waiting {
-		if i == namedAtMost {
-			says = append(says, fmt.Sprintf("%d wait in all", len(waiting)))
-			break
-		}
+	for _, w := range waiting[:min(len(waiting), namedAtMost)] {
 		says = append(says, fmt.Sprintf("%s waits since %s: %s", describe(w.Resource, w.Namespace, w.Name), w.Since.UTC().Format(time.RFC3339), short(w.Why)))
+	}
+	if len(waiting) > namedAtMost {
+		says = append(says, fmt.Sprintf("%d wait in all", len(waiting)))
 	}
 	switch {
 	case len(says) == 0:

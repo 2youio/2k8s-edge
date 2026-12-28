@@ -19,29 +19,24 @@ func (c *Cache) noteWritten(resp *http.Response) error {
 	r := resp.Request
 	cl := r.Context().Value(clientKey{}).(*client)
 	if f, ok := r.Context().Value(flightKey{}).(*flight); ok {
-		if err := c.local.answered(resp, cl.id, f); err != nil {
+		if err := c.local.answered(resp, f); err != nil {
 			return err
 		}
 	}
 	if r.Method == http.MethodGet || resp.StatusCode/100 != 2 || r.URL.Query().Has("dryRun") {
 		return nil
 	}
-	gv, parts, ok := splitPath(r.URL.Path)
+	sel, sub, ok := objectPath(r.URL.Path)
 	if !ok {
 		return nil
 	}
-	sel := selector{Get: true, Group: gv.Group, Version: gv.Version}
-	sel.Namespace, parts = splitNamespace(parts)
-	if sel.Resource = parts[0]; len(parts) > 1 {
-		sel.Name = parts[1]
-	}
 	var err error
 	switch {
-	case r.Method == http.MethodPost && len(parts) == 1:
+	case r.Method == http.MethodPost && sel.Name == "":
 		if err := c.noteCreated(resp, cl, sel); err != nil {
 			return err
 		}
-	case r.Method == http.MethodDelete && len(parts) == 2:
+	case r.Method == http.MethodDelete && sel.Name != "" && sub == "":
 		err = errors.Join(c.cfg.Store.dropMissing(string(cl.id), sel), c.cfg.Store.drop(string(cl.id), sel.key()))
 	default: // the object may exist now
 		err = c.cfg.Store.dropMissing(string(cl.id), sel)
@@ -49,7 +44,7 @@ func (c *Cache) noteWritten(resp *http.Response) error {
 	if err != nil {
 		c.cfg.Logf("cache: %s of %s, written: %v", sel.path(), cl.id, err)
 	}
-	if cl.kubelet() && gv == storagev1.SchemeGroupVersion && sel.Resource == "csinodes" {
+	if cl.kubelet() && sel.gvr() == storagev1.SchemeGroupVersion.WithResource("csinodes") {
 		return c.noteCSINode(resp, cl, sel)
 	}
 	return nil

@@ -139,6 +139,20 @@ func splitNamespace(parts []string) (namespace string, rest []string) {
 	return "", parts
 }
 
+// objectPath is the selector of the object that a path is of, without a name if it is of a list, and what follows the name.
+func objectPath(p string) (sel selector, sub string, ok bool) {
+	gv, parts, ok := splitPath(p)
+	if !ok {
+		return sel, "", false
+	}
+	sel = selector{Get: true, Group: gv.Group, Version: gv.Version}
+	sel.Namespace, parts = splitNamespace(parts)
+	if sel.Resource = parts[0]; len(parts) > 1 {
+		sel.Name = parts[1]
+	}
+	return sel, strings.Join(parts[min(2, len(parts)):], "/"), true
+}
+
 // plainPath reports whether p has only segments that can be names: the cache asks upstream by
 // a path of its own, which would be another one with "..", "%2F" or nothing in it.
 func plainPath(p string) bool {

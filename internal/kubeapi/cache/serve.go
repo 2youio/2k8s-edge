@@ -43,23 +43,19 @@ func (c *Cache) serveRead(w http.ResponseWriter, r *http.Request, cl *client, re
 	}
 	req.flight = c.local.begin(sel)
 	defer c.local.end(req.flight)
-	answer, err := c.fetch(r.Context(), cl, sel, q, false)
-	stored := false
-	switch {
-	case err == nil:
-		_ = c.storeRead(cl.id, sel, answer, base) // the answer is good without
-		if covered && q.Get("resourceVersion") == "" {
-			present.listed(answer)
-		}
-	case isOffline(err):
-		stored = true
+	answer, err := c.fetchOf(r.Context(), req.flight, cl, sel, q, false)
+	if isOffline(err) {
 		if err = c.vouch(cl); err == nil {
 			answer, err = c.storedAnswer(req)
 		}
-	}
-	if !stored {
-		answer, err = c.local.get(req, answer, err)
+	} else {
 		if err == nil {
+			_ = c.storeRead(cl.id, sel, answer, base) // the answer is good without
+			if covered && q.Get("resourceVersion") == "" {
+				present.listed(answer)
+			}
+		}
+		if answer, err = c.local.get(req, answer, err); err == nil {
 			answer, err = c.answer(req, answer)
 		}
 	}
@@ -204,7 +200,7 @@ func (c *Cache) Stored(id Identity, gvr schema.GroupVersionResource, namespace, 
 
 // storedGet answers a get from the store.
 func (c *Cache) storedGet(req *request) (runtime.Object, error) {
-	obj, err := c.local.getOffline(req.id, req.selector(), func() (runtime.Object, error) { return c.storedObject(req.id, req.selector()) })
+	obj, err := c.storedOrKept(req.id, req.selector())
 	if err != nil {
 		return nil, err
 	}
@@ -333,7 +329,11 @@ func writeStatus(w http.ResponseWriter, r *http.Request, err error) {
 
 // unavailable is the 503 for an unreachable apiserver and no cached answer.
 func (c *Cache) unavailable() error {
-	err := apierrors.NewServiceUnavailable("the apiserver is unreachable and the cache cannot answer")
+	return c.unavailableAs("the apiserver is unreachable and the cache cannot answer")
+}
+
+func (c *Cache) unavailableAs(msg string) error {
+	err := apierrors.NewServiceUnavailable(msg)
 	err.ErrStatus.Details = &metav1.StatusDetails{RetryAfterSeconds: int32(c.cfg.RetryAfter / time.Second)}
 	return err
 }

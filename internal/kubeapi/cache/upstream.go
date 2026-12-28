@@ -112,10 +112,7 @@ func (c *Cache) upstream(ctx context.Context, cl *client, sel selector, q url.Va
 	}
 	if resp.StatusCode != http.StatusOK {
 		defer resp.Body.Close()
-		if resp.StatusCode == http.StatusUnauthorized {
-			c.refused(cl)
-		}
-		err := statusError(resp)
+		err := c.answeredError(cl, resp)
 		// The header is the apiserver's, or an aggregated one's: a proxy on the way does not audit.
 		if !sel.Get && resp.StatusCode == http.StatusNotFound && resp.Header.Get("Audit-Id") != "" {
 			err = errNoAPI{err}
@@ -261,6 +258,14 @@ func (c *Cache) outdate(stale []storedSelection) {
 	}
 }
 
+// answeredError is that of an answer to cl which is not a success.
+func (c *Cache) answeredError(cl *client, resp *http.Response) error {
+	if resp.StatusCode == http.StatusUnauthorized {
+		c.refused(cl)
+	}
+	return statusError(resp)
+}
+
 // statusError turns a non-200 answer into an API error.
 func statusError(resp *http.Response) error {
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
@@ -277,6 +282,11 @@ func statusError(resp *http.Response) error {
 func (c *Cache) fetch(ctx context.Context, cl *client, sel selector, q url.Values, background bool) (runtime.Object, error) {
 	f := c.local.begin(sel)
 	defer c.local.end(f)
+	return c.fetchOf(ctx, f, cl, sel, q, background)
+}
+
+// fetchOf is fetch within a flight that has begun.
+func (c *Cache) fetchOf(ctx context.Context, f *flight, cl *client, sel selector, q url.Values, background bool) (runtime.Object, error) {
 	obj, err := c.fetched(ctx, cl, sel, q, background)
 	c.local.read(f, obj, err, q.Get("resourceVersion") == "")
 	return obj, err
@@ -456,9 +466,7 @@ func (s *selection) follow(ctx context.Context, resp *http.Response) error {
 		}
 		switch typ := watch.EventType(we.Type); typ {
 		case watch.Added, watch.Modified, watch.Deleted:
-			if s.sel.Labels == "" && s.sel.Fields == "" { // else one may only cease to match
-				s.c.local.event(s.sel, obj, typ == watch.Deleted)
-			}
+			s.c.local.event(s.sel, obj, typ == watch.Deleted)
 			err = s.apply(typ, obj)
 		case watch.Bookmark:
 			rv, rerr := objectRV(obj)

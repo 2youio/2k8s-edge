@@ -280,7 +280,7 @@ func (c *Cache) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case isPodStatus && cl.kubelet():
 		c.servePodStatus(w, r, cl, pod)
 	case isLocalWrite:
-		c.serveLocalWrite(w, r, cl, lw)
+		c.serveLocalWrite(w, cl, lw)
 	case !ok && isResource && c.offline():
 		c.serveWriteOffline(w, r, cl)
 	case !ok:
@@ -338,7 +338,12 @@ func (c *Cache) send(cl *client, r *http.Request) (*http.Response, error) {
 // newProxy passes requests through as sent, with the client's own credentials.
 func (c *Cache) newProxy() *httputil.ReverseProxy {
 	return &httputil.ReverseProxy{
-		Rewrite: func(pr *httputil.ProxyRequest) { pr.SetURL(c.cfg.Server) },
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			pr.SetURL(c.cfg.Server)
+			if pr.In.Method != http.MethodGet { // noteWritten reads the answer
+				pr.Out.Header.Del("Accept-Encoding")
+			}
+		},
 		Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
 			return c.send(r.Context().Value(clientKey{}).(*client), r)
 		}),
@@ -370,5 +375,13 @@ func (c *Cache) passthrough(w http.ResponseWriter, r *http.Request, cl *client) 
 		c.serveFiltered(w, r, cl, gvr, v)
 		return
 	}
-	c.proxy.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), clientKey{}, cl)))
+	ctx := context.WithValue(r.Context(), clientKey{}, cl)
+	if r.Context().Value(flightKey{}) == nil && writeVerbs[r.Method] != "" {
+		sel, _, _ := objectPath(r.URL.Path)
+		if f := c.local.begin(sel); f != nil { // of one that is not kept offline, as with impersonation
+			defer c.local.end(f)
+			ctx = context.WithValue(ctx, flightKey{}, f)
+		}
+	}
+	c.proxy.ServeHTTP(w, r.WithContext(ctx))
 }

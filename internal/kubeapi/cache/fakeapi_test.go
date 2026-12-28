@@ -60,6 +60,7 @@ var fakeResources = map[string]fakeResource{
 	"crd.projectcalico.org/v1/tiers":      {schema.GroupVersionKind{Group: "crd.projectcalico.org", Version: "v1", Kind: "Tier"}, false},
 	"example.com/v1/widgets":              {schema.GroupVersionKind{Group: "example.com", Version: "v1", Kind: "Widget"}, false},
 	"example.com/v1/gadgets":              {schema.GroupVersionKind{Group: "example.com", Version: "v1", Kind: "Gadget"}, false},
+	"example.com/v1/things":               {schema.GroupVersionKind{Group: "example.com", Version: "v1", Kind: "Thing"}, true},
 	"/v1/endpoints":                       {schema.GroupVersionKind{Version: "v1", Kind: "Endpoints"}, true},
 }
 
@@ -502,7 +503,7 @@ func (f *fakeAPI) writeCustom(w http.ResponseWriter, r *http.Request, fp fakePat
 		name = now.GetName()
 	}
 	f.mu.Lock()
-	have, ok := f.objs[fp.res]["/"+name].(*unstructured.Unstructured)
+	have, ok := f.objs[fp.res][objectKey(fp.namespace, name)].(*unstructured.Unstructured)
 	f.mu.Unlock()
 	switch {
 	case r.Method == http.MethodPost && ok:

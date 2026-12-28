@@ -218,21 +218,29 @@ func dropObsolete(tx *bolt.Tx) error {
 // to path.damaged: the cache fills again.
 func OpenStore(path string) (*Store, error) {
 	buckets := [][]byte{bucketTokens, bucketIDs, bucketOpen, bucketState, bucketIssued, bucketReports}
-	db, err := openSound(path, buckets, dropObsolete)
+	s, err := openFile(path, buckets, dropObsolete, log.Printf)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.loadOnline(); err != nil {
+		return nil, errors.Join(err, s.Close())
+	}
+	return s, nil
+}
+
+// openFile is openSound, with an empty file in place of a damaged one.
+func openFile(path string, buckets [][]byte, then func(*bolt.Tx) error, logf func(string, ...any)) (*Store, error) {
+	db, err := openSound(path, buckets, then)
 	if errors.Is(err, errDamaged) {
-		log.Printf("cache: %s: %v; starting empty", path, err)
+		logf("cache: %s: %v; starting empty", path, err)
 		if err = os.Rename(path, path+".damaged"); err == nil {
-			db, err = openSound(path, buckets, dropObsolete)
+			db, err = openSound(path, buckets, then)
 		}
 	}
 	if err != nil {
 		return nil, err
 	}
-	s := &Store{db: db, crash: crash(path)}
-	if err := s.loadOnline(); err != nil {
-		return nil, errors.Join(err, s.Close())
-	}
-	return s, nil
+	return &Store{db: db, crash: crash(path)}, nil
 }
 
 // Close closes the file, marked as closed cleanly.
@@ -303,11 +311,15 @@ func (s *Store) record(bucket []byte, key string, v any) error {
 }
 
 func (s *Store) putRecord(bucket []byte, key string, v any) error {
+	return s.update(func(tx *bolt.Tx) error { return putJSON(tx.Bucket(bucket), key, v) })
+}
+
+func putJSON(b *bolt.Bucket, key string, v any) error {
 	data, err := json.Marshal(v)
 	if err != nil {
 		return err
 	}
-	return s.update(func(tx *bolt.Tx) error { return tx.Bucket(bucket).Put([]byte(key), data) })
+	return b.Put([]byte(key), data)
 }
 
 // issued returns the token kept under key, a zero one if there is none.
@@ -408,13 +420,7 @@ func mustDecode(v []byte, into any) {
 	}
 }
 
-func writeMeta(b *bolt.Bucket, m selMeta) error {
-	v, err := json.Marshal(m)
-	if err != nil {
-		return err
-	}
-	return b.Put(keyMeta, v)
-}
+func writeMeta(b *bolt.Bucket, m selMeta) error { return putJSON(b, string(keyMeta), m) }
 
 // meta returns a selection's meta, zero when it is not stored.
 func (s *Store) meta(id, key string) (selMeta, error) {
@@ -862,12 +868,28 @@ func selections(tx *bolt.Tx, keep func(*bolt.Bucket, selMeta) bool) ([]storedSel
 
 // dropGets drops what every identity has stored of gets of sel's object.
 func (s *Store) dropGets(sel selector) error {
-	return s.update(func(tx *bolt.Tx) error {
+	key := sel.key()
+	var ids []string
+	err := s.view(func(tx *bolt.Tx) error {
 		return tx.Bucket(bucketIDs).ForEachBucket(func(id []byte) error {
-			if selBucket(tx, string(id), sel.key()) == nil {
-				return nil
+			if selBucket(tx, string(id), key) != nil {
+				ids = append(ids, string(id))
 			}
-			return dropBucket(tx, string(id), sel.key())
+			return nil
 		})
+	})
+	if err != nil || len(ids) == 0 {
+		return err
+	}
+	return s.update(func(tx *bolt.Tx) error {
+		for _, id := range ids {
+			if selBucket(tx, id, key) == nil {
+				continue
+			}
+			if err := dropBucket(tx, id, key); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 }

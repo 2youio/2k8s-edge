@@ -264,15 +264,12 @@ func (n *node) startSandbox(id string) bool {
 	}
 	for range 20 {
 		have := allocations(b)
-		free := int64(-1)
 		taken := slices.Collect(maps.Values(have))
-		for a := range int64(addresses) {
-			if !slices.Contains(taken, a) {
-				free = a
-				break
-			}
+		free := int64(0)
+		for slices.Contains(taken, free) {
+			free++
 		}
-		if free < 0 {
+		if free == addresses {
 			return false
 		}
 		have[id] = free
@@ -429,6 +426,11 @@ func TestLocalWritesAtRandom(t *testing.T) {
 	}
 	rnd := rand.New(rand.NewPCG(seed, 100))
 	outages, crashes := 0, 0
+	crash := func() {
+		crashes++
+		n.crash()
+		n.start()
+	}
 	for ctx.Err() == nil {
 		time.Sleep(time.Duration(rnd.IntN(300)) * time.Millisecond)
 		switch rnd.IntN(6) {
@@ -451,9 +453,7 @@ func TestLocalWritesAtRandom(t *testing.T) {
 			time.Sleep(time.Duration(rnd.IntN(200)) * time.Millisecond)
 			n.collectGarbage(func(string) bool { return rnd.IntN(3) == 0 }) // also of those that run
 			if rnd.IntN(3) == 0 {
-				crashes++
-				n.crash()
-				n.start()
+				crash()
 			}
 			time.Sleep(time.Duration(rnd.IntN(300)) * time.Millisecond)
 			n.tun.set(false)
@@ -462,9 +462,7 @@ func TestLocalWritesAtRandom(t *testing.T) {
 				quiet.Unlock()
 			}
 		case 2:
-			crashes++
-			n.crash()
-			n.start()
+			crash()
 		case 3:
 			n.lose.Store(true)
 			time.Sleep(time.Duration(rnd.IntN(100)) * time.Millisecond)
@@ -477,11 +475,7 @@ func TestLocalWritesAtRandom(t *testing.T) {
 
 	n.do(http.MethodGet, block, nil) // brings the credentials
 	c := n.cur.Load().cache
-	waitFor(t, 30*time.Second, "the delivery", func() bool {
-		c.local.mu.Lock()
-		defer c.local.mu.Unlock()
-		return !slices.ContainsFunc(slices.Collect(maps.Values(c.local.kept)), (*kept).local)
-	})
+	waitFor(t, 30*time.Second, "the delivery", c.local.settled)
 	if aside, _ := c.LocalWrites(time.Now()); len(aside) > 0 {
 		t.Errorf("set aside: %+v", aside)
 	}

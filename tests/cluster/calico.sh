@@ -8,13 +8,15 @@ cp "$here/calico.yaml" "$work/calico-edge.yaml"
 cp "$here/workload.yaml" "$work/workload.yaml"
 not_wanted='DaemonSet|Deployment|PodDisruptionBudget'
 if [ "$with" = calico-ipam ]; then
-    start_host "$edge-2" edge-2
-    join_node "$edge-2" edge-2 "$labels"
+    add_edge2
     every_edge() { "$@" && (edge=$edge-2 && "$@"); }
     sed -i.bak 's/^enabled: .*/enabled: [calico, calico-ipam]/' "$work/offline-writes.yaml"
     sed -i.bak -e 's/"host-local", "subnet": "usePodCidr"/"calico-ipam"/' -e '/USE_POD_CIDR/d' \
         -e 's#^spec: {cidr: .*#spec: {cidr: 10.50.0.0/16, blockSize: 25, vxlanMode: Always, natOutgoing: true}#' "$work/calico-edge.yaml"
     sed -i.bak 's/nodeSelector: .*/nodeSelector: {kubernetes.io\/hostname: edge-1}/' "$work/workload.yaml"
+    for f in offline-writes.yaml:'[calico, calico-ipam]' calico-edge.yaml:'"calico-ipam"' calico-edge.yaml:'blockSize: 25' workload.yaml:'hostname: edge-1'; do
+        grep -qF "${f#*:}" "$work/${f%%:*}" || fail "${f%%:*} has no ${f#*:}: the original has changed"
+    done
     not_wanted='DaemonSet|PodDisruptionBudget' # kube-controllers collect the garbage of the IPAM
 fi
 

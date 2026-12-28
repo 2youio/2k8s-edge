@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -31,6 +32,7 @@ presets:
     localWrites:
     - {resource: widgets.example.com, verbs: [update], owned: {field: spec.owner, value: "node:{node}"}, ifLost: restart it}
     - {resource: gadgets.example.com, verbs: [create, update, delete], owned: {createdHere: true}}
+    - {resource: things.example.com, verbs: [create, delete], owned: {field: spec.owner, value: "node:{node}"}}
 `
 )
 
@@ -118,18 +120,17 @@ func (e *localEnv) core(res, name string) *unstructured.Unstructured {
 	return u
 }
 
+// settled reports whether the node's version of nothing counts any more.
+func (l *localWrites) settled() bool {
+	l.lock()
+	defer l.mu.Unlock()
+	return !slices.ContainsFunc(slices.Collect(maps.Values(l.kept)), (*kept).local)
+}
+
 func (e *localEnv) delivered() {
 	e.t.Helper()
 	waitFor(e.t, 10*time.Second, "the delivery", func() bool {
-		l := e.cache.local
-		l.mu.Lock()
-		defer l.mu.Unlock()
-		for _, k := range l.kept {
-			if k.local() {
-				return false
-			}
-		}
-		return !l.offline()
+		return !e.cache.offline() && e.cache.local.settled()
 	})
 	if _, err := os.Stat(undeliveredFile(e.file())); !errors.Is(err, os.ErrNotExist) {
 		e.t.Errorf("%v: %v", undeliveredFile(e.file()), err)
@@ -273,6 +274,57 @@ func TestLocalWritesRefused(t *testing.T) {
 	if got := e.read(200, widgets+"/w1"); got.GetResourceVersion() != w.GetResourceVersion() {
 		t.Error("written all the same")
 	}
+}
+
+// What no preset names is as without localWrites.
+func TestLocalWritesOtherVerb(t *testing.T) {
+	e := newLocalEnv(t)
+	e.ready()
+	e.tun.set(true)
+	e.send(409, e.tok, http.MethodPost, widgets, widget("w1", mine))
+	e.send(503, e.tok, http.MethodPost, widgets, widget("w9", mine))
+}
+
+// Objects in a namespace, which a field makes the node's.
+func TestLocalWritesNamespaced(t *testing.T) {
+	const path = "/apis/example.com/v1/namespaces/ns/things"
+	e := newLocalEnv(t)
+	thing := func(name, owner string) *unstructured.Unstructured {
+		u := custom("Thing", name, jsonObj{"owner": owner})
+		u.SetNamespace("ns")
+		return u
+	}
+	e.send(201, e.tok, http.MethodPost, path, thing("t1", mine))
+	e.read(404, path+"/t2")
+	e.tun.set(true)
+	e.send(503, e.tok, http.MethodPost, path, thing("t2", "node:other"))
+	e.send(503, e.tok, http.MethodPost, path, thing("t3", mine)) // nobody knows whether it exists
+	e.send(400, e.tok, http.MethodPost, "/apis/example.com/v1/namespaces/other/things", thing("t2", mine))
+	e.send(201, e.tok, http.MethodPost, path, thing("t2", mine))
+	e.send(200, e.tok, http.MethodDelete, path+"/t1", nil)
+	e.read(503, "/apis/example.com/v2/namespaces/ns/things/t2") // the node cannot convert
+	e.tun.set(false)
+	e.read(200, path+"/t2")
+	e.delivered()
+	e.api.mu.Lock()
+	defer e.api.mu.Unlock()
+	objs := e.api.objs["example.com/v1/things"]
+	if objs["ns/t2"] == nil || objs["ns/t1"] != nil {
+		t.Errorf("the core has %v", slices.Collect(maps.Keys(objs)))
+	}
+}
+
+// Writes that would not be kept offline make versions too.
+func TestLocalWritesImpersonated(t *testing.T) {
+	e := newLocalEnv(t)
+	w := e.ready()
+	e.send(200, e.tok, http.MethodPut, widgets+"/w1", use(w, "2"), "Impersonate-User", "someone")
+	want := e.core("widgets", "w1").GetResourceVersion()
+	e.tun.set(true)
+	if got := e.read(200, widgets+"/w1"); got.GetResourceVersion() != want {
+		t.Errorf("the node has %s, the core %s", got.GetResourceVersion(), want)
+	}
+	e.send(503, e.tok, http.MethodPut, widgets+"/w1", use(w, "3"), "Impersonate-User", "someone")
 }
 
 func widgetAs(w *unstructured.Unstructured, owner string) *unstructured.Unstructured {
@@ -580,7 +632,7 @@ func TestLocalWritesFileLost(t *testing.T) {
 			e.restart()
 			if !tc.written {
 				e.aside(0)
-			} else if a := e.aside(1)[0]; !a.All {
+			} else if a := e.aside(1)[0]; !a.All() {
 				t.Errorf("%+v", a)
 			}
 			e.tun.set(false)
@@ -696,8 +748,8 @@ func TestLocalWritesSeen(t *testing.T) {
 		waitFor(t, 5*time.Second, want, func() bool {
 			e.cache.local.mu.Lock()
 			defer e.cache.local.mu.Unlock()
-			k := e.cache.local.kept["widgets.example.com\x1f\x1fw1"]
-			return (k == nil && want == "") || (k != nil && k.obj != nil && used(k.obj) == want)
+			k := e.cache.local.kept[selector{Group: "example.com", Resource: "widgets", Name: "w1"}.keptKey()]
+			return (k == nil && want == "") || (k != nil && k.Object != nil && used(k.Object) == want)
 		})
 	}
 	e.api.put(use(widget("w1", mine), "7"))

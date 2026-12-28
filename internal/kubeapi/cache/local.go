@@ -4,9 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"maps"
 	"net/http"
 	"os"
@@ -19,7 +17,6 @@ import (
 
 	bolt "go.etcd.io/bbolt"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -47,8 +44,8 @@ type kept struct {
 	Version   string               `json:"version"`
 	Namespace string               `json:"namespace,omitempty"`
 	Name      string               `json:"name"`
-	// Object is empty once the object was deleted here.
-	Object json.RawMessage `json:"object,omitempty"`
+	// Object is nil once the object was deleted here. It is not changed.
+	Object *unstructured.Unstructured `json:"object,omitempty"`
 	// CoreUID and CoreRV are of the core's object that this one was, or is to replace; empty if there is none.
 	CoreUID types.UID `json:"coreUID,omitempty"`
 	CoreRV  string    `json:"coreRV,omitempty"`
@@ -59,10 +56,9 @@ type kept struct {
 	Dirty bool `json:"dirty,omitempty"`
 	// Sent is the UID given here to an object whose create was sent, maybe without an answer.
 	Sent types.UID `json:"sent,omitempty"`
-	// Seq is the number of the last write made here.
+	// Seq tells the writes made here apart, and grows.
 	Seq uint64 `json:"seq,omitempty"`
 
-	obj *unstructured.Unstructured // Object
 	// unverified is of an object that the core may have changed while the node was offline or off.
 	unverified bool
 	// unknown is of an object whose newest version was not understood or could not be stored.
@@ -73,13 +69,13 @@ type kept struct {
 func (k *kept) local() bool { return k.Dirty || k.unverified }
 
 // created reports whether the object was created here, and the core does not know it yet.
-func (k *kept) created() bool { return k.obj != nil && k.obj.GetUID() != k.CoreUID }
+func (k *kept) created() bool { return k.Object != nil && k.Object.GetUID() != k.CoreUID }
 
 func (k *kept) selector() selector {
 	return selector{Get: true, Group: k.Resource.Group, Version: k.Version, Resource: k.Resource.Resource, Namespace: k.Namespace, Name: k.Name}
 }
 
-func (k *kept) key() string { return keptKey(k.Resource, k.Namespace, k.Name) }
+func (k *kept) key() keptKey { return keptKey{k.Resource, k.Namespace, k.Name} }
 
 func (k *kept) String() string {
 	return k.Resource.String() + " " + strings.TrimPrefix(objectKey(k.Namespace, k.Name), "/")
@@ -90,19 +86,33 @@ func (k *kept) in(c *Cache, version string) (runtime.Object, error) {
 	if k.Version != version {
 		return nil, c.unavailable() // the node cannot convert it
 	}
-	return k.obj.DeepCopy(), nil
+	return k.Object.DeepCopy(), nil
 }
 
-func keptKey(gr schema.GroupResource, namespace, name string) string {
-	return strings.Join([]string{gr.String(), namespace, name}, "\x1f")
+// keptKey names an object, in whatever version of the API.
+type keptKey struct {
+	schema.GroupResource
+	namespace, name string
 }
 
-// flight is an online request for kept objects, with the keys that changed while it ran.
+func (k keptKey) String() string {
+	return strings.Join([]string{k.GroupResource.String(), k.namespace, k.name}, "\x1f")
+}
+
+func (s selector) keptKey() keptKey { return keptKey{s.gvr().GroupResource(), s.Namespace, s.Name} }
+
+// flight is an online request for kept objects.
 type flight struct {
-	rule    offlinewrites.LocalWrite
-	sel     selector
-	changed map[string]bool // in any way
-	written map[string]bool // offline, or by a delivery
+	rule offlinewrites.LocalWrite
+	sel  selector
+	by   Identity // who writes, if its writes can be kept
+	// changed has the keys that changed while it ran: true if offline or by a delivery.
+	changed map[keptKey]bool
+}
+
+func (f *flight) hasChanged(key keptKey) bool {
+	_, ok := f.changed[key]
+	return ok
 }
 
 type flightKey struct{}
@@ -111,14 +121,15 @@ type flightKey struct{}
 type SetAside struct {
 	ID        uint64    `json:"id"`
 	Time      time.Time `json:"time"`
-	Resource  string    `json:"resource,omitempty"`
+	Resource  string    `json:"resource,omitempty"` // empty for the loss of the whole file
 	Namespace string    `json:"namespace,omitempty"`
 	Name      string    `json:"name,omitempty"`
 	Why       string    `json:"why"`
 	IfLost    string    `json:"ifLost,omitempty"`
-	// All is of the loss of the whole file.
-	All bool `json:"all,omitempty"`
 }
+
+// All reports whether a is of the loss of the whole file.
+func (a SetAside) All() bool { return a.Resource == "" }
 
 // Undelivered is an object that waits for its delivery though the tunnel is up.
 type Undelivered struct {
@@ -133,18 +144,19 @@ type localWrites struct {
 	store *Store
 	path  string
 
-	mu      sync.Mutex
-	rules   map[schema.GroupResource]offlinewrites.LocalWrite
-	kept    map[string]*kept
+	rules map[schema.GroupResource]offlinewrites.LocalWrite // which do not change
+
+	mu      sync.Mutex // see lock
+	kept    map[keptKey]*kept
 	aside   map[uint64]SetAside
 	writers map[string]bool // see writerKey: whose write the apiserver has accepted
 	flights map[*flight]bool
-	failed  map[string]failure                // deliveries
+	failed  map[keptKey]failure               // deliveries
 	asking  map[schema.GroupResource]Identity // the last client whose write was refused as it is not in writers
-	outage  bool                              // all are unverified since it began
-	marked  bool                              // the file of markUndelivered is there
+	outage  bool                              // the node is offline, and all are unverified since that began
+	marked  bool                              // the file of undeliveredFile is there
+	node    string                            // the node's name
 	lastRV  uint64
-	lastSeq uint64
 	lastID  uint64
 }
 
@@ -176,18 +188,12 @@ func (c *Cache) openLocalWrites() (*localWrites, error) {
 		return nil, nil
 	}
 	buckets := [][]byte{bucketOpen, bucketState, bucketKept, bucketRules, bucketWriters, bucketSetAside}
-	db, err := openSound(path, buckets, nil)
-	if errors.Is(err, errDamaged) {
-		c.cfg.Logf("cache: %s: %v; starting empty", path, err)
-		if err = os.Rename(path, path+".damaged"); err == nil {
-			db, err = openSound(path, buckets, nil)
-		}
-	}
+	store, err := openFile(path, buckets, nil, c.cfg.Logf)
 	if err != nil {
 		return nil, err
 	}
-	l := &localWrites{c: c, store: &Store{db: db, crash: crash(path)}, path: path, marked: undelivered,
-		flights: map[*flight]bool{}, failed: map[string]failure{}, asking: map[schema.GroupResource]Identity{}, outage: true}
+	l := &localWrites{c: c, store: store, path: path, marked: undelivered,
+		flights: map[*flight]bool{}, failed: map[keptKey]failure{}, asking: map[schema.GroupResource]Identity{}, outage: true}
 	if err = l.load(); err != nil {
 		return nil, errors.Join(err, l.store.Close())
 	}
@@ -214,7 +220,7 @@ func (l *localWrites) load() error {
 		return err
 	}
 	if l.marked && seen.IsZero() {
-		if err := l.setAside(nil, SetAside{All: true, Why: "the file of the writes kept offline was damaged or lost"}); err != nil {
+		if err := l.setAside(nil, SetAside{Why: "the file of the writes kept offline was damaged or lost"}); err != nil {
 			return err
 		}
 		if err := atomicfile.SyncDir(filepath.Dir(l.path)); err != nil {
@@ -226,38 +232,29 @@ func (l *localWrites) load() error {
 		return err
 	}
 	undelivered := map[schema.GroupResource]bool{}
+	l.kept = make(map[keptKey]*kept, len(all))
 	for _, k := range all {
-		if len(k.Object) > 0 {
-			obj, err := decode(k.Object)
-			u, ok := obj.(*unstructured.Unstructured)
-			if err != nil || !ok {
-				return fmt.Errorf("%s: %s: not an object: %w", l.path, k, err)
-			}
-			k.obj = u
-			rv, _ := parseRV(u.GetResourceVersion())
-			l.lastRV = max(l.lastRV, rv)
-		}
-		l.lastSeq = max(l.lastSeq, k.Seq)
+		l.kept[k.key()] = k
+		l.lastRV = max(l.lastRV, k.Seq)
 		undelivered[k.Resource] = undelivered[k.Resource] || k.Dirty
 	}
-	l.kept = all
 	if err := l.loadRules(undelivered); err != nil {
 		return err
 	}
-	for _, k := range slices.Collect(maps.Values(all)) {
+	for _, k := range all {
 		rule, configured := l.rules[k.Resource]
 		switch {
 		case bypassed && k.Dirty:
 			err = l.setAside(k, SetAside{Why: "a version of 2k8s-kube-api that does not know it ran in between", IfLost: rule.IfLost})
 		case bypassed, !configured:
-			err = l.commit(k, nil, false)
+			err = l.drop(k, false)
 		}
 		if err != nil {
 			return err
 		}
 	}
 	l.unverify()
-	return errors.Join(l.markUndelivered(), l.seenOnline(now))
+	return errors.Join(l.unmark(), l.seenOnline(now))
 }
 
 func (l *localWrites) readSetAside() (map[uint64]SetAside, error) {
@@ -301,14 +298,6 @@ func (l *localWrites) loadRules(undelivered map[schema.GroupResource]bool) error
 	})
 }
 
-func putJSON(b *bolt.Bucket, key string, v any) error {
-	data, err := json.Marshal(v)
-	if err != nil {
-		return err
-	}
-	return b.Put([]byte(key), data)
-}
-
 // seenOnline is to be called before Store.SeenOnline.
 func (l *localWrites) seenOnline(now time.Time) error {
 	if l == nil {
@@ -329,24 +318,22 @@ func (l *localWrites) run(ctx context.Context) {
 	var wg sync.WaitGroup
 	wg.Go(func() {
 		wait.UntilWithContext(ctx, func(context.Context) {
-			l.mu.Lock()
-			defer l.mu.Unlock()
-			l.offline()
+			l.lock()
+			l.mu.Unlock()
 		}, l.c.cfg.DeliverEvery)
 	})
 	wg.Go(func() { wait.UntilWithContext(ctx, l.deliverAll, l.c.cfg.DeliverEvery) })
 	wg.Wait()
 }
 
-// offline reports whether the node is offline, with l.mu held. The first time in an outage it makes all objects
-// unverified: the core may change them now.
-func (l *localWrites) offline() bool {
+// lock locks l.mu, and notices an outage: all objects are unverified then, as the core may change them now.
+func (l *localWrites) lock() {
+	l.mu.Lock()
 	off := l.c.offline()
 	if off && !l.outage {
 		l.unverify()
 	}
 	l.outage = off
-	return off
 }
 
 func (l *localWrites) unverify() {
@@ -377,54 +364,65 @@ func (l *localWrites) mayWrite(k *kept) []Identity {
 	return ids
 }
 
-// owned reports whether obj is the node's own by the rule.
-func (l *localWrites) owned(rule offlinewrites.LocalWrite, obj *unstructured.Unstructured) bool {
-	if rule.Owned.CreatedHere {
-		return true // only such are kept
-	}
-	node := l.c.nodeName()
-	have, ok, err := unstructured.NestedString(obj.Object, strings.Split(rule.Owned.Field, ".")...)
-	return node != "" && ok && err == nil && have == rule.Owned.Of(node)
+// owns is owned without l.mu.
+func (l *localWrites) owns(rule offlinewrites.LocalWrite, obj *unstructured.Unstructured) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.owned(rule, obj)
 }
 
-// commit stores next, or drops have if next is nil. written is of a change made here, not on the core.
-// l.mu is held.
-func (l *localWrites) commit(have, next *kept, written bool) error {
-	key := cmp.Or(next, have).key()
-	if next != nil && l.offline() && l.deliverable(next) {
-		next.unverified = true // an answer from before the outage: the core may change it since
+// owned reports whether obj is the node's own by the rule. l.mu is held.
+func (l *localWrites) owned(rule offlinewrites.LocalWrite, obj *unstructured.Unstructured) bool {
+	if l.node == "" { // else known, and it stays
+		l.node = l.c.nodeName()
 	}
-	if next != nil && next.Dirty {
+	return rule.Owned.By(l.node, obj.Object)
+}
+
+// put stores k, which is new. written is of a change made here, not on the core. l.mu is held.
+func (l *localWrites) put(k *kept, written bool) error {
+	if l.outage && l.deliverable(k) {
+		k.unverified = true // an answer from before the outage: the core may change it since
+	}
+	if k.Dirty {
 		if err := l.mark(); err != nil {
 			return err
 		}
 	}
-	err := l.store.update(func(tx *bolt.Tx) error {
-		if next == nil {
-			return tx.Bucket(bucketKept).Delete([]byte(key))
-		}
-		return putJSON(tx.Bucket(bucketKept), key, next)
-	})
-	if err != nil {
+	if err := l.store.putRecord(bucketKept, k.key().String(), k); err != nil {
 		return err
 	}
-	l.set(key, next, written)
-	return l.markUndelivered()
+	l.set(k.key(), k, written)
+	return l.unmark()
 }
 
-// set is commit in memory only.
-func (l *localWrites) set(key string, next *kept, written bool) {
+// drop forgets k, as put stores it.
+func (l *localWrites) drop(k *kept, written bool) error {
+	if err := l.forget(k.key()); err != nil {
+		return err
+	}
+	l.set(k.key(), nil, written)
+	return l.unmark()
+}
+
+// forget drops a key on disk only.
+func (l *localWrites) forget(key keptKey) error {
+	return dropRecords(l.store, bucketKept, slices.Values([]string{key.String()}))
+}
+
+// set changes l.kept, not the disk.
+func (l *localWrites) set(key keptKey, next *kept, written bool) {
 	if l.kept[key] = next; next == nil {
 		delete(l.kept, key)
 	}
 	for f := range l.flights {
-		f.changed[key] = true
-		if written {
-			f.written[key] = true
+		if f.rule.GroupResource() == key.GroupResource {
+			f.changed[key] = f.changed[key] || written
 		}
 	}
 }
 
+// mark makes undeliveredFile.
 func (l *localWrites) mark() error {
 	if l.marked {
 		return nil
@@ -436,8 +434,8 @@ func (l *localWrites) mark() error {
 	return nil
 }
 
-// markUndelivered removes the file of that name once nothing is undelivered.
-func (l *localWrites) markUndelivered() error {
+// unmark removes undeliveredFile once nothing is undelivered.
+func (l *localWrites) unmark() error {
 	if !l.marked {
 		return nil
 	}
@@ -463,7 +461,7 @@ func (l *localWrites) setAside(k *kept, a SetAside) error {
 	}
 	err := l.store.update(func(tx *bolt.Tx) error {
 		if k != nil {
-			if err := tx.Bucket(bucketKept).Delete([]byte(k.key())); err != nil {
+			if err := tx.Bucket(bucketKept).Delete([]byte(k.key().String())); err != nil {
 				return err
 			}
 		}
@@ -477,28 +475,39 @@ func (l *localWrites) setAside(k *kept, a SetAside) error {
 		l.c.cfg.Logf("cache: local writes: %s", a.Why)
 		return nil
 	}
-	l.c.cfg.Logf("cache: local writes: %s is not delivered: %s; it was %s", k, a.Why, cmp.Or(string(k.Object), "deleted"))
+	l.c.cfg.Logf("cache: local writes: %s is not delivered: %s; it was %s", k, a.Why, k.content())
 	l.set(k.key(), nil, true)
-	return l.markUndelivered()
+	return l.unmark()
 }
 
-// begin notes an online request. It is nil if nothing is kept of the resource.
-func (l *localWrites) begin(sel selector) *flight {
+func (k *kept) content() string {
+	if k.Object == nil {
+		return "deleted"
+	}
+	data, _ := k.Object.MarshalJSON()
+	return string(bytes.TrimSpace(data))
+}
+
+// flight is one that is not noted yet, nil if nothing is kept of the resource.
+func (l *localWrites) flight(sel selector) *flight {
 	if l == nil {
 		return nil
 	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.beginLocked(sel)
-}
-
-func (l *localWrites) beginLocked(sel selector) *flight {
 	rule, ok := l.rules[sel.gvr().GroupResource()]
 	if !ok {
 		return nil
 	}
-	f := &flight{rule: rule, sel: sel, changed: map[string]bool{}, written: map[string]bool{}}
-	l.flights[f] = true
+	return &flight{rule: rule, sel: sel, changed: map[keptKey]bool{}}
+}
+
+// begin notes an online request. It is nil if nothing is kept of the resource.
+func (l *localWrites) begin(sel selector) *flight {
+	f := l.flight(sel)
+	if f != nil {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		l.flights[f] = true
+	}
 	return f
 }
 
@@ -526,28 +535,29 @@ func (l *localWrites) read(f *flight, answer runtime.Object, err error, present 
 	if f == nil {
 		return
 	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
 	from := seenMaybeOld
 	if present {
 		from = seenPresent
 	}
+	items := []runtime.Object{answer}
 	switch {
 	case err != nil:
-		if have := l.kept[keptKey(f.rule.GroupResource(), f.sel.Namespace, f.sel.Name)]; have != nil && present && missing(f.sel, err) {
-			err = l.gone(f, have)
-		} else {
-			err = nil
+		if !present || !missing(f.sel, err) {
+			return
 		}
-	case f.sel.Get:
-		err = l.see(f, answer, from, "")
-	default:
-		var items []runtime.Object
-		if items, _, err = listItems(answer); err == nil {
-			for _, it := range items {
-				err = errors.Join(err, l.see(f, it, from, ""))
-			}
+		items = nil
+	case !f.sel.Get:
+		if items, _, err = listItems(answer); err != nil {
+			return
 		}
+	}
+	l.lock()
+	defer l.mu.Unlock()
+	if err != nil {
+		err = l.gone(f, f.sel.keptKey())
+	}
+	for _, it := range items {
+		err = errors.Join(err, l.see(f, it, from))
 	}
 	if err != nil {
 		l.c.cfg.Logf("cache: local writes: reading %s: %v", f.sel.path(), err)
@@ -556,22 +566,21 @@ func (l *localWrites) read(f *flight, answer runtime.Object, err error, present 
 
 // event notes a watch's event.
 func (l *localWrites) event(sel selector, obj runtime.Object, deleted bool) {
-	f := l.begin(sel)
-	if f == nil {
-		return
-	}
-	defer l.end(f)
-	l.mu.Lock()
-	defer l.mu.Unlock()
+	f := l.flight(sel)
 	u, ok := obj.(*unstructured.Unstructured)
-	if !ok {
+	if f == nil || !ok {
 		return
 	}
+	key := keptKey{f.rule.GroupResource(), u.GetNamespace(), u.GetName()}
+	l.lock()
+	defer l.mu.Unlock()
 	var err error
-	if !deleted {
-		err = l.see(f, u, seenMaybeOld, "")
-	} else if have := l.kept[keptKey(f.rule.GroupResource(), u.GetNamespace(), u.GetName())]; have != nil && have.CoreUID == u.GetUID() {
-		err = l.gone(f, have)
+	switch have := l.kept[key]; {
+	case have == nil:
+	case !deleted:
+		err = l.see(f, u, seenMaybeOld)
+	case sel.Labels == "" && sel.Fields == "" && have.CoreUID == u.GetUID(): // else it may only match no more
+		err = l.gone(f, key)
 	}
 	if err != nil {
 		l.c.cfg.Logf("cache: local writes: an event of %s: %v", sel.path(), err)
@@ -579,15 +588,16 @@ func (l *localWrites) event(sel selector, obj runtime.Object, deleted bool) {
 }
 
 // gone drops an object that the core does not have. l.mu is held.
-func (l *localWrites) gone(f *flight, have *kept) error {
-	if have.local() || f.changed[have.key()] {
+func (l *localWrites) gone(f *flight, key keptKey) error {
+	have := l.kept[key]
+	if have == nil || have.local() || f.hasChanged(key) {
 		return nil
 	}
-	return l.commit(have, nil, false)
+	return l.drop(have, false)
 }
 
 // see keeps obj if it is the node's own and the newest version. l.mu is held.
-func (l *localWrites) see(f *flight, obj runtime.Object, from whence, by Identity) error {
+func (l *localWrites) see(f *flight, obj runtime.Object, from whence) error {
 	u, ok := obj.(*unstructured.Unstructured)
 	if !ok {
 		return nil
@@ -596,140 +606,137 @@ func (l *localWrites) see(f *flight, obj runtime.Object, from whence, by Identit
 	if err != nil {
 		return err
 	}
-	gr := f.rule.GroupResource()
-	key := keptKey(gr, u.GetNamespace(), u.GetName())
+	key := keptKey{f.rule.GroupResource(), u.GetNamespace(), u.GetName()}
 	have := l.kept[key]
 	wrote := from == seenWritten || from == seenCreated
-	next := &kept{Resource: gr, Namespace: u.GetNamespace(), Name: u.GetName()}
+	next := kept{Resource: key.GroupResource, Namespace: key.namespace, Name: key.name}
+	if have != nil {
+		next = *have
+	}
 	switch {
 	case have != nil && have.local():
 		return nil
 	case have != nil && !have.unknown:
 		haveRV, _ := parseRV(have.CoreRV)
-		older := rv < haveRV && (from != seenPresent || f.changed[key]) // else the apiserver's store went back
+		older := rv < haveRV && (from != seenPresent || f.hasChanged(key)) // else the apiserver's store went back
 		if older || (rv == haveRV && !wrote) {
 			return nil
 		}
 		if f.rule.Owned.CreatedHere && have.CoreUID != u.GetUID() && from != seenCreated {
-			return l.commit(have, nil, false) // another one, made elsewhere
+			return l.drop(have, false) // another one, made elsewhere
 		}
-		*next = *have
-	case from == seenMaybeOld, from == seenPresent && f.changed[key]:
+	case from == seenMaybeOld, from == seenPresent && f.hasChanged(key):
 		return nil // a newer one may be known to somebody
 	case f.rule.Owned.CreatedHere && from != seenCreated && have == nil:
 		return nil
-	case have != nil:
-		*next = *have
 	}
 	if !l.owned(f.rule, u) {
 		if have == nil {
 			return nil
 		}
-		return l.commit(have, nil, false)
+		return l.drop(have, false)
 	}
-	if wrote {
-		next.Writer = by
+	if wrote && f.by != "" {
+		next.Writer = f.by
 	}
 	if from == seenCreated {
-		next.Creator = by
+		next.Creator = f.by
 	}
-	if err := next.take(u); err != nil {
-		return err
-	}
-	return l.commit(have, next, false)
+	next.take(u)
+	return l.put(&next, false)
 }
 
 // take makes k the core's object u.
-func (k *kept) take(u *unstructured.Unstructured) error {
-	if err := k.hold(u); err != nil {
-		return err
-	}
+func (k *kept) take(u *unstructured.Unstructured) {
+	k.hold(u)
 	k.CoreUID, k.CoreRV = u.GetUID(), u.GetResourceVersion()
 	k.Dirty, k.unverified, k.unknown, k.Sent = false, false, false, ""
-	return nil
 }
 
 // hold makes u the object of k.
-func (k *kept) hold(u *unstructured.Unstructured) error {
-	data, err := encode(u, mediaJSON)
-	if err != nil {
-		return err
-	}
-	k.Object, k.obj, k.Version = bytes.TrimSpace(data), u, u.GroupVersionKind().Version
-	return nil
+func (k *kept) hold(u *unstructured.Unstructured) {
+	k.Object = &unstructured.Unstructured{Object: u.Object} // u may be in the memory of a long list
+	k.Version = u.GroupVersionKind().Version
 }
 
 // answered notes the answer to an online write of f. Its error is for the client, which must not think that
 // what it wrote is known here.
-func (l *localWrites) answered(resp *http.Response, id Identity, f *flight) error {
-	gr := f.rule.GroupResource()
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	switch code := resp.StatusCode; {
-	case code == http.StatusForbidden:
-		return l.noteWriter(gr, id, false)
-	case code/100 != 2 || resp.Request.URL.Query().Has("dryRun"):
+func (l *localWrites) answered(resp *http.Response, f *flight) error {
+	forbidden := resp.StatusCode == http.StatusForbidden
+	if !forbidden && resp.StatusCode/100 != 2 || resp.Request.URL.Query().Has("dryRun") {
 		return nil
 	}
-	if err := l.noteWriter(gr, id, true); err != nil {
-		return err
+	var u *unstructured.Unstructured
+	var err error
+	if !forbidden {
+		var obj runtime.Object
+		obj, err = answeredObject(resp)
+		u, _ = obj.(*unstructured.Unstructured)
 	}
-	obj, err := answeredObject(resp)
-	if err != nil {
-		l.unknown(f, f.sel.Name)
-		return err
-	}
-	u, _ := obj.(*unstructured.Unstructured)
-	if u != nil && (u.GroupVersionKind().Group != gr.Group || u.GetName() == "" || u.GetUID() == "") {
+	key := f.sel.keptKey()
+	if u != nil && (u.GroupVersionKind().Group != key.Group || u.GetName() == "" || u.GetUID() == "") {
 		u = nil
 	}
-	name := f.sel.Name
 	if u != nil {
-		name = cmp.Or(name, u.GetName())
+		key.name = cmp.Or(key.name, u.GetName())
 	}
-	key := keptKey(gr, f.sel.Namespace, name)
-	l.offline()
-	if have := l.kept[key]; f.written[key] || have != nil && have.local() { // the node's version counts since
-		return apierrors.NewConflict(gr, name, errors.New("it was written meanwhile, while the apiserver was out of reach"))
+	l.lock()
+	defer l.mu.Unlock()
+	if f.by != "" {
+		if err := l.noteWriter(key.GroupResource, f.by, !forbidden); forbidden || err != nil {
+			return err
+		}
 	}
-	switch created := resp.StatusCode == http.StatusCreated; {
-	case resp.Request.Method == http.MethodDelete && name == "":
-		for _, k := range l.kept {
-			if k.Resource == gr && (f.sel.Namespace == "" || k.Namespace == f.sel.Namespace) && !k.local() {
-				err = errors.Join(err, l.commit(k, nil, false))
-			}
-		}
-	case resp.Request.Method == http.MethodDelete && (u == nil || u.GetDeletionTimestamp() == nil):
-		if have := l.kept[key]; have != nil {
-			err = l.gone(f, have)
-		}
-	case u == nil:
-		l.unknown(f, name)
-	case created:
-		err = l.see(f, u, seenCreated, id)
-	default:
-		err = l.see(f, u, seenWritten, id)
+	if forbidden {
+		return nil
 	}
 	if err != nil {
-		l.unknown(f, name)
+		l.unknown(f, key)
+		return err
+	}
+	if have := l.kept[key]; f.changed[key] || have != nil && have.local() { // the node's version counts since
+		return apierrors.NewConflict(key.GroupResource, key.name, errors.New("it was written meanwhile, while the apiserver was out of reach"))
+	}
+	deleted := resp.Request.Method == http.MethodDelete
+	switch {
+	case deleted && key.name == "":
+		for other, k := range l.kept {
+			if other.GroupResource == key.GroupResource && (key.namespace == "" || other.namespace == key.namespace) && !k.local() {
+				err = errors.Join(err, l.drop(k, false))
+			}
+		}
+	case deleted && (u == nil || u.GetDeletionTimestamp() == nil):
+		err = l.gone(f, key)
+	case u == nil:
+		l.unknown(f, key)
+	case resp.StatusCode == http.StatusCreated:
+		err = l.see(f, u, seenCreated)
+	default:
+		err = l.see(f, u, seenWritten)
+	}
+	if err != nil {
+		l.unknown(f, key)
 	}
 	return err
 }
 
 // unknown notes that the node does not have the newest version of an object, if it has one at all.
-func (l *localWrites) unknown(f *flight, name string) {
-	key := keptKey(f.rule.GroupResource(), f.sel.Namespace, name)
-	n := kept{Resource: f.rule.GroupResource(), Namespace: f.sel.Namespace, Name: name, Version: f.sel.Version}
-	if have := l.kept[key]; have != nil {
+func (l *localWrites) unknown(f *flight, key keptKey) {
+	n := kept{Resource: key.GroupResource, Namespace: key.namespace, Name: key.name, Version: f.sel.Version}
+	have := l.kept[key]
+	if have != nil {
 		n = *have
 	}
-	if name == "" || n.local() {
+	if key.name == "" || n.local() || n.unknown {
 		return
 	}
 	n.unknown = true
 	l.set(key, &n, false)
+	if have == nil {
+		return
+	}
 	// After a restart too: better no version than an old one.
-	if err := l.store.update(func(tx *bolt.Tx) error { return tx.Bucket(bucketKept).Delete([]byte(key)) }); err != nil {
+	if err := l.forget(key); err != nil {
 		l.c.cfg.Logf("cache: local writes: %s: %v", &n, err)
 	}
 }
@@ -758,8 +765,11 @@ func (l *localWrites) noteWriter(gr schema.GroupResource, id Identity, may bool)
 // newer reports whether k is to be shown instead of an answer of the apiserver, nil if that has no such object:
 // if it counts, or was delivered while the answer was on its way.
 func (k *kept) newer(answer runtime.Object) bool {
-	if k.local() || k.unknown || answer == nil {
-		return !k.unknown
+	switch {
+	case k.unknown:
+		return false
+	case k.local(), answer == nil:
+		return true
 	}
 	rv, err := objectRV(answer)
 	have, _ := parseRV(k.CoreRV)
@@ -772,14 +782,13 @@ func (l *localWrites) get(req *request, answer runtime.Object, err error) (runti
 	if req.flight == nil || !sel.Get || (err != nil && !missing(sel, err)) {
 		return answer, err
 	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.offline()
-	key := keptKey(sel.gvr().GroupResource(), sel.Namespace, sel.Name)
-	k := l.kept[key]
+	key := sel.keptKey()
+	l.lock()
+	k, dropped := l.kept[key], req.flight.changed[key]
+	l.mu.Unlock()
 	switch {
-	case k == nil && req.flight.written[key], k != nil && !k.unknown && k.obj == nil: // deleted here, maybe since the answer was given
-		return nil, apierrors.NewNotFound(sel.gvr().GroupResource(), sel.Name)
+	case k == nil && dropped, k != nil && !k.unknown && k.Object == nil: // deleted here, maybe since the answer was given
+		return nil, apierrors.NewNotFound(key.GroupResource, sel.Name)
 	case k == nil || !k.newer(answer):
 		return answer, err
 	case err != nil && k.Creator != req.id && k.Writer != req.id:
@@ -788,88 +797,95 @@ func (l *localWrites) get(req *request, answer runtime.Object, err error) (runti
 	return k.in(l.c, sel.Version)
 }
 
-// getOffline answers a get from what is kept, else as stored does.
-func (l *localWrites) getOffline(id Identity, sel selector, stored func() (runtime.Object, error)) (runtime.Object, error) {
-	if l == nil || !sel.Get {
-		return stored()
+// storedOrKept answers a get from what is kept, for a client that made it or would be shown what is stored, else
+// from the store.
+func (c *Cache) storedOrKept(id Identity, sel selector) (runtime.Object, error) {
+	l := c.local
+	f := l.flight(sel)
+	if f == nil {
+		return c.storedObject(id, sel)
 	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	gr := sel.gvr().GroupResource()
-	rule, ok := l.rules[gr]
-	if !ok {
-		return stored()
+	l.lock()
+	k, off := l.kept[sel.keptKey()], l.outage
+	l.mu.Unlock()
+	known := k != nil && !k.unknown
+	switch {
+	case known && k.Object == nil:
+		return nil, apierrors.NewNotFound(sel.gvr().GroupResource(), sel.Name)
+	case known && (k.Creator == id || k.Writer == id):
+		return k.in(c, sel.Version)
 	}
-	off := l.offline()
-	k := l.kept[keptKey(gr, sel.Namespace, sel.Name)]
-	if k != nil && !k.unknown {
-		if k.obj == nil {
-			return nil, apierrors.NewNotFound(gr, sel.Name)
-		}
-		if l.shown(k, id) {
-			return k.in(l.c, sel.Version)
-		}
-	}
-	obj, err := stored()
-	if k == nil && off && rule.Owned.CreatedHere && apierrors.IsServiceUnavailable(err) {
-		return nil, apierrors.NewNotFound(gr, sel.Name)
+	obj, err := c.storedObject(id, sel)
+	switch {
+	case known && err == nil:
+		return k.in(c, sel.Version)
+	case k == nil && off && f.rule.Owned.CreatedHere && apierrors.IsServiceUnavailable(err):
+		return nil, apierrors.NewNotFound(sel.gvr().GroupResource(), sel.Name)
 	}
 	return obj, err
-}
-
-// shown reports whether id may see k: it made it, or the cache would show it.
-func (l *localWrites) shown(k *kept, id Identity) bool {
-	if k.Creator == id || k.Writer == id {
-		return true
-	}
-	_, err := l.c.storedObject(id, k.selector())
-	return err == nil
 }
 
 // list puts the node's versions into the items of a list. stored is of the cache's, all of the last page, which gets those of the
 // client's objects that are not in it.
 func (l *localWrites) list(req *request, items []runtime.Object, stored, all bool) ([]runtime.Object, error) {
+	gr := req.gvr.GroupResource()
 	if l == nil {
 		return items, nil
 	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	gr := req.gvr.GroupResource()
 	if _, ok := l.rules[gr]; !ok {
 		return items, nil
 	}
-	off := l.offline()
-	counts := func(k *kept, it runtime.Object) bool {
-		return k != nil && !k.unknown && (stored || off || k.local() || (it != nil && k.newer(it)))
+	l.lock()
+	off := l.outage
+	have := map[keptKey]*kept{} // nil if deleted here since
+	if req.flight != nil {
+		for key, written := range req.flight.changed {
+			if written && l.kept[key] == nil {
+				have[key] = nil
+			}
+		}
 	}
-	in := map[string]bool{}
+	for key, k := range l.kept {
+		if key.GroupResource == gr && !k.unknown {
+			have[key] = k
+		}
+	}
+	l.mu.Unlock()
+	if len(have) == 0 {
+		return items, nil
+	}
 	var out []runtime.Object
 	add := func(k *kept) error {
-		if k.obj == nil {
+		if k.Object == nil || !matches(k.Object, req) {
 			return nil
 		}
 		obj, err := k.in(l.c, req.gvr.Version)
-		if err == nil && matches(obj, req) {
-			out = append(out, obj)
-		}
+		out = append(out, obj)
 		return err
 	}
 	for _, it := range items {
-		key := ""
-		if u, ok := it.(*unstructured.Unstructured); ok {
-			key = keptKey(gr, u.GetNamespace(), u.GetName())
-		}
-		in[key] = true
-		if k := l.kept[key]; k == nil && req.flight != nil && req.flight.written[key] {
-			continue // deleted here since
-		} else if !counts(k, it) {
+		u, ok := it.(*unstructured.Unstructured)
+		if !ok {
 			out = append(out, it)
-		} else if err := add(k); err != nil {
-			return nil, err
+			continue
+		}
+		key := keptKey{gr, u.GetNamespace(), u.GetName()}
+		k, known := have[key]
+		delete(have, key)
+		switch {
+		case !known, k != nil && !stored && !off && !k.newer(it):
+			out = append(out, it)
+		case k != nil:
+			if err := add(k); err != nil {
+				return nil, err
+			}
 		}
 	}
-	for _, key := range slices.Sorted(maps.Keys(l.kept)) {
-		if k := l.kept[key]; all && !in[key] && k.Resource == gr && counts(k, nil) && (k.Creator == req.id || k.Writer == req.id) {
+	if !all {
+		return out, nil
+	}
+	for _, key := range slices.SortedFunc(maps.Keys(have), func(a, b keptKey) int { return cmp.Compare(a.String(), b.String()) }) {
+		if k := have[key]; k != nil && (stored || off || k.local()) && (k.Creator == req.id || k.Writer == req.id) {
 			if err := add(k); err != nil {
 				return nil, err
 			}
@@ -889,11 +905,12 @@ func (c *Cache) LocalWrites(before time.Time) (aside []SetAside, waiting []Undel
 	for _, id := range slices.Sorted(maps.Keys(l.aside)) {
 		aside = append(aside, l.aside[id])
 	}
-	for _, key := range slices.Sorted(maps.Keys(l.failed)) {
-		if k, f := l.kept[key], l.failed[key]; k != nil && k.Dirty && f.since.Before(before) {
+	for key, f := range l.failed {
+		if k := l.kept[key]; k != nil && k.Dirty && f.since.Before(before) {
 			waiting = append(waiting, Undelivered{k.Resource.String(), k.Namespace, k.Name, f.why, f.since})
 		}
 	}
+	slices.SortFunc(waiting, func(a, b Undelivered) int { return cmp.Or(a.Since.Compare(b.Since), cmp.Compare(a.Name, b.Name)) })
 	return aside, waiting
 }
 
@@ -935,9 +952,6 @@ func (c *Cache) ClearLocalWrites(upTo uint64) error {
 			keys = append(keys, strconv.FormatUint(id, 10))
 		}
 	}
-	if len(keys) == 0 {
-		return nil
-	}
 	if err := dropRecords(l.store, bucketSetAside, slices.Values(keys)); err != nil {
 		return err
 	}
@@ -947,7 +961,5 @@ func (c *Cache) ClearLocalWrites(upTo uint64) error {
 
 // refused is the answer to a write that is not kept.
 func (l *localWrites) refused(why string) error {
-	err := apierrors.NewServiceUnavailable("the apiserver is unreachable, and the node does not keep this write: " + why)
-	err.ErrStatus.Details = &metav1.StatusDetails{RetryAfterSeconds: int32(l.c.cfg.RetryAfter / time.Second)}
-	return err
+	return l.c.unavailableAs("the apiserver is unreachable, and the node does not keep this write: " + why)
 }

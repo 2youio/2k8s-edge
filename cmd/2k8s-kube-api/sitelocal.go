@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"sync"
@@ -10,6 +11,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	typedcorev1 "k8s.io/client-go/kubernetes/typed/core/v1"
 	"k8s.io/client-go/rest"
 
@@ -19,12 +21,29 @@ import (
 	"github.com/2youio/2k8s-edge/internal/kubeapi/sitelocal"
 )
 
+// storedObjects is of a cache.Cache.
+type storedObjects interface {
+	Stored(id cache.Identity, gvr schema.GroupVersionResource, namespace, name string) (runtime.Object, error)
+}
+
+// storedNode is the Node as the kubelet last saw it.
+func storedNode(c storedObjects, node string) (*corev1.Node, error) {
+	obj, err := c.Stored(cache.Identity(edgev1.NodeUserPrefix+node), corev1.SchemeGroupVersion.WithResource("nodes"), "", node)
+	if err != nil {
+		return nil, err
+	}
+	n, ok := obj.(*corev1.Node)
+	if !ok {
+		return nil, fmt.Errorf("a %T is stored as the Node", obj)
+	}
+	return n, nil
+}
+
 // restoreSite sets the view by the Node as last stored, so that a start offline has the site.
 // With none stored only the node's own endpoints are shown until watchNode has it.
 func restoreSite(c *cache.Cache, pods *podaccess.Access, node string) {
-	obj, err := c.Stored(cache.Identity(edgev1.NodeUserPrefix+node), corev1.SchemeGroupVersion.WithResource("nodes"), "", node)
-	n, ok := obj.(*corev1.Node)
-	if err != nil || !ok {
+	n, err := storedNode(c, node)
+	if err != nil {
 		level := slog.LevelInfo
 		if !apierrors.IsServiceUnavailable(err) && !apierrors.IsNotFound(err) { // more than not stored
 			level = slog.LevelWarn

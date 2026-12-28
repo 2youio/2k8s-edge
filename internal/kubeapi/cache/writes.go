@@ -46,19 +46,16 @@ func (c *Cache) serveWriteOffline(w http.ResponseWriter, r *http.Request, cl *cl
 }
 
 func (c *Cache) writeOffline(w http.ResponseWriter, r *http.Request, cl *client) (runtime.Object, error) {
-	gv, parts, _ := splitPath(r.URL.Path)
-	sel := selector{Get: true, Group: gv.Group, Version: gv.Version}
-	sel.Namespace, parts = splitNamespace(parts)
-	sel.Resource = parts[0]
+	sel, sub, _ := objectPath(r.URL.Path)
 	var answer func(*http.Request, *client, selector, []byte) (runtime.Object, error)
-	switch whole := len(parts) == 2 || (len(parts) == 3 && parts[2] == "status"); {
+	switch whole := sel.Name != "" && (sub == "" || sub == "status"); {
 	case !plainPath(r.URL.Path):
 	case cl.kubelet(): // told that its Node exists, it would not register again if it was deleted meanwhile
-	case r.Method == http.MethodPost && len(parts) == 1:
+	case r.Method == http.MethodPost && sel.Name == "":
 		answer = c.createdBefore
 	case whole && (r.Method == http.MethodPut || r.Method == http.MethodPatch) &&
 		(sel.gvr() == podsResource || sel.gvr() == nodesResource):
-		sel.Name, answer = parts[1], c.annotated
+		answer = c.annotated
 	}
 	if answer == nil {
 		return nil, c.refusal(cl)
@@ -205,11 +202,17 @@ func withoutAnnotations(obj runtime.Object, keys []string) runtime.Object {
 }
 
 // thisNode reports whether name is that of the node that the cache runs on.
-func (c *Cache) thisNode(name string) bool {
+func (c *Cache) thisNode(name string) bool { return name != "" && name == c.nodeName() }
+
+// nodeName is the node that the cache runs on, "" if it is not known.
+func (c *Cache) nodeName() string {
 	if c.cfg.KubeletName == nil {
-		return false
+		return ""
 	}
 	id, err := c.cfg.KubeletName()
-	node, ok := Identity(id).node()
-	return err == nil && ok && node == name
+	if err != nil {
+		return ""
+	}
+	node, _ := Identity(id).node()
+	return node
 }

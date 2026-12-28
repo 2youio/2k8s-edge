@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/validation"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
@@ -33,8 +34,6 @@ type LocalWrite struct {
 	Owned    Owned    `json:"owned"`
 	// IfLost is what to do on the node when an object can no longer be delivered.
 	IfLost string `json:"ifLost,omitempty"`
-	// Preset is the name of the one that this is of.
-	Preset string `json:"-"`
 }
 
 // GroupResource is l.Resource.
@@ -53,8 +52,14 @@ type Owned struct {
 
 const nodeInValue = "{node}"
 
-// Of returns the value of Field that makes an object that of node.
-func (o Owned) Of(node string) string { return strings.ReplaceAll(o.Value, nodeInValue, node) }
+// By reports whether an object that the node has is node's own.
+func (o Owned) By(node string, object map[string]any) bool {
+	if o.CreatedHere {
+		return true // it has no others
+	}
+	have, ok, err := unstructured.NestedString(object, strings.Split(o.Field, ".")...)
+	return node != "" && ok && err == nil && have == strings.ReplaceAll(o.Value, nodeInValue, node)
+}
 
 // Verbs that can be kept.
 const (
@@ -138,7 +143,7 @@ func Parse(b []byte) (Preset, error) {
 			if other, ok := from[l.Resource]; ok {
 				return Preset{}, fmt.Errorf("localWrites: %s is in the presets %s and %s, or twice in one", l.Resource, other, name)
 			}
-			from[l.Resource], l.Preset = name, name
+			from[l.Resource] = name
 			all.LocalWrites = append(all.LocalWrites, l)
 		}
 	}
