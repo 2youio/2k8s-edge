@@ -40,15 +40,16 @@ delivered() {
 # new_sandboxes: the node's pods lose their sandboxes, and get others.
 new_sandboxes() {
     containers >"$work/before"
+    # One fails if the kubelet stops it too. started_again tells whether all are new.
     # shellcheck disable=SC2016 # for the shell there
-    on_edge sh -c 'crictl --timeout 60s stopp $(crictl pods -q --state ready --label ipam=test)' >/dev/null
+    on_edge sh -c 'for id in $(crictl pods -q --state ready --label ipam=test); do crictl --timeout 60s stopp "$id" || :; done' >/dev/null
     wait_for 180 started_again ipam-1 ipam-2 ipam-3 ipam-4
 }
 rolled_out() { for n in 1 2 3 4; do kubectl rollout status "daemonset/ipam-$n" --timeout=180s; done; }
 # start_outage waits until the nodes have noticed it.
 start_outage() {
     docker pause "$gateway" >/dev/null
-    sleep 30
+    sleep 45
 }
 # end_outage <node> waits until the node is back.
 end_outage() {
