@@ -141,7 +141,7 @@ evicted unless a `Site` or a node label sets `autonomySeconds`. A cluster with a
 
 ## Writes while disconnected
 
-They are refused, not queued: a client gets `503` with `Retry-After` and must repeat the write once the node is connected. If it
+They are refused, not queued, unless a preset says otherwise: a client gets `503` with `Retry-After` and must repeat the write once the node is connected. If it
 creates an object that it knows exists, it gets `409`, as from the apiserver.
 
 Some components write to the API when they start and fail without an answer, so they would not come back after a reboot offline.
@@ -154,6 +154,9 @@ is not stored, shown to anyone or sent later.
 - **Your own:** add a preset to the config and enable it, beside others if you like. It needs no new version of 2k8s-edge.
 - **Only for some annotations:** the component must repeat the write until the core has it, or nobody may need the value. Any other
   value is lost, and nobody notices: [what would break](openspec/specs/2k8s-edge/offline-writes/spec.md#why-not-all-writes-are-answered-as-done).
+
+A preset can also have writes of custom resources **kept on the node and delivered after the reconnect**, for objects that are the node's own. `calico-ipam` in the same
+file is one: pods get addresses of Calico's own IPAM offline. [When that is safe](deploy/node/README.md#writes-that-are-kept-and-delivered-later).
 
 ## Compared with KubeEdge and OpenYurt
 
@@ -172,7 +175,7 @@ compares 2k8s-edge as it is on `main` with the code of KubeEdge v1.23.1 and Open
 | Offline: object not in the cache | `503` | `404`, and an empty list for a list | `404` |
 | Offline: object that the apiserver said does not exist | `404`: the answer is cached, by identity; [Calico does not start without it](openspec/specs/2k8s-edge/disconnected-operation/spec.md#why-a-404-is-repeated-calico) | `404`, as for any object not in the cache | `404`, as for any object not in the cache |
 | Offline: create of an object that exists | `409`, as from the apiserver, if the client has read the object before; [Calico does not start without it](openspec/specs/2k8s-edge/disconnected-operation/spec.md#why-a-create-is-answered-with-409-calico) | [`500`](https://github.com/kubeedge/kubeedge/blob/v1.23.1/edge/pkg/metamanager/metaserver/agent/agent.go), also if the object is in the cache | [`201`](https://github.com/openyurtio/openyurt/blob/v1.7.0/pkg/yurthub/proxy/local/local.go), as if created |
-| Offline: other writes | refused with `503`. Those of only the annotations in a [preset](#writes-while-disconnected), such as Calico's, are answered as if done | refused with `500` | creates are answered as if done, deletes refused with `403` |
+| Offline: other writes | refused with `503`. Those of only the annotations in a [preset](#writes-while-disconnected), such as Calico's, are answered as if done; those of a node's own custom resources in a preset are kept, shown, and delivered later | refused with `500` | creates are answered as if done, deletes refused with `403` |
 | Protobuf from the edge API | yes | no, JSON and YAML | yes |
 | Discovery offline | all groups, OpenAPI | what was asked before | a few fixed paths |
 | Upstream conformance tests on edge nodes | all of them are run: 422 of 424 passed on Kubernetes 1.34 and 456 of 462 on 1.37, and all of them with `autonomySeconds: 300`; [full results](docs/conformance.md) | its CI runs a part, 222 of the 424 of 1.34: those of [six test packages](https://github.com/kubeedge/kubeedge/blob/v1.23.1/build/conformance/kubernetes/kube_conformance_test.go), without the serial ones and [a list of skips](https://github.com/kubeedge/kubeedge/blob/v1.23.1/build/conformance/kubernetes/edge_skip_case.yaml) | its CI has [tests of its own](https://github.com/openyurtio/openyurt/tree/v1.7.0/test/e2e) only. The one result found is of 2021: [27 failures](https://github.com/openyurtio/openyurt/issues/562) with 0.5.0 on Kubernetes 1.20, which passed with pods not going through `YurtHub`; [WebSocket support](https://github.com/openyurtio/openyurt/pull/673) followed, but no newer result |

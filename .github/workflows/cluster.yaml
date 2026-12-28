@@ -3,7 +3,7 @@ name: cluster
 on:
   push:
     branches: [main]
-    paths-ignore: ['**.md', 'openspec/**'] # an hour on 17 machines
+    paths-ignore: ['**.md', 'openspec/**'] # an hour on 18 machines
   pull_request:
   workflow_dispatch:
 
@@ -37,6 +37,7 @@ jobs:
           - {distribution: kind, kubernetes: '1.37', with: containerd}
           - {distribution: kind, kubernetes: '1.37', with: outage}
           - {distribution: kind, kubernetes: '1.37', with: calico}
+          - {distribution: kind, kubernetes: '1.37', with: calico-ipam}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

@@ -7,7 +7,7 @@ cd "$(dirname "$0")/../.."
 here=tests/cluster
 
 usage() {
-    echo "usage: $here/run.sh [--keep] [--sites] [--with calico|conformance|containerd|hubs|kubeedge|outage|upgrade] kind|k3s|microk8s <Kubernetes minor version, such as 1.37>" >&2
+    echo "usage: $here/run.sh [--keep] [--sites] [--with calico|calico-ipam|conformance|containerd|hubs|kubeedge|outage|upgrade] kind|k3s|microk8s <Kubernetes minor version, such as 1.37>" >&2
     echo "       $here/run.sh clean" >&2
     exit 2
 }
@@ -20,7 +20,7 @@ while :; do
     --keep) keep=yes ;;
     --sites) sites=yes ;; # two more edge nodes
     --with) # another test, in a file of its own
-        case ${2:-} in calico | conformance | containerd | hubs | kubeedge | outage | upgrade) with=$2 ;; *) usage ;; esac
+        case ${2:-} in calico | calico-ipam | conformance | containerd | hubs | kubeedge | outage | upgrade) with=$2 ;; *) usage ;; esac
         shift
         ;;
     *) break ;;
@@ -79,7 +79,7 @@ esac
 [ "$with" != upgrade ] || [ "$2" = 1.37 ] || usage # it has a kubelet of that version
 [ "$with" != hubs ] || [ "$distribution" = kind ] || usage
 [ "$with" != containerd ] || [ "$distribution" = kind ] || usage
-[ "$with" != calico ] || [ "$distribution" = kind ] || usage # calico.yaml has its pods' range
+case $with in calico*) [ "$distribution" = kind ] || usage ;; esac # calico.yaml has its pods' range
 [ -z "$with" ] || [ -z "$sites" ] || usage
 # site_status <site> <number>: it has so many nodes, all with a tunnel.
 site_status() { [ "$(kubectl get site "$1" -o 'jsonpath={.status.nodes} {.status.connectedTunnels}')" = "$2 $2" ]; }
@@ -690,11 +690,12 @@ if [ "$with" = outage ]; then
     . "$here/outage.sh"
     exit
 fi
-if [ "$with" = calico ]; then
+case $with in calico*)
     # shellcheck source=/dev/null
     . "$here/calico.sh"
     exit
-fi
+    ;;
+esac
 # api_diff compares the answers of the node's API with the apiserver's.
 api_diff() { "$work/apidiff" -edge-ca "$work/api-ca.crt" -via "docker exec -i $edge /root/apidiff pipe 127.0.0.1:10550" "$@"; }
 on_edge cat /root/api-ca.crt >"$work/api-ca.crt"

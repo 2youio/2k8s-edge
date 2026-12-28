@@ -158,6 +158,8 @@ nodes that it does not run on:
 
 Calico is optional. If its `IPPool`s are there, `2k8s-hub` keeps its own podCIDRs out of them. If edge nodes have it,
 [set its preset](../deploy/node/README.md#calico-and-others-that-write-when-they-start): without it they do not start again during an outage.
+Calico's own IPAM works offline only with [one block per node in the whole cluster](../openspec/changes/2k8s-kube-api-local-writes/specs/2k8s-edge/local-writes/spec.md#setup-for-calico) and one more
+preset; `host-local` needs neither.
 
 ## Cloud providers
 
@@ -169,7 +171,7 @@ nodes with the label `capability.2you.io/edge-agent` alone; if it cannot, do not
 
 - Linux with systemd, containerd with the systemd cgroup driver, `iptables`, `ip`; the kernel module
   `dummy` for the pods' way to the API and the node's DNS.
-- A CNI that works without the core and takes the pod's addresses from the node's podCIDR, a kube-proxy
+- A CNI that works without the core and takes the pod's addresses from the node's podCIDR, or Calico's as above, a kube-proxy
   and a DNS server on the node. `2k8s-edge-daemonsets.yaml` has simple ones, which need the standard CNI
   plugins `ptp`, `host-local`, `portmap` and `loopback` in `/opt/cni/bin`.
 - They must reach the API at `https://127.0.0.1:10550`, with the CA in the ConfigMap `2k8s-kube-api-ca`: this is what

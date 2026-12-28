@@ -475,7 +475,7 @@ all passed.
 | S15 | edge pods reach `kubernetes.default`: built, in CI. The apiserver to edge pods: see the change |
 | S10, S11 | not started |
 | S12 | not scheduled |
-| S16 | a design; nothing is built |
+| S16 | built, in CI: against a real apiserver at random, and with Calico's IPAM on two edge nodes |
 
 The first release candidate is 26.12.0-rc1; there is no final release yet.
 

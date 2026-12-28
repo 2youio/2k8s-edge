@@ -1,30 +1,56 @@
-# shellcheck shell=sh disable=SC2154 # the variables are run.sh's
+# shellcheck shell=sh disable=SC2154,SC2030,SC2031 # the variables are run.sh's, and changed for one command
 # Read by run.sh --with calico: the edge's pods are on Calico's network, and its host restarts during an outage.
+# With calico-ipam there are two edge nodes, and calico-ipam.sh goes on after the installation.
 
-step "Calico on the edge node"
+every_edge() { "$@"; }
+cp deploy/node/offline-writes.yaml "$work/offline-writes.yaml"
+cp "$here/calico.yaml" "$work/calico-edge.yaml"
+cp "$here/workload.yaml" "$work/workload.yaml"
+not_wanted='DaemonSet|Deployment|PodDisruptionBudget'
+if [ "$with" = calico-ipam ]; then
+    start_host "$edge-2" edge-2
+    join_node "$edge-2" edge-2 "$labels"
+    every_edge() { "$@" && (edge=$edge-2 && "$@"); }
+    sed -i.bak 's/^enabled: .*/enabled: [calico, calico-ipam]/' "$work/offline-writes.yaml"
+    sed -i.bak -e 's/"host-local", "subnet": "usePodCidr"/"calico-ipam"/' -e '/USE_POD_CIDR/d' \
+        -e 's#^spec: {cidr: .*#spec: {cidr: 10.50.0.0/16, blockSize: 25, vxlanMode: Always, natOutgoing: true}#' "$work/calico-edge.yaml"
+    sed -i.bak 's/nodeSelector: .*/nodeSelector: {kubernetes.io\/hostname: edge-1}/' "$work/workload.yaml"
+    not_wanted='DaemonSet|PodDisruptionBudget' # kube-controllers collect the garbage of the IPAM
+fi
+
+step "Calico on the edge nodes"
 curl -fsSL --proto '=https' --retry 5 -o "$work/calico-all.yaml" \
     https://raw.githubusercontent.com/projectcalico/calico/v3.33.1/manifests/calico.yaml
 echo "3368e62807b949438842e31f46c9b6df741731b4c755d0a622dd062b2cb20495  $work/calico-all.yaml" | sha256sum -c -
 # Its DaemonSet and Deployment are for clusters that have Calico on all nodes.
-awk 'BEGIN { RS = "---\n"; ORS = "---\n" } !/\nkind: (DaemonSet|Deployment|PodDisruptionBudget)\n/' "$work/calico-all.yaml" >"$work/calico.yaml"
+awk 'BEGIN { RS = "---\n"; ORS = "---\n" } !/\nkind: ('"$not_wanted"')\n/' "$work/calico-all.yaml" >"$work/calico.yaml"
 kubectl apply --server-side -f "$work/calico.yaml" >/dev/null
 kubectl wait --for=condition=Established crd/tiers.crd.projectcalico.org crd/ippools.crd.projectcalico.org --timeout=60s
+if [ "$with" = calico-ipam ]; then
+    kubectl wait --for=condition=Established crd/ipamconfigs.crd.projectcalico.org crd/kubecontrollersconfigurations.crd.projectcalico.org --timeout=60s
+    kubectl apply -f "$here/calico-ipam.yaml"
+fi
 kubectl -n 2k8s-edge patch configmap node-settings --type merge \
-    -p "$(kubectl create configmap x --from-file=offline-writes=deploy/node/offline-writes.yaml --dry-run=client -o json | jq '{data}')"
-has_presets() { on_edge cat /opt/2k8s-edge/etc/offline-writes.yaml | cmp - deploy/node/offline-writes.yaml; }
-wait_for 360 has_presets
+    -p "$(kubectl create configmap x --from-file=offline-writes="$work/offline-writes.yaml" --dry-run=client -o json | jq '{data}')"
+has_presets() { on_edge cat /opt/2k8s-edge/etc/offline-writes.yaml | cmp - "$work/offline-writes.yaml"; }
+wait_for 360 every_edge has_presets
 # shellcheck disable=SC2016 # for the shell there
-wait_for 180 on_edge sh -c '[ "$(stat -c %Y "/proc/$(systemctl show -P MainPID 2k8s-kube-api)")" -ge "$(stat -c %Y /opt/2k8s-edge/etc/offline-writes.yaml)" ]'
+wait_for 180 every_edge on_edge sh -c '[ "$(stat -c %Y "/proc/$(systemctl show -P MainPID 2k8s-kube-api)")" -ge "$(stat -c %Y /opt/2k8s-edge/etc/offline-writes.yaml)" ]'
 kubectl -n kube-system delete daemonset/cni-edge
-kubectl apply -f "$here/calico.yaml"
+kubectl apply -f "$work/calico-edge.yaml"
 kubectl -n kube-system rollout status daemonset/calico-edge --timeout=300s
 kubectl delete pod -l app=test
 
-kubectl apply -f "$here/workload.yaml"
+kubectl apply -f "$work/workload.yaml"
 kubectl wait --for=condition=Ready pod -l app=test --timeout=180s
 wait_for 120 get_web
 [ -n "$(kubectl get pod web -o 'jsonpath={.metadata.annotations.cni\.projectcalico\.org/podIP}')" ] || fail "web is not on Calico's network"
 uids=$(pod_uids)
+if [ "$with" = calico-ipam ]; then
+    # shellcheck source=/dev/null
+    . "$here/calico-ipam.sh"
+    exit
+fi
 calico_ready() { on_edge crictl exec "$(container calico-node)" calico component node health --felix-ready; }
 # node_has <text>: calico-node has told the core of an interface like that.
 node_has() { kubectl get node edge-1 -o 'jsonpath={.metadata.annotations.projectcalico\.org/Interfaces}' | grep "$1"; }
@@ -68,7 +94,7 @@ connected
 forgotten() { ! node_has gone-later && node_has eth0; }
 wait_for 180 forgotten
 kubectl delete pod -l app=test --timeout=120s
-kubectl apply -f "$here/workload.yaml"
+kubectl apply -f "$work/workload.yaml"
 kubectl wait --for=condition=Ready pod -l app=test --timeout=180s
 wait_for 120 get_web
 echo "=== passed: Calico"

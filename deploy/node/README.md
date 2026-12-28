@@ -91,11 +91,51 @@ kubectl -n 2k8s-edge patch configmap node-settings --type merge \
 It has the preset `calico`: the annotations that Calico writes to the node and its pods. While the core is out of reach,
 `2k8s-kube-api` answers writes of nothing but these as done, though nobody gets them. The spec says
 [why that is safe](../../openspec/specs/2k8s-edge/offline-writes/spec.md#the-calico-preset). Pods need addresses from the
-node's podCIDR (`host-local` with `usePodCidr`), and calico-node must not use Typha.
+node's podCIDR (`host-local` with `usePodCidr`) or [the preset `calico-ipam`](#writes-that-are-kept-and-delivered-later), and calico-node must not use Typha.
 
 For another component add a preset of your own to the file, and its name to `enabled`; this needs no new version. **An annotation
 is safe there only if its writer repeats the write until the core has it, or if nobody needs the value. Any other is lost:**
 nobody notices, and the writer believes that it is done.
+
+### Writes that are kept and delivered later
+
+A preset can also name resources in `localWrites`. Offline writes of the node's own objects then succeed, are on the node's disk, are shown to
+the clients there, and go to the core after the reconnect. The preset `calico-ipam` is of this kind: with it, pods get addresses
+of Calico's own IPAM during an outage. It is not enabled, because it needs one block per node in the whole cluster:
+[its setup](../../openspec/changes/2k8s-kube-api-local-writes/specs/2k8s-edge/local-writes/spec.md#setup-for-calico). Leave `calico` enabled beside it.
+
+```yaml
+enabled: [my-operator]
+presets:
+  my-operator:
+    localWrites:
+      - resource: nodestates.example.com # a custom resource, as <plural>.<group>
+        verbs: [update] # create, update (also patches), delete
+        owned: {field: spec.nodeName, value: "{node}"} # or {createdHere: true}
+        ifLost: restart the agent on the node # optional: what the condition below advises
+```
+
+- **When a resource is safe there:** nobody else needs the write before the reconnect, **and** whatever others change in the object meanwhile may be
+  overwritten. `2k8s-kube-api` cannot check that. A Lease of a leader election is not safe: another replica takes the lead meanwhile, and both
+  would lead. Secrets and resources of built-in APIs are refused.
+- **`createdHere`** is for objects whose names no other node uses: a get of an unknown one gets `404` offline.
+- **After an outage the node's content counts,** also for objects that were only changed on the core. Nothing is written if the core's object is gone, is
+  another one, or is no longer the node's.
+- **With the writer's credentials:** a client whose write of the resource the apiserver has never accepted gets `503` offline. After a restart of
+  `2k8s-kube-api` the delivery waits for the writer's next request.
+- **All nodes first need a version that knows `localWrites`.** An older one refuses the whole file, keeps the one it has, and says so in `EdgeSoftwareCurrent`.
+- The records are in `/var/lib/2k8s-kube-api/local-writes.db`. Do not delete it: it is the only place that has them. A lost one is reported, and
+  such writes get `503` offline until you clear that.
+
+What could not be delivered is in the Node's condition `EdgeLocalWritesDelivered`, which is `False` then and says what to do; so is what waits longer than 5 minutes
+with the tunnel up. Once it is done, clear it with the command that the condition has:
+
+```sh
+kubectl annotate --overwrite node <name> edge.2you.io/local-writes-cleared=<number>
+```
+
+The object itself is in the log of `2k8s-kube-api`, once. The metrics `edge_kube_api_local_writes_undelivered` and
+`edge_kube_api_local_writes_set_aside` count both, by `resource`. A node that never had such a case has no condition.
 
 ## Another hub address, signer, mirror or CA
 

@@ -1,0 +1,14 @@
+# What calico-ipam needs on the edge, before the first pods. See openspec/specs/2k8s-edge/local-writes/spec.md.
+apiVersion: crd.projectcalico.org/v1
+kind: IPAMConfig
+metadata:
+  name: default
+spec: {strictAffinity: true, autoAllocateBlocks: true, maxBlocksPerHost: 1}
+---
+apiVersion: crd.projectcalico.org/v1
+kind: KubeControllersConfiguration
+metadata:
+  name: default
+spec:
+  controllers:
+    node: {leakGracePeriod: 1m} # 15 minutes else, which is long for a test
