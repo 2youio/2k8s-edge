@@ -6,6 +6,34 @@ Some components, such as Calico, write to the API when they start, and fail with
 them starts again during an outage: which writes `2k8s-kube-api` answers as done though it does not deliver them, and
 how that is configured. All other writes are refused, see `2k8s-edge/disconnected-operation`.
 
+## Why not all writes are answered as done
+
+`200` says that the core has the write: its client goes on, and does not repeat it. If it never gets there, nothing fails
+on the node, and no log tells. What would break if every write got `200` offline:
+
+| Write | What the client then does | What breaks |
+|---|---|---|
+| Felix's WireGuard key, `projectcalico.org/WireguardPublicKey` and `WireguardPublicKeyV6` | has published its new key, and does not write it again | the node's encrypted traffic with other nodes, also after the reconnect |
+| Calico's own IPAM: an address is taken from a block | gives the address to a pod | the block still has it as free, so the next pod can get the same address |
+| Leader election: a Lease is renewed | goes on as the leader | the Lease expires on the core, and another replica leads too: two at a time |
+| Create or update of an object, such as an application's own state | takes it as stored | it is lost. Read again, the object is missing or old; a controller that waits for its write to show repeats it without end |
+| Delete | takes the object as gone, and cleans up after it | the object is still there after the reconnect, with nothing behind it |
+| A write that the apiserver would refuse: no right to it, invalid, or made from an old version | goes on | the refusal is never heard. Only the apiserver has the rules, the webhooks and the present version |
+| A create whose answer is the point: a token, a certificate, a review of rights | uses the answer | there is none to give: only the core can sign or decide |
+
+With `503` each of them knows that the write is not done, and can repeat it, wait or step down.
+
+**Felix's key in detail,** checked against the source of Calico v3.33, for clusters with WireGuard on:
+
+1. The node reboots during an outage. The WireGuard device is gone, and the private key with it, so Felix makes a new pair.
+2. Felix writes the public key to the Node. After an error it tries again every 2 to 4 seconds; after a `200` it drops the key from what it has to write.
+3. After the reconnect the core has the key of before the reboot, and so have all other nodes. They cannot exchange encrypted
+   traffic with this one until Felix writes its key again, such as after its next restart.
+
+calico-node's addresses and interfaces, which are in the preset, are not like that: it compares them with the Node every minute.
+
+So a write is answered as done only if somebody has checked that its loss does no harm, and named its annotations in a preset.
+
 ## The calico preset
 
 The sample config, `deploy/node/offline-writes.yaml`, has the preset `calico`, checked against the source of Calico v3.33:
@@ -20,7 +48,7 @@ The sample config, `deploy/node/offline-writes.yaml`, has the preset `calico`, c
 | `projectcalico.org/Interfaces` | the Node | the same | the same | the same |
 
 - **Not in it:** `projectcalico.org/WireguardPublicKey` and `WireguardPublicKeyV6`. Felix writes a new key until it is told
-  that it is written, and then not again: the core would keep the old key, and other nodes could not reach this one.
+  that it is written, and then not again, [as above](#why-not-all-writes-are-answered-as-done).
 - **What stays behind:** the core keeps the `containerID` of before the outage until the pod's network is set up or taken
   away again. If the pod is deleted before that, Calico may keep its endpoint until the pod has ended, and not longer.
 - **What it needs:** pods with addresses from the node's podCIDR (`host-local` with `usePodCidr`), as Calico's own IPAM

@@ -153,7 +153,7 @@ is not stored, shown to anyone or sent later.
   [why it is safe](openspec/specs/2k8s-edge/offline-writes/spec.md#the-calico-preset).
 - **Your own:** add a preset to the config and enable it, beside others if you like. It needs no new version of 2k8s-edge.
 - **Only for some annotations:** the component must repeat the write until the core has it, or nobody may need the value. Any other
-  value is lost, and nobody notices.
+  value is lost, and nobody notices: [what would break](openspec/specs/2k8s-edge/offline-writes/spec.md#why-not-all-writes-are-answered-as-done).
 
 ## Compared with KubeEdge and OpenYurt
 
