@@ -227,7 +227,7 @@ kubectl apply -f - <<END
 apiVersion: crd.projectcalico.org/v1
 kind: IPPool
 metadata: {name: second}
-spec: {cidr: 10.51.0.0/24, blockSize: 29, vxlanMode: Always, natOutgoing: true, nodeSelector: "!all()"}
+spec: {cidr: 10.51.0.0/24, blockSize: 29, vxlanMode: Always, natOutgoing: true, assignmentMode: Manual} # only for pods that name it
 END
 grace() {
     kubectl patch kubecontrollersconfigurations.crd.projectcalico.org default --type merge \
