@@ -12,30 +12,41 @@
 
 ## 2. Config
 
-- [ ] 2.1 `localWrites` in a preset: parse, check the resource, verbs and rule; refuse core resources, Secrets, and two presets with one resource
-- [ ] 2.2 The preset `calico-ipam` in `deploy/node/offline-writes.yaml`, not enabled; README: when a resource is safe there
+- [x] 2.1 `localWrites` in a preset: parse, check the resource, verbs and rule; refuse core resources, Secrets, and two presets with one resource.
+  Seen: `TestLocalWrites` in `offlinewrites`, with each refusal
+- [x] 2.2 The preset `calico-ipam` in `deploy/node/offline-writes.yaml`, not enabled; README: when a resource is safe there.
+  Seen: `TestSample` parses the file as shipped
 
 ## 3. Record
 
-- [ ] 3.1 The newest version of each owned object, from every answer, writes included, stored before the client is answered
-- [ ] 3.2 Names created here; `404` for others offline
-- [ ] 3.3 Offline create, update, patch and delete with the apiserver's checks; synced before the answer
-- [ ] 3.4 Gets and lists show the records; versions from 2^63 up get `409` online
+- [x] 3.1 The newest version of each owned object, from every answer, writes included, stored before the client is answered.
+  Seen: `TestLocalWritesOnline`, `TestLocalWritesSeen`, `TestLocalWritesOvertaken`
+- [x] 3.2 Names created here; `404` for others offline.
+  Seen: `TestLocalWritesOffline`, `TestLocalWritesUnknown` (no version known)
+- [x] 3.3 Offline create, update, patch and delete with the apiserver's checks; synced before the answer.
+  Seen: `TestLocalWritesOffline`, `TestLocalWritesRefused`
+- [x] 3.4 Gets and lists show the records; versions from 2^63 up get `409` online.
+  Seen: `TestLocalWritesLists`, `TestLocalVersionsAreRefused`
 
 ## 4. Delivery
 
-- [ ] 4.1 Deliver with the writer's credentials, wait for them after a restart; an object stays local until it is delivered
-- [ ] 4.2 Conflicts: set aside, the Node condition, metrics, how to clear them
-- [ ] 4.3 A damaged or lost record file
-- [ ] 4.4 Compare all objects after an outage and at a start, not only those written
+- [x] 4.1 Deliver with the writer's credentials, wait for them after a restart; an object stays local until it is delivered.
+  Seen: `TestLocalWritesLostAnswers`, `TestLocalWritesDuringDelivery`, `TestLocalWritesRecreated`
+- [x] 4.2 Conflicts: set aside, the Node condition, metrics, how to clear them.
+  Seen: `TestLocalWritesConflicts`, `TestLocalWritesWriterForbidden`
+- [x] 4.3 A damaged or lost record file.
+  Seen: `TestLocalWritesFileLost`; for `cache.db` lost, damaged, or used by an older version: `TestLocalWritesBypassed`
+- [x] 4.4 Compare all objects after an outage and at a start, not only those written.
+  Seen: `TestLocalWritesUnverified`, `TestLocalWritesGoneFromList`
 
 ## 5. Tests
 
-- [ ] 5.1 Unit tests for each scenario
+- [x] 5.1 Unit tests for each scenario.
+  Seen: they pass, with `-race`
 - [ ] 5.2 Random starts, stops, crashes and connection losses against a real apiserver: no address twice, and the core equals the node at the end
 - [ ] 5.3 `tests/cluster/run.sh --with calico-ipam`, two edge nodes: a reboot offline, new sandboxes, reconnect; a Node deleted during the outage
 
 ## 6. Docs
 
 - [ ] 6.1 At archiving, see that "Use case" and "Setup" are in the main spec, under its purpose
-- [ ] 6.2 `docs/requirements.md`, `deploy/node/README.md`, the comparison in the README, `openspec/reference/calico/README.md`
+- [x] 6.2 `docs/requirements.md`, `deploy/node/README.md`, the comparison in the README, `openspec/reference/calico/README.md`
