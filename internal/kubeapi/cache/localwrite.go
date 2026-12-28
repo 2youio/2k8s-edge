@@ -144,7 +144,7 @@ func (l *localWrites) write(w *localWrite) (runtime.Object, error) {
 		return nil, l.refused("it is not of one whole object")
 	case !l.writers[writerKey(gr, w.id)]:
 		l.asking[gr] = w.id
-		return nil, l.refused("the apiserver has not yet accepted one of this client")
+		return nil, l.refused("the apiserver has not accepted the last one of this client")
 	case otherParams(w.URL.Query()):
 		return nil, l.refused("it has parameters that only the apiserver can heed")
 	case slices.ContainsFunc(slices.Collect(maps.Values(l.aside)), SetAside.All):

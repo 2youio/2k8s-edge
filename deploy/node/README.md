@@ -123,7 +123,7 @@ presets:
 - **After an outage the node's content counts,** also for objects that were only changed on the core. Nothing is written if the core's object is gone, is
   another one, or is no longer the node's.
 - **With the writer's credentials:** a client whose write of the resource the apiserver has never accepted gets `503` offline. After a restart of
-  `2k8s-kube-api` the delivery waits for the next request of the writer, or of another client that writes the resource.
+  `2k8s-kube-api` the delivery waits for the next request of the writer, or of another client that writes the resource: such clients must be trusted alike.
 - **All nodes first need a version that knows `localWrites`.** An older one refuses the whole file, keeps the one it has, and says so in `EdgeSoftwareCurrent`.
 - The records are in `/var/lib/2k8s-kube-api/local-writes.db`. Do not delete it: it is the only place that has them. If one is lost while something was undelivered, that is
   reported, and such writes get `503` offline until you clear it.

@@ -89,8 +89,8 @@ next garbage collection [v: source].
 
 ## L5 — With the writer's credentials
 
-Neither `2k8s-kube-api` nor `2k8s-hub` gets rights to these objects (D2, D5): the node delivers with the writer's own token, or, if that is not valid or gets a `403`, with
-one of another client on the node that writes the resource. Tokens are kept in
+Neither `2k8s-kube-api` nor `2k8s-hub` gets rights to these objects (D2, D5): the node delivers with the writer's own token, or, if it has none that is valid, with one of another
+client on the node that writes the resource: so those that write one resource must be trusted alike. After a `403` no other is tried. Tokens are kept in
 memory only, so after a restart, or if the token has expired, the node waits for the next request of one of them. calico-node makes some
 every minute [v: source, `startup.go`, `MonitorIPAddressSubnets`]. The audit log shows whose token it was.
 

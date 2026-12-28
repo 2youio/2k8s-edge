@@ -428,7 +428,7 @@ func (l *localWrites) set(key keptKey, next *kept, written bool) {
 	}
 	for f := range l.flights {
 		if f.rule.GroupResource() == key.GroupResource {
-			f.changed[key] = f.changed[key] || written
+			f.changed[key] = written || next != nil && f.changed[key]
 		}
 	}
 }

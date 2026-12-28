@@ -102,14 +102,16 @@ func (l *localWrites) deliver(ctx context.Context, key keptKey) error {
 			l.mu.Unlock()
 			return nil
 		}
-		creds := l.credentials(k)
+		cl := l.credential(k)
 		l.mu.Unlock()
-		done, err := false, errNoCredential
-		for _, cl := range creds {
-			if done, err = l.try(ctx, cl, k); !apierrors.IsForbidden(err) {
-				break // else another client may
-			}
+		if cl == nil {
+			return errNoCredential
 		}
+		core, err := l.send(ctx, cl, http.MethodGet, k.selector(), nil)
+		if err != nil && !missing(k.selector(), err) {
+			return err
+		}
+		done, err := l.step(ctx, cl, k, core)
 		if done || err != nil {
 			return err
 		}
@@ -117,23 +119,15 @@ func (l *localWrites) deliver(ctx context.Context, key keptKey) error {
 	return errors.New("the object keeps changing")
 }
 
-// try does the next thing for k with cl's credentials.
-func (l *localWrites) try(ctx context.Context, cl *client, k *kept) (done bool, err error) {
-	core, err := l.send(ctx, cl, http.MethodGet, k.selector(), nil)
-	if err != nil && !missing(k.selector(), err) {
-		return false, err
-	}
-	return l.step(ctx, cl, k, core)
-}
-
-// credentials are those to deliver k with: its writer's, then those of others that may write such objects, or want to.
-func (l *localWrites) credentials(k *kept) (creds []*client) {
+// credential is the one to deliver k with: its writer's, else that of another client that may write such objects, or wants to.
+// After a 403 no other is tried: it may be of this writer or this content.
+func (l *localWrites) credential(k *kept) *client {
 	for _, id := range append(l.mayWrite(k), l.asking[k.Resource]) {
-		if cl := l.c.credential(id); cl != nil && !slices.ContainsFunc(creds, cl.same) {
-			creds = append(creds, cl)
+		if cl := l.c.credential(id); cl != nil {
+			return cl
 		}
 	}
-	return creds
+	return nil
 }
 
 // step does the next thing for k, given the core's object, nil if there is none.

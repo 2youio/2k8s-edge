@@ -834,7 +834,7 @@ func TestLocalWritesGoneFromList(t *testing.T) {
 	}
 }
 
-// The writer has lost its right: another client delivers.
+// The writer has lost its right: nobody else's is used in its place.
 func TestLocalWritesWriterForbidden(t *testing.T) {
 	e := newLocalEnv(t)
 	w := e.ready()
@@ -844,7 +844,15 @@ func TestLocalWritesWriterForbidden(t *testing.T) {
 	w = e.send(200, e.tok, http.MethodPut, widgets+"/w1", use(w, "2"))
 	e.api.denyFor(userA, "update", "example.com/v1/widgets")
 	e.tun.set(false)
-	waitFor(t, 10*time.Second, "the delivery", func() bool { return used(e.core("widgets", "w1")) == used(w) })
+	e.send(200, other, http.MethodGet, widgets+"/w1", nil)
+	waitFor(t, 5*time.Second, "what waits", func() bool {
+		_, waiting := e.cache.LocalWrites(time.Now())
+		return len(waiting) == 1 && strings.Contains(waiting[0].Why, "forbidden")
+	})
+	time.Sleep(100 * time.Millisecond)
+	if used(e.core("widgets", "w1")) == used(w) {
+		t.Error("delivered with another client's right")
+	}
 }
 
 // The preset is taken away while something is undelivered.
