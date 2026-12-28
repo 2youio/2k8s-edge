@@ -42,11 +42,12 @@ The sample config, `deploy/node/offline-writes.yaml`, has the preset `calico`, c
 |---|---|---|---|---|
 | `cni.projectcalico.org/podIP` | a pod | the CNI plugin, whenever a pod gets a network or loses it | the pod does not start | Calico prefers the address in the pod's status, which the kubelet reports |
 | `cni.projectcalico.org/podIPs` | a pod | the same | the same | the same |
-| `cni.projectcalico.org/containerID` | a pod | the same | the same | the plugin uses it only to leave alone the annotations of a newer sandbox |
+| `cni.projectcalico.org/containerID` | a pod | the same | the same | the plugin uses it only to leave alone the annotations of a newer sandbox, and the garbage collection of `calico-ipam` only while the pod's status has no address |
 | `projectcalico.org/IPv4Address` | the Node | calico-node, when it starts and when it changes | calico-node exits | calico-node compares it with the Node every minute, and writes it again |
 | `projectcalico.org/IPv6Address` | the Node | the same | the same | the same |
 | `projectcalico.org/Interfaces` | the Node | the same | the same | the same |
 
+- **In detail:** who reads each of them, and what they get, is in the [Calico reference](../../../reference/calico/README.md#why-ignored-writes-are-safe).
 - **Not in it:** `projectcalico.org/WireguardPublicKey` and `WireguardPublicKeyV6`. Felix writes a new key until it is told
   that it is written, and then not again, [as above](#why-not-all-writes-are-answered-as-done).
 - **What stays behind:** the core keeps the `containerID` of before the outage until the pod's network is set up or taken
