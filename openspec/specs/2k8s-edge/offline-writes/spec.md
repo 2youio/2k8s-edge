@@ -80,7 +80,7 @@ if each operation adds, replaces or removes annotations.
 
 ### Requirement: Any other write is refused as a whole
 A write that changes anything else besides, or has a field that `2k8s-kube-api` does not know, SHALL get `503`, and so SHALL one of another Node, of a pod of another node,
-or of an object that the client has not read before.
+or of an object that the client has not read before. Only what `2k8s-edge/local-writes` keeps is answered otherwise.
 
 #### Scenario: Another change in the same write
 - **WHEN** a patch sets an annotation of an enabled preset, and a label
@@ -99,8 +99,8 @@ only the apiserver knows. The kubelet SHALL get `503`.
 - **THEN** it is answered as if done, and nothing changes for anyone
 
 ### Requirement: Presets are configured
-The config SHALL define any number of presets by name, each with its annotations of pods and of the node, and SHALL name
-those that are enabled. `2k8s-kube-api` SHALL have no preset built in, so that a new one needs no new version. Without a
+The config SHALL define any number of presets by name, each with any of these: annotations of pods and of the node, `localWrites`, the resources whose writes are kept, and `refreshLists`, those whose
+lists are read again after a client's own write (both `2k8s-edge/local-writes`). It SHALL name those that are enabled. `2k8s-kube-api` SHALL have no preset built in, so that a new one needs no new version. Without a
 config no write SHALL be answered as done.
 
 ```yaml

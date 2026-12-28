@@ -6,7 +6,7 @@ Calico is optional: 2k8s-edge works without it ([`any-cluster`](../../specs/2k8s
 
 [offline]: ../../specs/2k8s-edge/disconnected-operation/spec.md
 [writes]: ../../specs/2k8s-edge/offline-writes/spec.md
-[local]: ../../changes/2k8s-kube-api-local-writes/specs/2k8s-edge/local-writes/spec.md
+[local]: ../../specs/2k8s-edge/local-writes/spec.md
 
 ## A node starts again during an outage
 
@@ -21,7 +21,7 @@ calico-node and the CNI plugin do more with the API when they start than when th
 | 5 | calico-node writes the node's addresses and interfaces to the Node's annotations | the same; calico-node writes them again after the reconnect | [`offline-writes`: The calico preset][writes] | built, tested |
 | 6 | Felix writes a new WireGuard key | `503`, so that Felix repeats it until the core has it. Encrypted traffic with other nodes waits for that | [`offline-writes`: Why not all writes are answered as done][writes] | built |
 | 7 | pods with `host-local` get addresses of the node's podCIDR | needs no write | [`disconnected-operation`: A node restarts without the core][offline] | built, tested |
-| 8 | pods with `calico-ipam` get addresses of the node's block, by writes to the API | kept on the node, shown and delivered later, with the preset `calico-ipam` | [`local-writes`][local], [design](../../changes/2k8s-kube-api-local-writes/design.md) | built, tested. Without the preset no new sandbox starts offline |
+| 8 | pods with `calico-ipam` get addresses of the node's block, by writes to the API | kept on the node, shown and delivered later, with the preset `calico-ipam` | [`local-writes`][local], [design](../../changes/archive/2026-12-28-2k8s-kube-api-local-writes/design.md) | built, tested. Without the preset no new sandbox starts offline |
 | 8a | the CNI plugin finds the node's blocks by a list of `BlockAffinity` objects at each start of a pod | it gets the last list stored. With `refreshLists` in the preset `calico-ipam` that one has a block claimed just before the outage. A claim itself gets `503` | [`local-writes`: A client's lists have what it has written][local] | built, tested |
 | 9 | calico-node and the CNI plugin need a token | the kubelet mounts the last one again; its default lifetime is a year. Calico's own `install-cni` and token refresher ask for one of 24 hours instead, which nobody can give or renew offline: see the setup | [`disconnected-operation`: The kubelet gets the last issued token offline][offline] | built, tested with the setup below |
 

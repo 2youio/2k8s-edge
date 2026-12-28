@@ -207,7 +207,7 @@ What it does for that:
 - **Services follow** the pods that restart offline: the node's clients are shown the addresses that the kubelet could not
   report. Other nodes, also of the same site, learn them only from the core (S7, O4).
 - **Writes** are refused offline (`503`), and none is queued, except those of a node's own objects that a preset names: they are kept and delivered later
-  ([`local-writes`](../../changes/2k8s-kube-api-local-writes/), S16). An object that the client knows exists cannot be created again
+  ([`local-writes`](../../changes/archive/2026-12-28-2k8s-kube-api-local-writes/), S16). An object that the client knows exists cannot be created again
   (`409`), and with the preset `calico` what Calico notes of a node's and its pods' addresses is answered as if done, for it to start. All Calico cases: [reference](../calico/README.md).
 - **Images:** a pod restarted offline needs its image in containerd. One with `imagePullPolicy: Always` cannot restart
   offline: a limit (Q8).
@@ -459,7 +459,7 @@ in-cluster config, are part of what a conformant cluster does.
 | S13 | Kubernetes conformance tests on edge nodes: runner, explained exceptions, comparison with core and KubeEdge nodes | R3, R9 | none for the runner; S2, S3, S5, S6 for a run | [`2k8s-edge-conformance`](../../changes/archive/2026-12-23-2k8s-edge-conformance/) |
 | S14 | Any conformant cluster: one manifest, kubelet access without apiserver flags, install with kubectl, tests on kubeadm, k3s and MicroK8s | R14 | S2, S3 | archived: [`2k8s-edge-any-cluster`](../../changes/archive/2026-12-22-2k8s-edge-any-cluster/), spec [`any-cluster`](../../specs/2k8s-edge/any-cluster/spec.md) |
 | S15 | The apiserver reaches pods on edge nodes; edge pods reach `kubernetes.default` | R3, R14, R16 | S3, S6, S14 | [`2k8s-edge-pod-access`](../../changes/archive/2026-12-23-2k8s-edge-pod-access/) |
-| S16 | Writes of a node's own objects kept offline and delivered later, by configured presets; Calico's IPAM is the first | R7 | S7 | [`2k8s-kube-api-local-writes`](../../changes/2k8s-kube-api-local-writes/) |
+| S16 | Writes of a node's own objects kept offline and delivered later, by configured presets; Calico's IPAM is the first | R7 | S7 | [`2k8s-kube-api-local-writes`](../../changes/archive/2026-12-28-2k8s-kube-api-local-writes/) |
 
 ### State
 

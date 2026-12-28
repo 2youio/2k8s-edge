@@ -52,5 +52,5 @@
 
 ## 6. Docs
 
-- [ ] 6.1 At archiving, see that "Use case" and "Setup" are in the main spec, under its purpose
+- [x] 6.1 At archiving, see that "Use case" and "Setup" are in the main spec, under its purpose
 - [x] 6.2 `docs/requirements.md`, `deploy/node/README.md`, the comparison in the README, `openspec/reference/calico/README.md`
