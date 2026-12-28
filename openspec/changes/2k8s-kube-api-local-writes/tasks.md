@@ -45,8 +45,10 @@
 
 - [x] 5.1 Unit tests for each scenario.
   Seen: they pass, with `-race`
-- [ ] 5.2 Random starts, stops, crashes and connection losses against a real apiserver: no address twice, and the core equals the node at the end
-- [ ] 5.3 `tests/cluster/run.sh --with calico-ipam`, two edge nodes: a reboot offline, new sandboxes, reconnect; a Node deleted during the outage
+- [x] 5.2 Random starts, stops, crashes and connection losses against a real apiserver: no address twice, and the core equals the node at the end
+  Seen: `TestLocalWritesAtRandom` with `-race`, 4 runs of 100 s: 14,796 sandboxes started, 485 outages, 405 crashes
+- [x] 5.3 `tests/cluster/run.sh --with calico-ipam`, two edge nodes: a reboot offline, new sandboxes, reconnect; a Node deleted during the outage
+  Seen: it passes on kind 1.37 in 36 minutes, also with an outage right after a block was claimed. `--with calico` and the plain test pass too
 
 ## 6. Docs
 
