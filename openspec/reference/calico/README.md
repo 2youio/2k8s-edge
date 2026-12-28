@@ -1,7 +1,7 @@
 # Calico on edge nodes: use cases
 
 Every case in which Calico needs something of 2k8s-edge, and the spec that has it. This page is an index: the specs count.
-Checked against the source of Calico v3.33 and, where the table says so, in `tests/cluster/run.sh --with calico`, which CI does not run.
+Checked against the source of Calico v3.33 and, where the table says so, in `tests/cluster/run.sh --with calico`, which CI runs.
 Calico is optional: 2k8s-edge works without it ([`any-cluster`](../../specs/2k8s-edge/any-cluster/spec.md)).
 
 [offline]: ../../specs/2k8s-edge/disconnected-operation/spec.md
