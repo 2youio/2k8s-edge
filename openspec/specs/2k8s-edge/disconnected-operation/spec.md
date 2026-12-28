@@ -20,7 +20,25 @@ not in the cache, stops it. Checked against the source of Calico v3.33:
 - **Why not `404` for all that is not in the cache:** the object may exist, and the node may only never have asked for it. calico-node
   would then go on as if it did not. So only what the apiserver itself has said is repeated, and only to the identity it said it to.
 - **What it needs:** calico-node has started once through the node's `2k8s-kube-api` while the node was connected.
-- **It is not enough alone:** calico-node also writes when it starts, see `2k8s-edge/offline-writes`.
+- **It is not enough alone:** calico-node also creates objects, as follows, and writes annotations, see `2k8s-edge/offline-writes`.
+
+## Why a create is answered with 409: Calico
+
+calico-node makes sure of its defaults whenever it starts. For most it asks first, and the cache answers. Its Tiers it creates
+without asking, and relies on the apiserver's `409 AlreadyExists`. Checked against the source of Calico v3.33:
+
+| calico-node creates | When | Offline it gets | With `503` |
+|---|---|---|---|
+| the Tiers `default`, `kube-admin` and `kube-baseline` | whenever it starts, without a get before | `409`, and goes on | it exits, and pods on the pod network get no address |
+| ClusterInformation, IPPools, and the default FelixConfiguration, BGPConfiguration and IPAMConfiguration | only if a get says that there is none | no create: the get is answered from the cache | |
+
+- **Why that is safe:** `409` changes nothing, and the client gets it only for an object that a get of its own would show it. If the
+  object has been deleted on the core during the outage, the client learns that after the reconnect, as with all that the cache answers.
+- **Why not `409` for every create:** the object may not exist, and the client would believe that it does. It gets `503`.
+- **An object that calico-node created itself,** such as the IPAMConfiguration at its first start in a cluster, is kept from the
+  answer to the create. Else the `404` to the get before would be repeated, and calico-node would create it again, and exit.
+- **What it needs:** calico-node has read the Tiers through the node's `2k8s-kube-api` while the node was connected. Felix does,
+  where it does not use Typha.
 
 ## Requirements
 
@@ -212,7 +230,7 @@ by the same identity would be answered with that object, and as any other write 
 `503` for either.
 
 #### Scenario: calico-node's Tiers
-- **WHEN** calico-node, which creates its default Tiers whenever it starts and exits at any other error, starts while the tunnel is down
+- **WHEN** calico-node, which creates its default Tiers whenever it starts and exits if it gets `503`, starts while the tunnel is down
 - **THEN** it hears that they exist, and starts, if it has read them before, as Felix does where it does not use Typha
 
 #### Scenario: Deleted by the client

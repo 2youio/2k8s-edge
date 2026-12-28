@@ -26,6 +26,8 @@ The sample config, `deploy/node/offline-writes.yaml`, has the preset `calico`, c
 - **What it needs:** pods with addresses from the node's podCIDR (`host-local` with `usePodCidr`), as Calico's own IPAM
   writes more than annotations; and no Typha, as calico-node's Tiers must have been read through the node's
   `2k8s-kube-api`.
+- **Not enough alone:** calico-node also needs the `404` and the `409` of `2k8s-edge/disconnected-operation`, which has its case of
+  both. They need no config.
 
 ## Requirements
 
