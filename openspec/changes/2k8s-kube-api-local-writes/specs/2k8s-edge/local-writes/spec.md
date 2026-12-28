@@ -103,7 +103,8 @@ nodes' first pods:
    ```
 
    Where Calico keeps its data in `projectcalico.org/v3`, that is the group in the names.
-7. **Check** that each edge node has a confirmed `BlockAffinity`, one in each pool that its pods use, and has started a pod while connected.
+7. **Check** that each edge node has a confirmed `BlockAffinity`, one in each pool that its pods use, and has started another pod of that pool
+   since, while connected: Calico lists the node's blocks at each start of a pod, and offline gets the last such list.
 
 A node that has used `host-local` is drained first: its pods' addresses are in no block.
 

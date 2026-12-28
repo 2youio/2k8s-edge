@@ -254,10 +254,12 @@ second_empty() { [ -n "$(second_block)" ] && ! on_edge2 recorded | grep '^10[.]5
 has_second() { on_edge2 given | grep "^10[.]51[.].* $1\$"; }
 grace 720h
 allow first
-second_pod first
-kubectl wait --for=condition=Ready pod/first --timeout=120s
-kubectl delete pod first
-wait_for 60 second_empty
+for n in 1 2; do # the first claims the block, the second lists the node's blocks, for the cache
+    second_pod first
+    kubectl wait --for=condition=Ready pod/first --timeout=120s
+    kubectl delete pod first
+    wait_for 60 second_empty
+done
 block=$(second_block)
 second_pod second
 sleep 20 # the kubelet and the node's cache have it
