@@ -85,7 +85,8 @@ Needs a version of `2k8s-kube-api` with `localWrites` and `refreshLists` on all 
    ```
 
    It counts from when the block became empty, which may be before the outage [v]. Leaked addresses stay taken for as long, in the whole cluster. Not `0`: that turns their garbage
-   collection off. Or set `maxBlocksPerHost: 1` in the `IPAMConfig`: a node's only block is not taken, but core nodes get only one as well.
+   collection off. Or set `maxBlocksPerHost: 1` in the `IPAMConfig`: a node's only block is not taken. But core nodes get only one as well,
+   and with the default block size, 26, that is 64 addresses for a node: more pods wait in `ContainerCreating`. So only where all pools have blocks for all pods of a node.
 
 3. **A pool with `blockSize: 25`:** 128 addresses, for the kubelet's default of 110 pods and the node's tunnel address; the default, 26, has 64. Set it when the pool is made.
    A pool can be for one site, and a site can have several:
@@ -101,6 +102,9 @@ Needs a version of `2k8s-kube-api` with `localWrites` and `refreshLists` on all 
      natOutgoing: true
    ```
 
+   **How large:** a block per node, and some spare for nodes that take a second one, as when leaked addresses fill the first. A /20 has 32 blocks of this size, for about 25 nodes;
+   a /16 has 512.
+
 4. **The CNI config** has `"ipam": {"type": "calico-ipam"}`, and calico-node no `USE_POD_CIDR`.
 5. **Both presets:** `enabled: [calico, calico-ipam]`. `calico-ipam` is:
 
@@ -110,6 +114,7 @@ Needs a version of `2k8s-kube-api` with `localWrites` and `refreshLists` on all 
        - resource: ipamblocks.crd.projectcalico.org
          verbs: [update]
          owned: {field: spec.affinity, value: "host:{node}"}
+         ifLost: restart the node's pods that have addresses of this block
        - resource: ipamhandles.crd.projectcalico.org
          verbs: [create, update, delete]
          owned: {createdHere: true}
@@ -120,6 +125,15 @@ Needs a version of `2k8s-kube-api` with `localWrites` and `refreshLists` on all 
    `KubeControllersConfiguration`. Else kube-controllers wait for that DaemonSet, and free no leaked address until it is there [v].
 7. **Check** that each edge node has a confirmed `BlockAffinity`, one in each pool that its pods use: offline it cannot claim one. It knows a new block at once; only if the outage begins
    within the claim do new pods of that pool wait for the reconnect.
+
+**What new sandboxes get offline,** as after a reboot. The whole list is in [`local-writes`: Use case][local].
+
+| The node | New sandboxes |
+|---|---|
+| has a block with free addresses | start. The old sandbox of a pod frees its address first, also offline, so that repeated reboots do not fill the block [v] |
+| has only full blocks: more than 128 addresses in use, or leaked | wait for a free address or for the core |
+| has no block in the pool that the pod must use | wait for the core |
+| has sandboxes from before the presets were enabled | start, but the old addresses cannot be freed offline: each such pod takes a second one [i]. So drain the node before |
 
 ### With host-local
 
