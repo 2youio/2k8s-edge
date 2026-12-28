@@ -4,6 +4,24 @@
 
 What an edge node does, and does not do, without the core, and what ends its time offline.
 
+## Why a 404 is repeated: Calico
+
+When calico-node starts, it asks for things that most clusters do not have. Online the apiserver's `404` tells it to go on
+without them. After a reboot during an outage nothing on the node has them either, and a `503`, the answer for anything that is
+not in the cache, stops it. Checked against the source of Calico v3.33:
+
+| calico-node asks for | Who has it | What for | With `503` |
+|---|---|---|---|
+| ConfigMap `kube-system/kubeadm-config` | clusters made with kubeadm | the range of its default IP pool (`podSubnet`), and the type of the cluster | it exits, and pods on the pod network get no address |
+| ConfigMap `kube-system/full-cluster-state` | clusters made by Rancher | the type of the cluster | the same |
+| the list of `virtualmachineinstancemigrations` of `kubevirt.io` | clusters with KubeVirt | live migration of virtual machines | Felix waits for it, and calico-node does not get ready |
+
+- **Nearly every cluster is affected,** as it lacks at least one of the two ConfigMaps.
+- **Why not `404` for all that is not in the cache:** the object may exist, and the node may only never have asked for it. calico-node
+  would then go on as if it did not. So only what the apiserver itself has said is repeated, and only to the identity it said it to.
+- **What it needs:** calico-node has started once through the node's `2k8s-kube-api` while the node was connected.
+- **It is not enough alone:** calico-node also writes when it starts, see `2k8s-edge/offline-writes`.
+
 ## Requirements
 
 ### Requirement: Running workloads survive the loss of the core
@@ -76,7 +94,7 @@ get, list or watch of that identity has shown the object or a write of it may ha
 serve the API. It SHALL keep the 100 such answers per identity used last.
 
 #### Scenario: calico-node after a reboot during an outage
-- **WHEN** calico-node, which reads the ConfigMap `kubeadm-config` whenever it starts, has got `404` for it online, and its node reboots during an outage
+- **WHEN** calico-node, which reads the ConfigMaps `kubeadm-config` and `full-cluster-state` whenever it starts, has got `404` for one or both online, and its node reboots during an outage
 - **THEN** it gets `404` again and starts, and pods on the pod network get their addresses
 
 #### Scenario: The object is created later
