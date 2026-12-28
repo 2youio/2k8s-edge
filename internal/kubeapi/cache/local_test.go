@@ -799,6 +799,11 @@ func TestLocalWritesBypassed(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	movedAside := func(t *testing.T, path string) { // as crash does
+		if err := os.Rename(path, path+".damaged"); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for name, tc := range map[string]struct {
 		between  func(t *testing.T, path string)
 		bypassed bool
@@ -812,9 +817,12 @@ func TestLocalWritesBypassed(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, true},
-		"lost":           {func(t *testing.T, path string) { _ = os.Remove(path) }, true},
-		"damaged":        {damage, false},
-		"older, damaged": {func(t *testing.T, path string) { damage(t, path); olderVersion(t, path) }, true},
+		"lost":                              {func(t *testing.T, path string) { _ = os.Remove(path) }, true},
+		"damaged":                           {damage, false},
+		"damaged in use":                    {movedAside, false},
+		"damaged in use, then an older one": {func(t *testing.T, path string) { movedAside(t, path); olderVersion(t, path) }, true},
+		"older, damaged in use":             {func(t *testing.T, path string) { olderVersion(t, path); movedAside(t, path) }, true},
+		"older, damaged":                    {func(t *testing.T, path string) { damage(t, path); olderVersion(t, path) }, true},
 	} {
 		for _, crash := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s, crash %t", name, crash), func(t *testing.T) {
@@ -856,6 +864,28 @@ func TestLocalWritesBypassed(t *testing.T) {
 			})
 		}
 	}
+}
+
+// A damaged file of long ago says nothing of a cache that is lost later.
+func TestLocalWritesOldDamagedFile(t *testing.T) {
+	e := newLocalEnv(t)
+	e.ready()
+	e.tun.set(true)
+	e.send(201, e.tok, http.MethodPost, gadgets, gadget("g2"))
+	path := filepath.Join(e.dir, "cache.db")
+	e.stop()
+	if err := os.Rename(path, path+".damaged"); err != nil {
+		t.Fatal(err)
+	}
+	e.start()
+	e.aside(0)
+	e.stop()
+	olderVersion(t, path)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	e.start()
+	e.aside(1)
 }
 
 // A list tells that an object is gone, but not one of a part.

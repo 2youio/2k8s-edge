@@ -83,6 +83,8 @@ func (s *Store) update(fn func(*bolt.Tx) error) error {
 const (
 	stateStamp = "stamp"
 	stateEpoch = "epoch"
+	// statePrevious is the epoch of the damaged file that this one is in place of.
+	statePrevious = "previous-epoch"
 )
 
 func stamp(tx *bolt.Tx) error {
@@ -96,6 +98,16 @@ func epochAt(tx *bolt.Tx, id int) string {
 		return ""
 	}
 	return string(state.Get([]byte(stateEpoch)))
+}
+
+// newEpoch begins one. A fresh file is maybe in place of a damaged one, which this or an earlier start has moved aside.
+func newEpoch(tx *bolt.Tx, path string, fresh bool) error {
+	previous := ""
+	if fresh {
+		previous = epochOf(path + ".damaged")
+	}
+	state := tx.Bucket(bucketState)
+	return errors.Join(state.Put([]byte(stateEpoch), []byte(uuid.NewUUID())), state.Put([]byte(statePrevious), []byte(previous)))
 }
 
 // epochOf returns the epoch of a damaged file, "" if it cannot be told.
@@ -118,13 +130,16 @@ func epochOf(path string) (epoch string) {
 	return epoch
 }
 
-// epoch is a name for the time since when only versions that stamp have written the file.
-func (s *Store) epoch() (epoch string, err error) {
+// follows reports whether only versions that stamp have written the cache since its epoch was the given one, and
+// returns the present one.
+func (s *Store) follows(known string) (epoch string, ok bool, err error) {
 	err = s.view(func(tx *bolt.Tx) error {
-		epoch = string(tx.Bucket(bucketState).Get([]byte(stateEpoch)))
+		state := tx.Bucket(bucketState)
+		epoch = string(state.Get([]byte(stateEpoch)))
+		ok = known == epoch || known == string(state.Get([]byte(statePrevious)))
 		return nil
 	})
-	return epoch, err
+	return epoch, ok, err
 }
 
 func (s *Store) run(tx func(func(*bolt.Tx) error) error, fn func(*bolt.Tx) error) error {
@@ -188,8 +203,8 @@ var errDamaged = errors.New("damaged cache file")
 const fileMode = 0o600
 
 // openSound opens the file, creates its buckets and runs then, if there is one. After an unclean stop
-// it checks all of the file: bbolt panics on a bad page, or faults past its end. A new file goes on with epoch, if there is one.
-func openSound(path string, buckets [][]byte, then func(*bolt.Tx) error, epoch string) (db *bolt.DB, err error) {
+// it checks all of the file: bbolt panics on a bad page, or faults past its end.
+func openSound(path string, buckets [][]byte, then func(*bolt.Tx) error) (db *bolt.DB, err error) {
 	defer debug.SetPanicOnFault(debug.SetPanicOnFault(true))
 	var file *os.File
 	defer func() {
@@ -216,13 +231,14 @@ func openSound(path string, buckets [][]byte, then func(*bolt.Tx) error, epoch s
 	}
 	if err = db.View(func(tx *bolt.Tx) error { return check(tx, path) }); err == nil {
 		err = db.Update(func(tx *bolt.Tx) error {
+			first, _ := tx.Cursor().First()
 			for _, b := range buckets {
 				if _, err := tx.CreateBucketIfNotExists(b); err != nil {
 					return err
 				}
 			}
 			if epochAt(tx, tx.ID()-1) == "" {
-				if err := tx.Bucket(bucketState).Put([]byte(stateEpoch), []byte(cmp.Or(epoch, string(uuid.NewUUID())))); err != nil {
+				if err := newEpoch(tx, path, first == nil); err != nil {
 					return err
 				}
 			}
@@ -300,12 +316,11 @@ func OpenStore(path string) (*Store, error) {
 
 // openFile is openSound, with an empty file in place of a damaged one.
 func openFile(path string, buckets [][]byte, then func(*bolt.Tx) error, logf func(string, ...any)) (*Store, error) {
-	db, err := openSound(path, buckets, then, "")
+	db, err := openSound(path, buckets, then)
 	if errors.Is(err, errDamaged) {
 		logf("cache: %s: %v; starting empty", path, err)
-		epoch := epochOf(path)
 		if err = os.Rename(path, path+".damaged"); err == nil {
-			db, err = openSound(path, buckets, then, epoch)
+			db, err = openSound(path, buckets, then)
 		}
 	}
 	if err != nil {

@@ -48,8 +48,9 @@ with the core's, not only those written, and until then the object stays local. 
 A version of `2k8s-kube-api` without `localWrites` that ran in between, as after the rollback of a failed upgrade, may have let writes pass unseen. The bases would be old, and
 an address in use would be given again. So each transaction of `cache.db` puts its own ID in the file. If at an opening the last one's is not there, another version has written since, and an older
 one always does when it opens the file. The file then gets a new random **epoch**, in the same transaction as the next ID, so a crash cannot hide it. `local-writes.db` names the epoch that it goes with: with another, the bases are
-dropped, and what was not delivered is set aside [v: tests, with each kind of stop]. If `cache.db` is damaged, the epoch is taken from the damaged file, if that tells it. If not, or if the file is gone, nobody knows which version ran, and it counts as another epoch:
-better no pod starts than two with one address.
+dropped, and what was not delivered is set aside [v: tests, with each kind of stop]. A new `cache.db` in place of a damaged one, moved aside at an opening or in use,
+names the epoch of that file as its previous one, if that file tells it, and the node goes on. If not, or if the file is gone, nobody knows which version ran, and it counts as another epoch: offline no pod gets
+an address until the node has read the objects online. After that, addresses given in the outage are free on the core, until the pods are restarted as the condition says; an older version that ran leaves no better way.
 
 ## L3 — Offline: record, then answer
 

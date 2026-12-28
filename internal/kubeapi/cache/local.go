@@ -216,12 +216,12 @@ func (l *localWrites) load() error {
 	if err != nil {
 		return err
 	}
-	epoch, err := l.c.cfg.Store.epoch()
+	epoch, follows, err := l.c.cfg.Store.follows(known)
 	if err != nil {
 		return err
 	}
 	// Writes may have gone by unseen, by a version that knows nothing of this file.
-	bypassed := known != "" && known != epoch
+	bypassed := known != "" && !follows
 	if l.aside, err = l.readSetAside(); err != nil {
 		return err
 	}
