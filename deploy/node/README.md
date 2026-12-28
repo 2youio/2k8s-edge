@@ -123,10 +123,10 @@ presets:
 - **After an outage the node's content counts,** also for objects that were only changed on the core. Nothing is written if the core's object is gone, is
   another one, or is no longer the node's.
 - **With the writer's credentials:** a client whose write of the resource the apiserver has never accepted gets `503` offline. After a restart of
-  `2k8s-kube-api` the delivery waits for the writer's next request.
+  `2k8s-kube-api` the delivery waits for the next request of the writer, or of another client that writes the resource.
 - **All nodes first need a version that knows `localWrites`.** An older one refuses the whole file, keeps the one it has, and says so in `EdgeSoftwareCurrent`.
-- The records are in `/var/lib/2k8s-kube-api/local-writes.db`. Do not delete it: it is the only place that has them. A lost one is reported, and
-  such writes get `503` offline until you clear that.
+- The records are in `/var/lib/2k8s-kube-api/local-writes.db`. Do not delete it: it is the only place that has them. If one is lost while something was undelivered, that is
+  reported, and such writes get `503` offline until you clear it.
 
 What could not be delivered is in the Node's condition `EdgeLocalWritesDelivered`, which is `False` then and says what to do; so is what waits longer than 5 minutes
 with the tunnel up. Once it is done, clear it with the command that the condition has:

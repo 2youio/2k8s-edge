@@ -165,8 +165,8 @@ delivered. A get of a name that the node does not know SHALL get `404` if the re
 - **THEN** it gets `404`, creates the handle, and a get then shows it
 
 ### Requirement: Kept writes are delivered after the reconnect
-Once the tunnel is back, `2k8s-kube-api` SHALL write the last state of each object written offline to the apiserver, with the credentials of its writer, and SHALL
-wait for new ones if it has none that are valid. Until an object is delivered, it SHALL be read and written as offline. A write with a `resourceVersion` that was
+Once the tunnel is back, `2k8s-kube-api` SHALL write the last state of each object written offline to the apiserver, with the credentials of its writer, or of another client on the node that writes such objects,
+and SHALL wait for new ones if it has none that are valid. Until an object is delivered, it SHALL be read and written as offline. A write with a `resourceVersion` that was
 given offline SHALL get `409` afterwards.
 
 #### Scenario: Reconnect
@@ -219,7 +219,7 @@ administrator has cleared it. If all was delivered, it SHALL start afresh, and r
 - **THEN** new sandboxes wait instead of getting an address that may be in use
 
 #### Scenario: Another version in between
-- **WHEN** a version of `2k8s-kube-api` without `localWrites` ran online for more than a minute, and then one with them starts
+- **WHEN** a version of `2k8s-kube-api` without `localWrites` was online a minute after its start or at one of the full hours since, and then one with them starts
 - **THEN** it takes no object from its file as the newest version
 
 ### Requirement: Only a node's own resources belong in such a preset

@@ -59,16 +59,10 @@ func (l *localWrites) of(r *http.Request, cl *client) (*localWrite, bool) {
 func (c *Cache) serveLocalWrite(w http.ResponseWriter, cl *client, lw *localWrite) {
 	r := lw.Request
 	if lw.verb == offlinewrites.VerbCreate && lw.sel.Name == "" { // the name is only in the body
-		body, err := readBody(w, r, maxWrite)
-		if err != nil {
+		var err error
+		if lw.body, lw.sel.Name, err = peekName(w, r); err != nil {
 			writeStatus(w, r, err)
 			return
-		}
-		lw.body, r.Body = body, io.NopCloser(bytes.NewReader(body))
-		if obj, err := decode(body); err == nil {
-			if acc, err := meta.Accessor(obj); err == nil {
-				lw.sel.Name = acc.GetName()
-			}
 		}
 	}
 	f, off := c.local.passes(lw)
@@ -91,6 +85,20 @@ func (c *Cache) serveLocalWrite(w http.ResponseWriter, cl *client, lw *localWrit
 			writeStatus(w, r, err)
 		}
 	}
+}
+
+// peekName reads the name of the object in r's body, "" if it has none, and leaves the body to be read again.
+func peekName(w http.ResponseWriter, r *http.Request) (body []byte, name string, err error) {
+	if body, err = readBody(w, r, maxWrite); err != nil {
+		return nil, "", err
+	}
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	if obj, err := decode(body); err == nil {
+		if acc, err := meta.Accessor(obj); err == nil {
+			name = acc.GetName()
+		}
+	}
+	return body, name, nil
 }
 
 func (c *Cache) keepWrite(w http.ResponseWriter, cl *client, lw *localWrite) (runtime.Object, error) {

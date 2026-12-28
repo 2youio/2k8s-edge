@@ -32,7 +32,7 @@ Rejected: CEL, as in admission policies: it could say more, but nothing needs mo
 ## L2 — The base must be the newest version
 
 An address chosen from an old block may be in use. So for these resources the node keeps, apart from the per-identity cache, the newest
-version seen in any answer to any client: a get, a list, a watch, or **a write, whose answer is stored before the client gets it**. Today the
+version seen in any answer to any client: a get, a list, a watch, or **a write, whose answer is stored before the client gets it**. The per-identity
 cache does not take over the answer to an update. Without a base, writes get `503`. An answer that may be old, as to a list with
 `resourceVersion=0`, can make a base newer, but not be one.
 
@@ -46,12 +46,14 @@ free that of a pod that still runs on the node, **also in a block that nobody wr
 with the core's, not only those written, and until then the object stays local. It does so at a start too: it cannot know what happened while it was off.
 
 A version of `2k8s-kube-api` without `localWrites`, installed in between, would let writes pass unseen, and the bases would be old. The time last seen online is kept in both
-files, and that version writes it only in `cache.db`: if it is later there, the bases are dropped. That version writes it after a minute online, so a shorter run is not noticed.
+files, and that version writes it only in `cache.db`: if it is later there, the bases are dropped. That version
+writes it one minute after its start and then every hour, if the node is online at that moment. **So a run that is shorter than a minute, or than an hour if the node was offline
+at its first minute, is not noticed**, and the node may then deliver an old block. After a downgrade leave the older version on for longer than an hour online, or drain the node.
 
 ## L3 — Offline: record, then answer
 
 - The same checks as the apiserver's: `409` for another `resourceVersion` or an existing name, `404` for a missing object, `409` for another UID.
-- Only for an identity whose write of that resource the apiserver has accepted before; others get `503`. The node cannot evaluate RBAC.
+- Only for an identity whose last write of that resource the apiserver has accepted; others get `503`, also after a `403` of an admission webhook. The node cannot evaluate RBAC.
 - The record is synced to disk before the answer. The file is not `cache.db`, which is dropped when damaged and can be fetched again; this cannot.
 - **Local versions**: `resourceVersion`s from 2^63 up, which etcd's signed revisions never reach. So a client that read a local version and
   writes after the switch back is recognised and gets `409`, which makes it read again. New objects get a random UID. Calico goes on with both, for blocks
@@ -87,9 +89,10 @@ next garbage collection [v: source].
 
 ## L5 — With the writer's credentials
 
-Neither `2k8s-kube-api` nor `2k8s-hub` gets rights to these objects (D2, D5): the node delivers with the writer's own token. Tokens are kept in
-memory only, so after a restart, or if the token has expired, the node waits for the next request of that identity. calico-node makes some
-every minute [v: source, `startup.go`, `MonitorIPAddressSubnets`]. The audit log shows the writer.
+Neither `2k8s-kube-api` nor `2k8s-hub` gets rights to these objects (D2, D5): the node delivers with the writer's own token, or, if that is not valid or gets a `403`, with
+one of another client on the node that writes the resource. Tokens are kept in
+memory only, so after a restart, or if the token has expired, the node waits for the next request of one of them. calico-node makes some
+every minute [v: source, `startup.go`, `MonitorIPAddressSubnets`]. The audit log shows whose token it was.
 
 Therefore in Calico's setup the CNI plugin and calico-node use one ServiceAccount: both write to the block, calico-node for its tunnel address.
 
@@ -125,7 +128,7 @@ Therefore in Calico's setup the CNI plugin and calico-node use one ServiceAccoun
 - An object that nobody on the node has written since the preset was enabled has no writer to deliver it: after an outage the core's version counts.
 - Not kept: server-side apply, `dryRun`, `generateName`, `deletecollection`, foreground deletion, and objects with finalizers. They get `503`.
 - While an object waits for its delivery with the tunnel up, some reads show the core's version: Tables, as `kubectl get` asks for, and lists with
-  `continue` or `resourceVersionMatch=Exact`. Writes with impersonation get `503` until then.
+  `continue`, `resourceVersionMatch=Exact` or selectors that the cache does not know, and all with impersonation or an expired token. Writes with impersonation get `503` until then.
 - KubeVirt virtual machines that keep their address over a migration use handles that several nodes share: not `createdHere`.
 - The apiserver reaches pods through the hub only by podCIDR (`pod-ranges`), so not those with addresses of a pool.
 - Defaults and pruning of the CRD's schema, and webhooks, apply only at delivery.

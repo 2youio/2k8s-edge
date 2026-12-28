@@ -40,8 +40,8 @@ type Config struct {
 	// KubeletName returns the kubelet certificate's subject: a verified local
 	// client certificate with this common name is the kubelet. See CommonName.
 	KubeletName func() (string, error)
-	// OfflineWrites are annotations of this node and its pods whose writes are answered as done with the apiserver out of reach,
-	// though nobody gets them.
+	// OfflineWrites are writes answered with the apiserver out of reach: of annotations of this node and its pods as done, though
+	// nobody gets them, and of LocalWrites, which are delivered later.
 	OfflineWrites offlinewrites.Preset
 	// Store is the disk cache.
 	Store *Store
@@ -151,6 +151,9 @@ func New(cfg Config) (*Cache, error) {
 	c.proxy, c.upgrade = c.newProxy(), http1Only(cfg.Transport)
 	if c.local, err = c.openLocalWrites(); err != nil {
 		return nil, fmt.Errorf("the writes kept offline: %w", err)
+	}
+	if err := cfg.Store.keepOnline(); err != nil {
+		return nil, errors.Join(err, c.local.close())
 	}
 	if c.local != nil {
 		c.wg.Go(func() { c.local.run(c.ctx) })
@@ -384,6 +387,13 @@ func (c *Cache) passthrough(w http.ResponseWriter, r *http.Request, cl *client) 
 		sel, _, _ := objectPath(r.URL.Path)
 		f = c.local.begin(sel)
 		defer c.local.end(f)
+		if f != nil && r.Method == http.MethodPost && sel.Name == "" {
+			var err error
+			if _, sel.Name, err = peekName(w, r); err != nil {
+				writeStatus(w, r, err)
+				return
+			}
+		}
 		if f != nil && c.local.waits(sel) {
 			writeStatus(w, r, c.unavailableAs("the apiserver has yet to get the node's version of the object"))
 			return

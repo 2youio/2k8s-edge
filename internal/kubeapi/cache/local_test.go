@@ -788,6 +788,65 @@ func TestLocalWritesTimeNotKept(t *testing.T) {
 	}
 }
 
+// A new cache file whose first process stopped early is no sign of another version.
+func TestLocalWritesNewCache(t *testing.T) {
+	e := newLocalEnv(t)
+	w := e.ready()
+	e.tun.set(true)
+	w = e.send(200, e.tok, http.MethodPut, widgets+"/w1", use(w, "2"))
+	e.stop()
+	path := filepath.Join(e.dir, "cache.db")
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	s, err := OpenStore(path)
+	if err = errors.Join(err, s.Close()); err != nil {
+		t.Fatal(err)
+	}
+	e.start()
+	e.aside(0)
+	e.tun.set(false)
+	e.send(200, e.tok, http.MethodGet, widgets+"/w1", nil) // brings the credentials
+	e.delivered()
+	if got := used(e.core("widgets", "w1")); got != used(w) {
+		t.Error("the core has", got)
+	}
+}
+
+// A list tells that an object is gone, but not one of a part.
+func TestLocalWritesGoneFromList(t *testing.T) {
+	e := newLocalEnv(t)
+	e.ready()
+	e.expect(200, e.tok, widgets+"?labelSelector=no%3Dsuch")
+	e.expect(200, e.tok, widgets)
+	kept := func() bool {
+		e.cache.local.mu.Lock()
+		defer e.cache.local.mu.Unlock()
+		return e.cache.local.kept[selector{Group: "example.com", Resource: "widgets", Name: "w1"}.keptKey()] != nil
+	}
+	if !kept() {
+		t.Fatal("dropped though it is there")
+	}
+	e.api.remove(widget("w1", mine))
+	e.expect(200, e.tok, widgets)
+	if kept() {
+		t.Error("kept though a list lacks it")
+	}
+}
+
+// The writer has lost its right: another client delivers.
+func TestLocalWritesWriterForbidden(t *testing.T) {
+	e := newLocalEnv(t)
+	w := e.ready()
+	other := e.token("kube-system:b")
+	w = e.send(200, other, http.MethodPut, widgets+"/w1", use(w, "0"))
+	e.tun.set(true)
+	w = e.send(200, e.tok, http.MethodPut, widgets+"/w1", use(w, "2"))
+	e.api.denyFor(userA, "update", "example.com/v1/widgets")
+	e.tun.set(false)
+	waitFor(t, 10*time.Second, "the delivery", func() bool { return used(e.core("widgets", "w1")) == used(w) })
+}
+
 // The preset is taken away while something is undelivered.
 func TestLocalWritesDisabled(t *testing.T) {
 	on := true

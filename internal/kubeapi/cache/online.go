@@ -42,10 +42,17 @@ func (s *Store) loadOnline() error {
 		return err
 	}
 	if o.Seen.IsZero() {
-		s.created = true
 		now := time.Now()
-		return s.setOnline(onlineTime{Seen: now, Clock: now})
+		o, s.created = onlineTime{Seen: now, Clock: now}, true // stored by keepOnline
 	}
 	s.online.Store(&o)
 	return nil
+}
+
+// keepOnline stores the time of a new file. A stop before that leaves it new: its time is no sign that anything was online.
+func (s *Store) keepOnline() error {
+	if !s.created {
+		return nil
+	}
+	return s.setOnline(*s.online.Load())
 }

@@ -102,16 +102,14 @@ func (l *localWrites) deliver(ctx context.Context, key keptKey) error {
 			l.mu.Unlock()
 			return nil
 		}
-		cl := l.credential(k)
+		creds := l.credentials(k)
 		l.mu.Unlock()
-		if cl == nil {
-			return errNoCredential
+		done, err := false, errNoCredential
+		for _, cl := range creds {
+			if done, err = l.try(ctx, cl, k); !apierrors.IsForbidden(err) {
+				break // else another client may
+			}
 		}
-		core, err := l.send(ctx, cl, http.MethodGet, k.selector(), nil)
-		if err != nil && !missing(k.selector(), err) {
-			return err
-		}
-		done, err := l.step(ctx, cl, k, core)
 		if done || err != nil {
 			return err
 		}
@@ -119,14 +117,23 @@ func (l *localWrites) deliver(ctx context.Context, key keptKey) error {
 	return errors.New("the object keeps changing")
 }
 
-// credential is the one to deliver k with: its writer's, else that of another client that may write such objects, or wants to.
-func (l *localWrites) credential(k *kept) *client {
+// try does the next thing for k with cl's credentials.
+func (l *localWrites) try(ctx context.Context, cl *client, k *kept) (done bool, err error) {
+	core, err := l.send(ctx, cl, http.MethodGet, k.selector(), nil)
+	if err != nil && !missing(k.selector(), err) {
+		return false, err
+	}
+	return l.step(ctx, cl, k, core)
+}
+
+// credentials are those to deliver k with: its writer's, then those of others that may write such objects, or want to.
+func (l *localWrites) credentials(k *kept) (creds []*client) {
 	for _, id := range append(l.mayWrite(k), l.asking[k.Resource]) {
-		if cl := l.c.credential(id); cl != nil {
-			return cl
+		if cl := l.c.credential(id); cl != nil && !slices.ContainsFunc(creds, cl.same) {
+			creds = append(creds, cl)
 		}
 	}
-	return nil
+	return creds
 }
 
 // step does the next thing for k, given the core's object, nil if there is none.
@@ -180,8 +187,13 @@ func (l *localWrites) sendCreate(ctx context.Context, cl *client, k *kept) (done
 	}
 	done, err = l.sendObject(ctx, cl, http.MethodPost, sent, bare(k.Object))
 	if !done && !before && (err == nil || isStatus(err) && statusObject(err).Code/100 == 4) { // nothing was created
-		_, aerr := l.amend(sent, func(n *kept) { n.Sent = "" })
-		err = errors.Join(err, aerr)
+		err = errors.Join(err, l.change(sent, func(now kept, _ bool) error { // also if it was written meanwhile
+			if now.Sent != sent.Sent {
+				return nil
+			}
+			now.Sent = ""
+			return l.put(&now, true)
+		}))
 	}
 	return done, err
 }
@@ -192,7 +204,14 @@ func (l *localWrites) sendObject(ctx context.Context, cl *client, method string,
 	case err == nil:
 		return true, l.settle(k, now)
 	case apierrors.IsBadRequest(err), apierrors.IsInvalid(err), apierrors.IsRequestEntityTooLargeError(err):
-		return true, l.giveUp(k, "the apiserver refused it: "+err.Error(), nil)
+		why := "the apiserver refused it: " + err.Error()
+		err = l.change(k, func(now kept, same bool) error {
+			if done = same; !same { // the newer content may be good
+				return nil
+			}
+			return l.setAside(&now, SetAside{Why: why, IfLost: l.rules[k.Resource].IfLost})
+		})
+		return done, err
 	}
 	return false, unlessChanged(k, err)
 }
@@ -258,7 +277,7 @@ func (l *localWrites) settle(k *kept, core *unstructured.Unstructured) error {
 	return l.change(k, func(now kept, same bool) error {
 		switch {
 		case same && (core == nil || !l.owned(l.rules[k.Resource], core)):
-			return l.drop(&now, true)
+			return l.drop(&now, core == nil)
 		case same && !now.Dirty && core.GetResourceVersion() == now.CoreRV: // on disk it is so already
 			now.unverified = l.outage
 			l.set(now.key(), &now, true)

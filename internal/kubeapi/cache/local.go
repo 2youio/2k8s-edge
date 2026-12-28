@@ -17,6 +17,7 @@ import (
 
 	bolt "go.etcd.io/bbolt"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -118,6 +119,9 @@ func (f *flight) hasChanged(key keptKey) bool {
 
 type flightKey struct{}
 
+// stateLastID has the number of what was set aside last, also once that is cleared.
+const stateLastID = "last-set-aside"
+
 // SetAside is what could not be delivered.
 type SetAside struct {
 	ID        uint64 `json:"id"`
@@ -213,6 +217,9 @@ func (l *localWrites) load() error {
 	// A version that knows nothing of this file keeps the time online in the cache file only: writes went by unseen.
 	bypassed := !seen.IsZero() && now.After(seen) && !l.c.cfg.Store.created
 	if l.aside, err = l.readSetAside(); err != nil {
+		return err
+	}
+	if err := l.store.record(bucketState, stateLastID, &l.lastID); err != nil {
 		return err
 	}
 	if l.writers, err = records[string, bool](l.store, bucketWriters); err != nil {
@@ -468,6 +475,9 @@ func (l *localWrites) setAside(k *kept, a SetAside) error {
 				return err
 			}
 		}
+		if err := putJSON(tx.Bucket(bucketState), stateLastID, a.ID); err != nil {
+			return err
+		}
 		return putJSON(tx.Bucket(bucketSetAside), strconv.FormatUint(a.ID, 10), a)
 	})
 	if err != nil {
@@ -479,7 +489,7 @@ func (l *localWrites) setAside(k *kept, a SetAside) error {
 		return nil
 	}
 	l.c.cfg.Logf("cache: local writes: %s is not delivered: %s; it was %s", k, a.Why, k.content())
-	l.set(k.key(), nil, true)
+	l.set(k.key(), nil, false) // the core's counts
 	return l.unmark()
 }
 
@@ -542,7 +552,7 @@ func (l *localWrites) read(f *flight, answer runtime.Object, err error, present 
 	if present {
 		from = seenPresent
 	}
-	items := []runtime.Object{answer}
+	items, all := []runtime.Object{answer}, false
 	switch {
 	case err != nil:
 		if !present || !missing(f.sel, err) {
@@ -553,14 +563,25 @@ func (l *localWrites) read(f *flight, answer runtime.Object, err error, present 
 		if items, _, err = listItems(answer); err != nil {
 			return
 		}
+		lm, lerr := meta.ListAccessor(answer)
+		all = present && lerr == nil && lm.GetContinue() == "" && f.sel.Labels == "" && f.sel.Fields == ""
 	}
 	l.lock()
 	defer l.mu.Unlock()
 	if err != nil {
 		err = l.gone(f, f.sel.keptKey())
 	}
+	there := map[keptKey]bool{}
 	for _, it := range items {
 		err = errors.Join(err, l.see(f, it, from))
+		if acc, aerr := meta.Accessor(it); all && aerr == nil {
+			there[keptKey{f.rule.GroupResource(), acc.GetNamespace(), acc.GetName()}] = true
+		}
+	}
+	for key := range l.kept {
+		if all && !there[key] && key.GroupResource == f.rule.GroupResource() && (f.sel.Namespace == "" || f.sel.Namespace == key.namespace) {
+			err = errors.Join(err, l.gone(f, key))
+		}
 	}
 	if err != nil {
 		l.c.cfg.Logf("cache: local writes: reading %s: %v", f.sel.path(), err)
@@ -596,7 +617,11 @@ func (l *localWrites) gone(f *flight, key keptKey) error {
 	if have == nil || have.local() || f.hasChanged(key) {
 		return nil
 	}
-	return l.drop(have, false)
+	err := l.drop(have, false)
+	if err != nil {
+		l.unknown(f, key)
+	}
+	return err
 }
 
 // see keeps obj if it is the node's own and the newest version. l.mu is held.
@@ -605,11 +630,19 @@ func (l *localWrites) see(f *flight, obj runtime.Object, from whence) error {
 	if !ok {
 		return nil
 	}
+	key := keptKey{f.rule.GroupResource(), u.GetNamespace(), u.GetName()}
+	err := l.saw(f, key, u, from)
+	if err != nil {
+		l.unknown(f, key)
+	}
+	return err
+}
+
+func (l *localWrites) saw(f *flight, key keptKey, u *unstructured.Unstructured, from whence) error {
 	rv, err := objectRV(u)
 	if err != nil {
 		return err
 	}
-	key := keptKey{f.rule.GroupResource(), u.GetNamespace(), u.GetName()}
 	have := l.kept[key]
 	wrote := from == seenWritten || from == seenCreated
 	next := kept{Resource: key.GroupResource, Namespace: key.namespace, Name: key.name}
@@ -628,7 +661,7 @@ func (l *localWrites) see(f *flight, obj runtime.Object, from whence) error {
 		if f.rule.Owned.CreatedHere && have.CoreUID != u.GetUID() && from != seenCreated {
 			return l.drop(have, false) // another one, made elsewhere
 		}
-	case from == seenMaybeOld, from == seenPresent && f.hasChanged(key):
+	case from == seenMaybeOld, (from == seenPresent || have != nil) && f.hasChanged(key):
 		return nil // a newer one may be known to somebody
 	case have == nil && f.hasChanged(key): // maybe deleted since it was written
 		l.unknown(f, key)
@@ -883,8 +916,10 @@ func (l *localWrites) list(req *request, items []runtime.Object, stored, all boo
 	l.lock()
 	off := l.outage
 	have := map[keptKey]*kept{} // nil if deleted here since
+	var changed map[keptKey]bool
 	if req.flight != nil {
-		for key, written := range req.flight.changed {
+		changed = maps.Clone(req.flight.changed)
+		for key, written := range changed {
 			if written && l.kept[key] == nil {
 				have[key] = nil
 			}
@@ -930,7 +965,7 @@ func (l *localWrites) list(req *request, items []runtime.Object, stored, all boo
 		return out, nil
 	}
 	for _, key := range slices.SortedFunc(maps.Keys(have), func(a, b keptKey) int { return cmp.Compare(a.String(), b.String()) }) {
-		if k := have[key]; k != nil && (stored || off || k.local()) && (k.Creator == req.id || k.Writer == req.id) {
+		if k := have[key]; k != nil && (stored || off || k.local() || changed[key]) && (k.Creator == req.id || k.Writer == req.id) {
 			if err := add(k); err != nil {
 				return nil, err
 			}
@@ -1004,7 +1039,11 @@ func (c *Cache) ClearLocalWrites(upTo uint64) error {
 	return nil
 }
 
-// refused is the answer to a write that is not kept.
+// refused is the answer to a write that is not kept. l.mu is held.
 func (l *localWrites) refused(why string) error {
-	return l.c.unavailableAs("the apiserver is unreachable, and the node does not keep this write: " + why)
+	state := "the apiserver is unreachable"
+	if !l.outage {
+		state = "the apiserver has yet to get the node's version of the object"
+	}
+	return l.c.unavailableAs(state + ", and the node does not keep this write: " + why)
 }
