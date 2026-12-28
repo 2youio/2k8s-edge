@@ -147,6 +147,11 @@ wait_for() {
 }
 
 on_edge() { docker exec "$edge" "$@"; }
+# online <node>: the tunnel is up, and the core knows that the node is ready.
+online() {
+    wait_for 180 kubectl wait --for=condition=EdgeConnected "node/$1" --timeout=5s
+    wait_for 180 kubectl wait --for=condition=Ready "node/$1" --timeout=5s
+}
 # ipam <network> Gateway|Subnet
 ipam() { docker network inspect -f "{{(index .IPAM.Config 0).$2}}" "$1"; }
 

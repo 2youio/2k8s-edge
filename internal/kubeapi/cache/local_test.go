@@ -17,6 +17,7 @@ import (
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/2youio/2k8s-edge/internal/kubeapi/offlinewrites"
@@ -187,12 +188,12 @@ func TestLocalWritesOffline(t *testing.T) {
 	if got := e.send(200, e.tok, http.MethodPut, widgets+"/w1", w2); got.GetResourceVersion() != w2.GetResourceVersion() {
 		t.Error("a write of nothing made a version")
 	}
-	w3 := e.send(200, e.tok, http.MethodPatch, widgets+"/w1", jsonObj{"spec": jsonObj{"used": []string{"1", "2", "4"}}}, "Content-Type", "application/merge-patch+json")
+	e.send(200, e.tok, http.MethodPatch, widgets+"/w1", jsonObj{"spec": jsonObj{"used": []string{"1", "2", "4"}}}, "Content-Type", "application/merge-patch+json")
 	e.send(409, e.tok, http.MethodPatch, widgets+"/w1", jsonObj{"metadata": jsonObj{"resourceVersion": w2.GetResourceVersion()}, "spec": jsonObj{"used": nil}},
 		"Content-Type", "application/merge-patch+json")
-	w3 = e.send(200, e.tok, http.MethodPatch, widgets+"/w1", []jsonObj{{"op": "add", "path": "/spec/used/-", "value": "5"}}, "Content-Type", "application/json-patch+json")
+	w3 := e.send(200, e.tok, http.MethodPatch, widgets+"/w1", []jsonObj{{"op": "add", "path": "/spec/used/-", "value": "5"}}, "Content-Type", "application/json-patch+json")
 	e.send(422, e.tok, http.MethodPatch, widgets+"/w1", []jsonObj{{"op": "test", "path": "/spec/used", "value": "5"}}, "Content-Type", "application/json-patch+json")
-	if used(w3) != "1 2 4 5" && used(w3) != "1245" {
+	if used(w3) != "1245" {
 		t.Error(used(w3))
 	}
 
@@ -206,7 +207,7 @@ func TestLocalWritesOffline(t *testing.T) {
 	wrong := jsonObj{"preconditions": jsonObj{"uid": "x"}}
 	e.send(409, e.tok, http.MethodDelete, gadgets+"/g2", wrong)
 	e.send(409, e.tok, http.MethodDelete, gadgets+"/g1", wrong)
-	e.send(200, e.tok, http.MethodDelete, gadgets+"/g1", jsonObj{"kind": "DeleteOptions", "apiVersion": "v1", "preconditions": jsonObj{"uid": e.read(200, gadgets+"/g1").GetUID()}})
+	e.send(200, e.tok, http.MethodDelete, gadgets+"/g1", metav1.NewPreconditionDeleteOptions(string(e.read(200, gadgets+"/g1").GetUID())))
 	e.read(404, gadgets+"/g1")
 	e.send(404, e.tok, http.MethodDelete, gadgets+"/g1", nil)
 	e.send(404, e.tok, http.MethodPut, gadgets+"/g1", gadget("g1"))
@@ -401,7 +402,7 @@ func TestLocalWritesLists(t *testing.T) {
 	e.send(200, e.tok, http.MethodDelete, gadgets+"/g1", nil)
 	check := func() {
 		t.Helper()
-		if got := names(widgets); got != "w112" && got != "w11 2" {
+		if got := names(widgets); got != "w112" {
 			t.Error(got)
 		}
 		if got := names(gadgets); got != "g2" {

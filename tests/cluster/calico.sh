@@ -1,4 +1,4 @@
-# shellcheck shell=sh disable=SC2154,SC2030,SC2031 # the variables are run.sh's, and changed for one command
+# shellcheck shell=sh disable=SC2034,SC2154,SC2030,SC2031 # the variables are run.sh's, and changed for one command
 # Read by run.sh --with calico: the edge's pods are on Calico's network, and its host restarts during an outage.
 # With calico-ipam there are two edge nodes, and calico-ipam.sh goes on after the installation.
 
@@ -9,7 +9,9 @@ cp "$here/workload.yaml" "$work/workload.yaml"
 not_wanted='DaemonSet|Deployment|PodDisruptionBudget'
 if [ "$with" = calico-ipam ]; then
     add_edge2
-    every_edge() { "$@" && (edge=$edge-2 && "$@"); }
+    # on_edge2 <command>... runs one of these functions for the second edge node.
+    on_edge2() { (edge=$edge-2 node=edge-2 && "$@"); }
+    every_edge() { "$@" && on_edge2 "$@"; }
     sed -i.bak 's/^enabled: .*/enabled: [calico, calico-ipam]/' "$work/offline-writes.yaml"
     sed -i.bak -e 's/"host-local", "subnet": "usePodCidr"/"calico-ipam"/' -e '/USE_POD_CIDR/d' \
         -e 's#^spec: {cidr: .*#spec: {cidr: 10.50.0.0/16, blockSize: 25, vxlanMode: Always, natOutgoing: true}#' "$work/calico-edge.yaml"
@@ -84,8 +86,7 @@ sleep 120 # longer than it tries to write a condition of the node
 calico_ready || fail "calico-node is no longer ready"
 
 connected() {
-    wait_for 180 kubectl wait --for=condition=EdgeConnected node/edge-1 --timeout=5s
-    wait_for 180 kubectl wait --for=condition=Ready node/edge-1 --timeout=5s
+    online edge-1
     wait_for 120 kubectl wait --for=condition=Ready pod -l app=test --timeout=5s
     wait_for 120 get_web
 }

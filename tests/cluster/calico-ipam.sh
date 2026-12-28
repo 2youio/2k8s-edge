@@ -2,9 +2,7 @@
 # Read by calico.sh, once Calico is there: the pods of two edge nodes have addresses of Calico's own IPAM, also those
 # that start during an outage. No two may have the same, and after it the core has what the nodes have given.
 
-# on_edge2 <command>... runs one of these functions for the second edge node.
-on_edge2() { (edge=$edge-2 node=edge-2 && "$@"); }
-node='edge-1'
+node='edge-1' # edge-2 within on_edge2 of calico.sh
 
 ipam_objects() { kubectl get "$1.crd.projectcalico.org" -o json; }
 # recorded: the addresses of pods that the core has for the node, as "<address> <pod>".
@@ -50,6 +48,11 @@ start_outage() {
     docker pause "$gateway" >/dev/null
     sleep 30
 }
+# end_outage <node> waits until the node is back.
+end_outage() {
+    docker unpause "$gateway" >/dev/null
+    online "$1"
+}
 # not_delivered <text>: the Node of edge-2 names what was not, and cleared takes it off.
 not_delivered() {
     wait_for 60 on_edge2 delivered False
@@ -63,10 +66,6 @@ cleared() {
 }
 # reaches_other: a pod on edge-1 reaches one on edge-2.
 reaches_other() { on_edge crictl exec "$(container client)" curl -fsS -m 5 -o /dev/null "http://$other_web/"; }
-online() {
-    wait_for 180 kubectl wait --for=condition=EdgeConnected "node/$1" --timeout=5s
-    wait_for 180 kubectl wait --for=condition=Ready "node/$1" --timeout=5s
-}
 
 step "pods on two nodes with Calico's IPAM"
 for n in 1 2 3 4; do
@@ -145,6 +144,54 @@ wait_for 60 agrees "$here_pods"
 wait_for 60 on_edge2 agrees "$there_pods"
 no_address_twice
 
+# kube-controllers take an address for unused if the pod has none in its status, and another sandbox in its annotation,
+# which is not delivered. So the status has to come before leakGracePeriod is over.
+step "a pod from just before an outage gets another sandbox in it"
+fresh() { kubectl get pod fresh -o "jsonpath={$1}"; }
+container_id='.metadata.annotations.cni\.projectcalico\.org/containerID'
+# caught: the outage began when the core had the pod's sandbox, but not its address.
+caught() {
+    kubectl apply -f - <<'END'
+apiVersion: v1
+kind: Pod
+metadata: {name: fresh, labels: {ipam: test}}
+spec:
+  nodeSelector: {kubernetes.io/hostname: edge-2}
+  tolerations: [{key: node-role.kubernetes.io/edge, operator: Exists}]
+  terminationGracePeriodSeconds: 1
+  containers: [{name: fresh, image: "docker.io/library/nginx:1.31-alpine"}]
+END
+    tries=0
+    until [ -n "$(fresh "$container_id")" ]; do
+        tries=$((tries + 1)) && [ "$tries" -lt 300 ] || fail "the pod gets no sandbox"
+    done
+    start_outage
+    [ -z "$(fresh .status.podIP)" ]
+}
+n=0
+until caught; do
+    n=$((n + 1)) && [ "$n" -lt 10 ] || fail "its address was always there first"
+    end_outage edge-2
+    kubectl delete pod fresh
+done
+sandbox=$(fresh "$container_id")
+on_edge2 new_sandboxes
+wait_for 120 on_edge2 has_pods $((there_pods + 1))
+address=$(on_edge2 given | sed -n 's/ fresh$//p')
+end_outage edge-2
+wait_for 60 on_edge2 agrees $((there_pods + 1))
+[ "$(fresh "$container_id")" = "$sandbox" ] || fail "the annotation was delivered: this tests nothing"
+n=0
+while [ "$n" -lt 30 ]; do # longer than leakGracePeriod
+    on_edge2 recorded | grep -qxF "$address fresh" || fail "the core has freed $address of a pod that runs"
+    n=$((n + 1))
+    sleep 5
+done
+[ "$(fresh .status.podIP)" = "$address" ] || fail "the core has another address of the pod than $address"
+no_address_twice
+kubectl delete pod fresh
+wait_for 60 on_edge2 agrees "$there_pods"
+
 step "a node's block goes to another node during an outage"
 block=$(on_edge2 blocks)
 start_outage
@@ -158,8 +205,7 @@ kubectl create -f "$work/affinity.json"
 kubectl patch "ipamblock.crd.projectcalico.org/$block" --type merge -p "{\"spec\": {\"affinity\": \"host:$core\"}}"
 allocated() { kubectl get "ipamblock.crd.projectcalico.org/$block" -o json | jq -c '[.spec.affinity, .spec.allocations]'; }
 allocated >"$work/allocated"
-docker unpause "$gateway" >/dev/null
-online edge-2
+end_outage edge-2
 not_delivered "$block"
 allocated | diff "$work/allocated" - || fail "the node wrote a block that is another's now"
 delivered True || fail "the condition of edge-1 is not True"
@@ -215,8 +261,7 @@ start_outage
 allow second
 wait_for 300 has_second second
 sleep 90 # longer than the period of before
-docker unpause "$gateway" >/dev/null
-online edge-2
+end_outage edge-2
 wait_for 60 on_edge2 agrees $((there_pods + 1))
 [ "$(second_block)" = "$block" ] || fail "edge-2 has lost $block"
 on_edge2 delivered True || fail "something was not delivered"
@@ -232,8 +277,7 @@ grace 20s
 wait_for 300 no_second_block
 allow third
 wait_for 300 has_second third
-docker unpause "$gateway" >/dev/null
-online edge-2
+end_outage edge-2
 not_delivered "$block"
 no_second_block || fail "the node has made the block again"
 kubectl delete pod third
@@ -248,8 +292,7 @@ on_edge2 new_sandboxes
 kubectl delete node edge-2
 no_block() { [ -z "$(on_edge2 blocks)" ] && [ -z "$(on_edge2 recorded)" ]; }
 wait_for 400 no_block
-docker unpause "$gateway" >/dev/null
-online edge-1
+end_outage edge-1
 wait_for 60 agrees "$here_pods"
 sleep 60
 no_block || fail "a node without a Node has written its block"

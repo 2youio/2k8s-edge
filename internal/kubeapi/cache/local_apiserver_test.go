@@ -319,7 +319,7 @@ func (n *node) stopSandbox(id string) bool {
 			return false
 		}
 	}
-	code, _ = n.do(http.MethodDelete, gadgets+"/"+id, jsonObj{"kind": "DeleteOptions", "apiVersion": "v1", "preconditions": jsonObj{"uid": h.GetUID()}})
+	code, _ = n.do(http.MethodDelete, gadgets+"/"+id, metav1.NewPreconditionDeleteOptions(string(h.GetUID())))
 	return code == http.StatusOK || code == http.StatusNotFound
 }
 
@@ -503,9 +503,9 @@ func TestLocalVersionsAreRefused(t *testing.T) {
 	if code, _ := n.onCore(http.MethodPut, widgets+"/w1", old); code != http.StatusConflict {
 		t.Error("an update with a version from an outage:", code)
 	}
-	for _, p := range []jsonObj{{"uid": "3e1c5c1c-0000-4000-8000-000000000000"}, {"resourceVersion": old.GetResourceVersion()}} {
-		if code, _ := n.onCore(http.MethodDelete, widgets+"/w1", jsonObj{"kind": "DeleteOptions", "apiVersion": "v1", "preconditions": p}); code != http.StatusConflict {
-			t.Errorf("a deletion with %v: %d", p, code)
+	for _, p := range []*metav1.DeleteOptions{metav1.NewPreconditionDeleteOptions("3e1c5c1c-0000-4000-8000-000000000000"), metav1.NewRVDeletionPrecondition(old.GetResourceVersion())} {
+		if code, _ := n.onCore(http.MethodDelete, widgets+"/w1", p); code != http.StatusConflict {
+			t.Errorf("a deletion with %v: %d", p.Preconditions, code)
 		}
 	}
 }

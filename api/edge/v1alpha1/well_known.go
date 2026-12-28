@@ -97,10 +97,10 @@ const (
 
 // Reasons of the EdgeLocalWritesDelivered condition.
 const (
-	ReasonDelivered     = "Delivered"
-	ReasonSetAside      = "SetAside"
-	ReasonRecordsLost   = "RecordsLost"
-	ReasonWaitsForWrite = "Waiting"
+	ReasonDelivered   = "Delivered"
+	ReasonSetAside    = "SetAside"
+	ReasonRecordsLost = "RecordsLost"
+	ReasonWaiting     = "Waiting"
 )
 
 // PodAPIAddress is where the pods of every edge node reach its 2k8s-kube-api, which is

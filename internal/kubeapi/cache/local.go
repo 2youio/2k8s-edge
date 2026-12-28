@@ -120,13 +120,12 @@ type flightKey struct{}
 
 // SetAside is what could not be delivered.
 type SetAside struct {
-	ID        uint64    `json:"id"`
-	Time      time.Time `json:"time"`
-	Resource  string    `json:"resource,omitempty"` // empty for the loss of the whole file
-	Namespace string    `json:"namespace,omitempty"`
-	Name      string    `json:"name,omitempty"`
-	Why       string    `json:"why"`
-	IfLost    string    `json:"ifLost,omitempty"`
+	ID        uint64 `json:"id"`
+	Resource  string `json:"resource,omitempty"` // empty for the loss of the whole file
+	Namespace string `json:"namespace,omitempty"`
+	Name      string `json:"name,omitempty"`
+	Why       string `json:"why"`
+	IfLost    string `json:"ifLost,omitempty"`
 }
 
 // All reports whether a is of the loss of the whole file.
@@ -143,7 +142,6 @@ type Undelivered struct {
 type localWrites struct {
 	c     *Cache
 	store *Store
-	path  string
 
 	rules map[schema.GroupResource]offlinewrites.LocalWrite // which do not change
 
@@ -193,7 +191,7 @@ func (c *Cache) openLocalWrites() (*localWrites, error) {
 	if err != nil {
 		return nil, err
 	}
-	l := &localWrites{c: c, store: store, path: path, marked: undelivered,
+	l := &localWrites{c: c, store: store, marked: undelivered,
 		flights: map[*flight]bool{}, failed: map[keptKey]failure{}, asking: map[schema.GroupResource]Identity{}, outage: true}
 	if err = l.load(); err != nil {
 		return nil, errors.Join(err, l.store.Close())
@@ -224,7 +222,7 @@ func (l *localWrites) load() error {
 		if err := l.setAside(nil, SetAside{Why: "the file of the writes kept offline was damaged or lost"}); err != nil {
 			return err
 		}
-		if err := atomicfile.SyncDir(filepath.Dir(l.path)); err != nil {
+		if err := atomicfile.SyncDir(filepath.Dir(l.c.cfg.LocalWritesFile)); err != nil {
 			return err
 		}
 	}
@@ -433,7 +431,7 @@ func (l *localWrites) mark() error {
 	if l.marked {
 		return nil
 	}
-	if err := atomicfile.Write(undeliveredFile(l.path), nil, fileMode); err != nil {
+	if err := atomicfile.Write(undeliveredFile(l.c.cfg.LocalWritesFile), nil, fileMode); err != nil {
 		return err
 	}
 	l.marked = true
@@ -450,7 +448,7 @@ func (l *localWrites) unmark() error {
 			return nil
 		}
 	}
-	if err := os.Remove(undeliveredFile(l.path)); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := os.Remove(undeliveredFile(l.c.cfg.LocalWritesFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	l.marked = false
@@ -459,8 +457,7 @@ func (l *localWrites) unmark() error {
 
 // setAside gives k up, if it is not nil, and keeps a for the administrator.
 func (l *localWrites) setAside(k *kept, a SetAside) error {
-	a.Time = l.c.now()
-	l.lastID = max(l.lastID+1, uint64(max(a.Time.Unix(), 0))) // one from before a loss of the file may have been cleared
+	l.lastID = max(l.lastID+1, uint64(max(l.c.now().Unix(), 0))) // one from before a loss of the file may have been cleared
 	a.ID = l.lastID
 	if k != nil {
 		a.Resource, a.Namespace, a.Name = k.Resource.String(), k.Namespace, k.Name
@@ -692,7 +689,7 @@ func (l *localWrites) answered(resp *http.Response, f *flight) error {
 	l.lock()
 	defer l.mu.Unlock()
 	if f.by != "" {
-		if err := l.noteWriter(key.GroupResource, f.by, !forbidden); forbidden || err != nil {
+		if err := l.noteWriter(key.GroupResource, f.by, !forbidden); err != nil {
 			return err
 		}
 	}

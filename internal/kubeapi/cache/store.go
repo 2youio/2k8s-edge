@@ -878,18 +878,8 @@ func (s *Store) dropGets(sel selector) error {
 			return nil
 		})
 	})
-	if err != nil || len(ids) == 0 {
-		return err
+	for _, id := range ids {
+		err = errors.Join(err, s.drop(id, key))
 	}
-	return s.update(func(tx *bolt.Tx) error {
-		for _, id := range ids {
-			if selBucket(tx, id, key) == nil {
-				continue
-			}
-			if err := dropBucket(tx, id, key); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
+	return err
 }

@@ -10,7 +10,6 @@ import (
 	"maps"
 	"net/http"
 	"slices"
-	"sync"
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -18,6 +17,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/util/workqueue"
+	"k8s.io/utils/ptr"
 
 	"github.com/2youio/2k8s-edge/internal/tunnel"
 )
@@ -62,16 +63,7 @@ func (l *localWrites) deliverAll(ctx context.Context) {
 	for _, k := range writes {
 		one(k)
 	}
-	var wg sync.WaitGroup
-	defer wg.Wait()
-	free := make(chan struct{}, compareAtOnce)
-	for _, k := range rest {
-		free <- struct{}{}
-		wg.Go(func() {
-			defer func() { <-free }()
-			one(k)
-		})
-	}
+	workqueue.ParallelizeUntil(ctx, compareAtOnce, len(rest), func(i int) { one(rest[i]) })
 }
 
 // noteDelivery keeps why k waits, if it does.
@@ -164,9 +156,8 @@ func (l *localWrites) step(ctx context.Context, cl *client, k *kept, core *unstr
 	case !l.owns(rule, core):
 		return true, l.giveUp(k, "it is no longer this node's on the core", core)
 	case k.Object == nil || k.created(): // what the core has goes first
-		uid, rv := core.GetUID(), core.GetResourceVersion()
 		_, err := l.send(ctx, cl, http.MethodDelete, k.selector(), &metav1.DeleteOptions{
-			TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "DeleteOptions"}, Preconditions: &metav1.Preconditions{UID: &uid, ResourceVersion: &rv}})
+			TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "DeleteOptions"}, Preconditions: &metav1.Preconditions{UID: ptr.To(core.GetUID()), ResourceVersion: ptr.To(core.GetResourceVersion())}})
 		if err == nil && k.Object == nil {
 			return true, l.settle(k, nil)
 		}
@@ -331,11 +322,10 @@ func (l *localWrites) send(ctx context.Context, cl *client, method string, sel s
 		h.Set("Content-Type", mediaJSON)
 		r = bytes.NewReader(data)
 	}
-	path := sel
 	if method == http.MethodPost {
-		path.Name = ""
+		sel.Name = ""
 	}
-	resp, err := l.c.do(ctx, cl, method, path.path(), nil, h, r, true)
+	resp, err := l.c.do(ctx, cl, method, sel.path(), nil, h, r, true)
 	if err != nil {
 		return nil, err
 	}

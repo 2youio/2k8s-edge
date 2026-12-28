@@ -77,11 +77,12 @@ func (r *localWritesReport) once(ctx context.Context) error {
 	}
 	want := conditionOf(aside, waiting, r.node)
 	well := want.Status == corev1.ConditionTrue
-	r.well = well && nodes.Condition(n, want.Type) == nil
-	if n = n.DeepCopy(); r.well || !nodes.SetCondition(n, want, metav1.NewTime(now)) {
+	n = n.DeepCopy()
+	if well && nodes.Condition(n, want.Type) == nil || !nodes.SetCondition(n, want, metav1.NewTime(now)) {
 		r.well = well
 		return nil
 	}
+	r.well = false
 	patch := nodes.Encode(map[string]any{"status": map[string]any{"conditions": []any{nodes.Condition(n, want.Type)}}})
 	_, err = r.client.CoreV1().Nodes().Patch(ctx, r.node, types.StrategicMergePatchType, []byte(patch), metav1.PatchOptions{}, "status")
 	return err
@@ -125,7 +126,7 @@ func conditionOf(aside []cache.SetAside, waiting []cache.Undelivered, node strin
 		want.Status, want.Reason, want.Message = corev1.ConditionTrue, edgev1.ReasonDelivered, "nothing is set aside or waits long"
 		return want
 	case want.Reason == "":
-		want.Reason = edgev1.ReasonWaitsForWrite
+		want.Reason = edgev1.ReasonWaiting
 	}
 	want.Message = strings.Join(says, "; ")
 	return want

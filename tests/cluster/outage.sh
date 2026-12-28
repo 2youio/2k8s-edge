@@ -81,8 +81,7 @@ wait_for 60 offline_web
 
 # connected: the tunnel is up, and what the core says of the node is current.
 connected() {
-    wait_for 180 kubectl wait --for=condition=EdgeConnected node/edge-1 --timeout=5s
-    wait_for 180 kubectl wait --for=condition=Ready node/edge-1 --timeout=5s
+    online edge-1
     wait_for 120 kubectl wait --for=condition=Ready pod -l "$those_that_stay" --timeout=5s
     wait_for 60 kubectl exec web -- true
     wait_for 60 get_web

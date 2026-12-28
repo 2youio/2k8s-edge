@@ -33,7 +33,7 @@ func TestLocalWritesCondition(t *testing.T) {
 		"aside":   {many[:1], waits, edgev1.ReasonSetAside, []string{"widgets.example.com w was not delivered: it is gone on the core: restart it", "annotate --overwrite node n1 edge.2you.io/local-writes-cleared=100", "ns/w2 waits since 1970"}},
 		"many":    {many, nil, edgev1.ReasonSetAside, []string{"9 in all", "cleared=108"}},
 		"lost":    {append(many[:8:8], cache.SetAside{ID: 200, Why: "lost"}), nil, edgev1.ReasonRecordsLost, []string{"lost: writes are refused", "cleared=200"}},
-		"waiting": {nil, waits, edgev1.ReasonWaitsForWrite, []string{"ns/w2 waits"}},
+		"waiting": {nil, waits, edgev1.ReasonWaiting, []string{"ns/w2 waits"}},
 	} {
 		c := conditionOf(tc.aside, tc.waiting, "n1")
 		if c.Reason != tc.reason || (c.Status == corev1.ConditionTrue) != (tc.has == nil) || len(c.Message) > 2000 {
