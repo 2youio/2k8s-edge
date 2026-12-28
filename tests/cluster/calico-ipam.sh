@@ -2,6 +2,8 @@
 # Read by calico.sh, once Calico is there: the pods of two edge nodes have addresses of Calico's own IPAM, also those
 # that start during an outage. No two may have the same, and after it the core has what the nodes have given.
 
+collect_more() { save calico-kube-controllers kubectl -n kube-system logs deploy/calico-kube-controllers --tail=-1; save ipam ipam_state; }
+ipam_state() { kubectl get ipamblocks,ipamhandles,blockaffinities,ipamconfigs,kubecontrollersconfigurations -o yaml; }
 node='edge-1' # edge-2 within on_edge2 of calico.sh
 
 ipam_objects() { kubectl get "$1.crd.projectcalico.org" -o json; }
