@@ -3,7 +3,7 @@
 Some components write to the API what only their own node needs to know, and read it back. This is how such writes work during
 an outage: `2k8s-kube-api` keeps them on the node, shows them, and delivers them later. Which ones is configured.
 
-Marks: [v] checked in the source of Calico v3.33.1; [i] inferred; [?] to check.
+Marks: [v] checked in the source of Calico v3.33.1 or with it in a kind cluster (see the design); [i] inferred; [?] to check.
 
 ### Use case: Calico's IPAM
 
@@ -21,7 +21,7 @@ A cluster uses `calico-ipam`, and its edge nodes are to give their pods addresse
 | a sandbox ends | its address is free again, also for the next pod |
 | the block is full | new pods wait for a free address or for the core |
 | the node has no block yet | no pod on the pod network starts, as today |
-| Calico's garbage collection frees an address on the core, as its pod was deleted there | the node's version replaces that; the kubelet then stops the pod, and the address is freed |
+| Calico's garbage collection frees an address on the core, as its pod was deleted there | the node's version replaces that; the kubelet then stops the pod, and the address is freed, at the latest by the next garbage collection |
 | the Node is deleted on the core | its block may go to another node. The node overwrites nothing and reports it; its pods must be restarted |
 
 **The preset `calico-ipam`, and why each resource is safe in it:**
@@ -60,7 +60,7 @@ For most clusters `host-local` on the node's podCIDR is enough, is simpler, and 
    spec:
      cidr: 10.50.0.0/16 # not in the range of a Site or the cluster's podCIDRs
      blockSize: 25
-     nodeSelector: topology.kubernetes.io/zone == "berlin"
+     nodeSelector: topology.2you.io/site == "berlin" # the Site's own label
      natOutgoing: true
    ```
 
@@ -79,6 +79,7 @@ For most clusters `host-local` on the node's podCIDR is enough, is simpler, and 
          - resource: ipamblocks.crd.projectcalico.org
            verbs: [update]
            owned: {field: spec.affinity, value: "host:{node}"}
+           ifLost: restart the pods that have addresses of this block
          - resource: ipamhandles.crd.projectcalico.org
            verbs: [create, update, delete]
            owned: {createdHere: true}
@@ -94,7 +95,7 @@ A node that has used `host-local` is drained first: its pods' addresses are in n
 ### Requirement: Kept writes are configured, not built in
 A preset of `offline-writes` SHALL be able to name resources, each with the verbs whose writes are kept, and with one rule for the objects that are
 the node's own: a field with a given value, in which `{node}` is the node's name, or that the object was created through this node's `2k8s-kube-api`.
-`2k8s-kube-api` SHALL have no such resource built in, and SHALL need no knowledge of an object's format besides the rule.
+It MAY say what to do on the node when an object cannot be delivered. `2k8s-kube-api` SHALL have no such resource built in, and SHALL need no knowledge of an object's format besides the rule.
 
 #### Scenario: Another component
 - **WHEN** an administrator adds a preset for a custom resource of their own whose objects have the node's name in a field, and enables it
@@ -105,8 +106,8 @@ the node's own: a field with a given value, in which `{node}` is the node's name
 - **THEN** the config is refused as a whole, and `EdgeSoftwareCurrent` says why
 
 ### Requirement: Online writes go to the apiserver unchanged
-While the tunnel is up and nothing is waiting for delivery, `2k8s-kube-api` SHALL pass these writes on as any other, and the client SHALL get the
-apiserver's answer. It SHALL store the object in that answer on disk before the client gets it.
+While the tunnel is up, `2k8s-kube-api` SHALL pass a write of an object that is not waiting for delivery on as any other, and the client SHALL get the
+apiserver's answer. It SHALL store the object in that answer on disk before the client gets it. If the object was written offline before the answer came, the client SHALL get `409`.
 
 #### Scenario: Outage right after a write
 - **WHEN** a CNI plugin has just taken an address from the node's block, and the tunnel goes down
@@ -143,9 +144,9 @@ delivered. A get of a name that the node does not know SHALL get `404` if the re
 - **THEN** it gets `404`, creates the handle, and a get then shows it
 
 ### Requirement: Kept writes are delivered after the reconnect
-Once the tunnel is back, `2k8s-kube-api` SHALL write the last state of each kept object to the apiserver, with the credentials of its writer, and SHALL
-wait for new ones if it has none that are valid. Until all objects of a preset are delivered, its resources SHALL stay as they are offline. If the core's object has changed, and is the
-same object and still the node's, the node's content SHALL replace it. A write with a `resourceVersion` that was given offline SHALL get `409` afterwards.
+Once the tunnel is back, `2k8s-kube-api` SHALL write the last state of each object written offline to the apiserver, with the credentials of its writer, and SHALL
+wait for new ones if it has none that are valid. Until an object is delivered, it SHALL be read and written as offline. A write with a `resourceVersion` that was
+given offline SHALL get `409` afterwards.
 
 #### Scenario: Reconnect
 - **WHEN** pods were started and stopped during an outage, and the tunnel comes back
@@ -155,24 +156,41 @@ same object and still the node's, the node's content SHALL replace it. A write w
 - **WHEN** `2k8s-kube-api` restarts after the reconnect and before all is delivered
 - **THEN** the rest is delivered once the writer has sent its next request
 
+### Requirement: The node's content counts
+After an outage, and when it starts, `2k8s-kube-api` SHALL compare every object it keeps with the core's, also those that nobody wrote offline. If the core's has
+changed, and is the same object and still the node's, the node's content SHALL replace it.
+
 #### Scenario: Freed on the core meanwhile
 - **WHEN** Calico's garbage collection has freed an address during the outage whose pod still runs on the node
-- **THEN** the block has it as taken again until the pod has ended
+- **THEN** the block has it as taken again until the pod has ended, whether or not the node wrote the block offline
 
 ### Requirement: Nothing of others is overwritten
-If the core's object is gone, is another one, or is no longer the node's, or if the apiserver refuses the write, `2k8s-kube-api` SHALL NOT write it. It
-SHALL keep the record aside, go on with the core's version, and name the object in a condition of the Node and in a metric until an administrator has dealt with it.
+If the core's object is gone, is another one, or is no longer the node's, or if the apiserver refuses its content, `2k8s-kube-api` SHALL NOT write it. It
+SHALL set the record aside and go on with the core's version. A `403` SHALL NOT set it aside: the object stays local and is tried again.
 
 #### Scenario: Node deleted during the outage
 - **WHEN** a node's Node was deleted during an outage and another node has its block now
 - **THEN** the block is left as it is, and the Node's condition names it and says that the node's pods must be restarted
 
+### Requirement: What is not delivered is reported
+The Node's condition `EdgeLocalWritesDelivered` SHALL be `False` and name the objects that were set aside, until an administrator has cleared them by an annotation of
+the Node, and those that wait longer than 5 minutes with the tunnel up. A metric SHALL count both.
+
+#### Scenario: Cleared
+- **WHEN** an administrator has restarted the pods, and sets the annotation as the condition says
+- **THEN** the condition is `True` again
+
 ### Requirement: Lost records are not taken for none
-If the file of the records is damaged or missing although there was one, `2k8s-kube-api` SHALL refuse these writes offline and say so in the Node's condition.
+If the file of the records is damaged or missing although something in it was not delivered, `2k8s-kube-api` SHALL refuse these writes offline and say so in the Node's condition, until an
+administrator has cleared it. If all was delivered, it SHALL start afresh, and refuse these writes offline until it has read the objects online.
 
 #### Scenario: Damaged file
 - **WHEN** the file cannot be read at a start during an outage
 - **THEN** new sandboxes wait instead of getting an address that may be in use
+
+#### Scenario: Another version in between
+- **WHEN** a version of `2k8s-kube-api` without `localWrites` ran online for more than a minute, and then one with them starts
+- **THEN** it takes no object from its file as the newest version
 
 ### Requirement: Only a node's own resources belong in such a preset
 The documentation SHALL say that a resource is safe there only if no one else needs the write before the reconnect, and if whatever others change in the object

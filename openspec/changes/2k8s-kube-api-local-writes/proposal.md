@@ -1,6 +1,6 @@
 # Proposal
 
-**A design; nothing of it is built.** Stage S16 of `openspec/reference/2k8s-edge/README.md` (R7; decisions D2, D5, D7 and D12).
+Stage S16 of `openspec/reference/2k8s-edge/README.md` (R7; decisions D2, D5, D7 and D12).
 Needs S7. All Calico cases are listed in `openspec/reference/calico/README.md`.
 
 ## Why
