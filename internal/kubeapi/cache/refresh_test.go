@@ -1,6 +1,9 @@
 package cache
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"slices"
@@ -23,11 +26,11 @@ type refreshEnv struct {
 	onList atomic.Pointer[func(*http.Request, *http.Response) (*http.Response, error)]
 }
 
-func newRefreshEnv(t *testing.T) *refreshEnv {
+func newRefreshEnv(t *testing.T, kept ...offlinewrites.LocalWrite) *refreshEnv {
 	e := &refreshEnv{}
 	e.localEnv = newLocalEnv(t, func(c *Config) {
-		c.OfflineWrites = offlinewrites.Preset{RefreshLists: []string{"widgets.example.com"}}
-		c.UpstreamTimeout = time.Second
+		c.OfflineWrites = offlinewrites.Preset{RefreshLists: []string{"widgets.example.com"}, LocalWrites: kept}
+		c.UpstreamTimeout = 4 * time.Second
 		tr := c.Transport
 		c.Transport = roundTripperFunc(func(r *http.Request) (*http.Response, error) {
 			resp, err := tr.RoundTrip(r)
@@ -108,6 +111,66 @@ func TestRefreshLists(t *testing.T) {
 	e.read(404, widgets+"/w2")
 }
 
+// The lists are of a resource that the node keeps too.
+func TestRefreshListsKept(t *testing.T) {
+	e := newRefreshEnv(t, offlinewrites.LocalWrite{Resource: "widgets.example.com", Verbs: []string{"update"},
+		Owned: offlinewrites.Owned{Field: "spec.owner", Value: "node:{node}"}})
+	e.has(widgets+ofA, "w1:")
+	w := e.send(201, e.tok, http.MethodPost, widgets, labelled("w2"))
+	e.tun.set(true)
+	e.has(widgets+ofA, "w1: w2:")
+	w = e.send(200, e.tok, http.MethodPut, widgets+"/w2", use(w, "1"))
+	e.has(widgets+ofA, "w1: w2:1")
+	e.tun.set(false)
+	e.delivered()
+	e.send(200, e.tok, http.MethodPut, widgets+"/w2", use(e.read(200, widgets+"/w2"), "2"))
+	e.tun.set(true)
+	e.has(widgets+ofA, "w1: w2:12")
+}
+
+// The client leaves while a list is read again.
+func TestRefreshListsClientLeaves(t *testing.T) {
+	e := newRefreshEnv(t)
+	e.has(widgets+ofA, "w1:")
+	ctx, leave := context.WithCancel(t.Context())
+	left := make(chan struct{})
+	on := func(_ *http.Request, resp *http.Response) (*http.Response, error) {
+		leave()
+		<-left
+		time.Sleep(50 * time.Millisecond) // for the server to notice
+		return resp, nil
+	}
+	e.onList.Store(&on)
+	body, _ := json.Marshal(labelled("w2"))
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, e.local.URL+widgets, bytes.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+e.tok)
+	req.Header.Set("Content-Type", mediaJSON)
+	if resp, err := e.client.Do(req); err == nil {
+		resp.Body.Close()
+		t.Error("answered")
+	}
+	close(left)
+	e.onList.Store(nil)
+	waitFor(t, 5*time.Second, "the list", func() bool {
+		objs, err := e.cache.cfg.Store.decoded("system:serviceaccount:kube-system:a",
+			selector{Group: "example.com", Version: "v1", Resource: "widgets", Labels: "of=a"}.key())
+		return err == nil && len(objs) == 2
+	})
+}
+
+// A client that may not list any more does not keep its list.
+func TestRefreshListsForbidden(t *testing.T) {
+	e := newRefreshEnv(t)
+	e.has(widgets+ofA, "w1:")
+	e.api.denyFor("system:serviceaccount:kube-system:a", "list", "example.com/v1/widgets")
+	e.send(201, e.tok, http.MethodPost, widgets, labelled("w2"))
+	e.tun.set(true)
+	resp, _ := e.do(http.MethodGet, e.tok, widgets+ofA, mediaJSON, nil)
+	if resp.StatusCode != 503 {
+		t.Error(resp.StatusCode)
+	}
+}
+
 // Only lists that the writer has, of the resources named, after a write that was done.
 func TestRefreshListsOnly(t *testing.T) {
 	e := newRefreshEnv(t)
@@ -160,7 +223,7 @@ func TestRefreshListsFails(t *testing.T) {
 			if w := e.send(201, e.tok, http.MethodPost, widgets, labelled("w2")); w.GetName() != "w2" {
 				t.Errorf("%+v", w)
 			}
-			if d := time.Since(start); d > 5*time.Second {
+			if d := time.Since(start); d > 3*time.Second {
 				t.Error("took", d)
 			}
 			e.onList.Store(nil)
@@ -183,7 +246,13 @@ func TestRefreshListsBesideWatch(t *testing.T) {
 	on := func(_ *http.Request, resp *http.Response) (*http.Response, error) {
 		newer := e.api.put(labelled("w3"))
 		rv, _ := objectRV(newer)
-		waitFor(t, 5*time.Second, "the watch", func() bool { m, _ := s.state(); return m.RV >= rv })
+		for range 500 { // not waitFor: this is not the test's goroutine
+			if m, _ := s.state(); m.RV >= rv {
+				return resp, nil
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		t.Error("the watch does not bring it")
 		return resp, nil
 	}
 	e.onList.Store(&on)

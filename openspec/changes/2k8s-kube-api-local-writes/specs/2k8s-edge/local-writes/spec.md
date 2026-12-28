@@ -127,7 +127,7 @@ It MAY say what to do on the node when an object cannot be delivered. `2k8s-kube
 A preset SHALL be able to name custom resources in `refreshLists`, with the same checks as in `localWrites`. After the apiserver has accepted a client's create, update, patch
 or delete of such a resource, `2k8s-kube-api` SHALL send the list requests of that resource that it has stored for that client's identity again, with the client's own token, and SHALL store
 the answers before the client gets the answer to its write. All of them together SHALL take 5 seconds at most. If that fails, the client SHALL get the answer to its write all the same, and the lists
-stay as they were. Writes of such a resource SHALL still be refused offline.
+stay as they were, unless the apiserver says that the client may not read them any more: then they go. Writes of such a resource SHALL still be refused offline.
 
 #### Scenario: Outage right after a block was claimed
 - **WHEN** the first pod of a pool has made Calico claim a block for the node, and an outage begins before another pod starts

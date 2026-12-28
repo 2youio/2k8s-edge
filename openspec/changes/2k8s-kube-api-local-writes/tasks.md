@@ -29,7 +29,7 @@
   Seen: `TestLocalWritesLists`, `TestLocalVersionsAreRefused`
 
 - [x] 3.5 `refreshLists`: a client's stored lists of a resource are read again after its own write, before it gets the answer.
-  Seen: `TestRefreshLists`, `TestRefreshListsOnly`, `TestRefreshListsFails`, `TestRefreshListsBesideWatch`
+  Seen: `TestRefreshLists`, `TestRefreshListsOnly`, `TestRefreshListsFails`, `TestRefreshListsBesideWatch`, `TestRefreshListsKept`, `TestRefreshListsClientLeaves`, `TestRefreshListsForbidden`
 
 ## 4. Delivery
 

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"sync"
 
 	storagev1 "k8s.io/api/storage/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -67,17 +68,22 @@ func (c *Cache) refreshLists(ctx context.Context, cl *client, gr schema.GroupRes
 	if err != nil {
 		return err
 	}
-	// Also if the client is gone: the write is done.
+	// Also if the client leaves meanwhile: the write is done.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), c.cfg.UpstreamTimeout/2)
 	defer cancel()
-	for _, m := range lists {
-		obj, ferr := c.fetch(ctx, cl, m.Selector, m.Selector.query(), false)
-		if ferr == nil {
-			ferr = c.storeRead(cl.id, m.Selector, obj, m.RV)
-		}
-		err = errors.Join(err, ferr)
+	errs := make([]error, len(lists))
+	var wg sync.WaitGroup
+	for i, m := range lists { // at once: a long one is not to take the time of the others
+		wg.Go(func() {
+			obj, err := c.fetch(ctx, cl, m.Selector, m.Selector.query(), false)
+			if err == nil {
+				err = c.storeRead(cl.id, m.Selector, obj, m.RV)
+			}
+			errs[i] = err
+		})
 	}
-	return err
+	wg.Wait()
+	return errors.Join(errs...)
 }
 
 // noteCreated keeps an object that its client looked for in vain and then created: when it starts
