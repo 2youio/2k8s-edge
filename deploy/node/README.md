@@ -101,7 +101,8 @@ nobody notices, and the writer believes that it is done.
 
 A preset can also name resources in `localWrites`. Offline writes of the node's own objects then succeed, are on the node's disk, are shown to
 the clients there, and go to the core after the reconnect. The preset `calico-ipam` is of this kind: with it, pods get addresses
-of Calico's own IPAM during an outage. It is not enabled, because it needs one block per node in the whole cluster:
+of Calico's own IPAM during an outage. It is not enabled, because it needs settings for the whole cluster:
+`strictAffinity`, and either `maxBlocksPerHost: 1` or a `leakGracePeriod` longer than the longest outage, 720h recommended. See
 [its setup](../../openspec/changes/2k8s-kube-api-local-writes/specs/2k8s-edge/local-writes/spec.md#setup-for-calico). Leave `calico` enabled beside it.
 
 ```yaml

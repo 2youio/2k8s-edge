@@ -158,7 +158,7 @@ nodes that it does not run on:
 
 Calico is optional. If its `IPPool`s are there, `2k8s-hub` keeps its own podCIDRs out of them. If edge nodes have it,
 [set its preset](../deploy/node/README.md#calico-and-others-that-write-when-they-start): without it they do not start again during an outage.
-Calico's own IPAM works offline only with [one block per node in the whole cluster](../openspec/changes/2k8s-kube-api-local-writes/specs/2k8s-edge/local-writes/spec.md#setup-for-calico) and one more
+Calico's own IPAM works offline only with [strict affinity and more settings for the whole cluster](../openspec/changes/2k8s-kube-api-local-writes/specs/2k8s-edge/local-writes/spec.md#setup-for-calico) and one more
 preset; `host-local` needs neither.
 
 ## Cloud providers

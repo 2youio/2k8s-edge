@@ -16,8 +16,8 @@ presets:
       - projectcalico.org/IPv4Address
       - projectcalico.org/IPv6Address
       - projectcalico.org/Interfaces
-  # For clusters with Calico's own IPAM: the node keeps these writes and delivers them later. Not enabled: it needs one
-  # block per node for the whole cluster, and more. First read openspec/specs/2k8s-edge/local-writes/spec.md.
+  # For clusters with Calico's own IPAM: the node keeps these writes and delivers them later. Not enabled: it needs
+  # settings of Calico for the whole cluster. First read openspec/specs/2k8s-edge/local-writes/spec.md.
   calico-ipam:
     localWrites:
       # The addresses in use of the node's block.

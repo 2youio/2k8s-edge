@@ -22,7 +22,7 @@ given() {
 }
 # has_pods <number>: so many pods have an address, each its own, and one of the node's block.
 has_pods() {
-    given >"$work/given" && [ "$(wc -l <"$work/given")" -eq "$1" ] && ! grep -v '^10[.]50[.]' "$work/given"
+    given >"$work/given" && [ "$(wc -l <"$work/given")" -eq "$1" ] && ! grep -v '^10[.]5[01][.]' "$work/given"
 }
 no_address_twice() {
     twice=$({ given && on_other given; } | cut -d' ' -f1 | sort | uniq -d)
@@ -157,12 +157,88 @@ allocated | diff "$work/allocated" - || fail "the node wrote a block that is ano
 delivered True || fail "the condition of edge-1 is not True"
 kubectl delete pod -l ipam=test --field-selector spec.nodeName=edge-2 --timeout=180s
 for n in 1 2 3 4; do kubectl rollout status "daemonset/ipam-$n" --timeout=180s; done
-kubectl annotate node edge-2 "$(echo "$message" | grep -o 'edge.2you.io/local-writes-cleared=[0-9]*')"
+kubectl annotate --overwrite node edge-2 "$(echo "$message" | grep -o 'edge.2you.io/local-writes-cleared=[0-9]*')"
 wait_for 60 on_other delivered True
 wait_for 60 on_other has_block
 [ "$(on_other blocks)" != "$block" ] || fail "edge-2 has the block of another node"
 wait_for 60 on_other agrees "$there_pods"
 no_address_twice
+
+# kube-controllers takes a block that is empty on the core from a node with two, after leakGracePeriod.
+step "a second block, which gets used only during an outage"
+kubectl apply -f - <<END
+apiVersion: crd.projectcalico.org/v1
+kind: IPPool
+metadata: {name: second}
+spec: {cidr: 10.51.0.0/24, blockSize: 29, vxlanMode: Always, natOutgoing: true, nodeSelector: "!all()"}
+END
+grace() {
+    kubectl patch kubecontrollersconfigurations.crd.projectcalico.org default --type merge \
+        -p "{\"spec\": {\"controllers\": {\"node\": {\"leakGracePeriod\": \"$1\"}}}}"
+}
+# second_pod <name>: a pod of that pool, which gets its sandbox once the file is there.
+second_pod() {
+    kubectl apply -f - <<END
+apiVersion: v1
+kind: Pod
+metadata: {name: $1, annotations: {cni.projectcalico.org/ipv4pools: '["second"]'}}
+spec:
+  nodeSelector: {kubernetes.io/hostname: edge-2}
+  tolerations: [{key: node-role.kubernetes.io/edge, operator: Exists}]
+  terminationGracePeriodSeconds: 1
+  containers: [{name: $1, image: "docker.io/library/nginx:1.31-alpine", volumeMounts: [{name: file, mountPath: /allowed}]}]
+  volumes: [{name: file, hostPath: {type: File, path: /root/$1}}]
+END
+}
+second_block() { on_other blocks | grep '^10-51-'; }
+no_second_block() { [ -z "$(second_block)" ]; }
+allow() { on_other on_edge touch "/root/$1"; }
+second_empty() { [ -n "$(second_block)" ] && ! on_other recorded | grep '^10[.]51[.]'; }
+has_second() { on_other given | grep "^10[.]51[.].* $1\$"; }
+grace 720h
+allow first
+second_pod first
+kubectl wait --for=condition=Ready pod/first --timeout=120s
+kubectl delete pod first
+wait_for 60 second_empty
+block=$(second_block)
+second_pod second
+sleep 20 # the kubelet and the node's cache have it
+docker pause "$gateway" >/dev/null
+sleep 30
+allow second
+wait_for 300 has_second second
+sleep 90 # longer than the period of before
+docker unpause "$gateway" >/dev/null
+online edge-2
+wait_for 60 on_other agrees $((there_pods + 1))
+[ "$(second_block)" = "$block" ] || fail "edge-2 has lost $block"
+on_other delivered True || fail "something was not delivered"
+no_address_twice
+
+step "a second block that the core takes during an outage"
+kubectl delete pod second
+wait_for 60 second_empty
+second_pod third
+sleep 20
+docker pause "$gateway" >/dev/null
+sleep 30
+grace 20s
+wait_for 300 no_second_block
+allow third
+wait_for 300 has_second third
+docker unpause "$gateway" >/dev/null
+online edge-2
+wait_for 60 on_other delivered False
+message=$(kubectl get node edge-2 -o 'jsonpath={.status.conditions[?(@.type=="EdgeLocalWritesDelivered")].message}')
+echo "$message"
+case $message in *"$block"*) ;; *) fail "the condition does not name $block" ;; esac
+no_second_block || fail "the node has made the block again"
+kubectl delete pod third
+grace 1m
+kubectl annotate --overwrite node edge-2 "$(echo "$message" | grep -o 'edge.2you.io/local-writes-cleared=[0-9]*')"
+wait_for 60 on_other delivered True
+wait_for 60 on_other agrees "$there_pods"
 
 # The hub refuses a node whose Node was deleted: it delivers nothing, and joins again as a new one.
 step "a Node is deleted during an outage"

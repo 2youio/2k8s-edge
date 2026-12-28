@@ -93,24 +93,30 @@ Therefore in Calico's setup the CNI plugin and calico-node use one ServiceAccoun
 ## L6 — What it costs in Calico's config
 
 - `strictAffinity: true`: else another node may take an address from the block [v: source, `ipam.go`].
-- `maxBlocksPerHost: 1`: kube-controllers takes an empty block from a node that has more than one [v: source, `node/ipam.go`], while the node,
-  offline, may be filling it. It needs `strictAffinity` [v: source, `SetIPAMConfig`].
-- Both hold for the whole cluster, core nodes included. With one block per node its size limits the pods: a /26 has 64 addresses, the kubelet's default
-  is 110 pods. `blockSize: 25`, with 128, is recommended. It cannot be changed in a pool that exists [i]. **Where core nodes use more than one block, this
-  setup is not possible**, and `host-local` is the way.
+- **One block per node or several.** kube-controllers takes a block that is empty on the core from a node that has more than one, once it has been empty for
+  `leakGracePeriod` [v: source, `node/ipam.go`, `releaseUnusedBlocks`], while the node, offline, may be filling it. So either:
+  - `maxBlocksPerHost: 1`, which needs `strictAffinity` [v: source, `SetIPAMConfig`]: such a block is never taken; or
+  - more, or unset (then up to 20 [v: source, `ipam.go`]), with `leakGracePeriod: 720h` recommended, in place of 15 minutes. It must be longer than the longest outage. It
+    counts from when the block became empty, not from the start of the outage, or from the last start of kube-controllers, whichever is later [v: source, `ipam_allocation.go`]: so a block
+    that was empty for long before an outage may be taken early in it. After that, L4.4 applies: nothing is overwritten, and the conflict is reported. The same period
+    is how long a leaked address stays taken, in the whole cluster. `0` turns the garbage collection of addresses off: not recommended.
+- Pools for certain pods or namespaces give a node several blocks also with `maxBlocksPerHost: 1`, which counts only the blocks in the pools allowed for the pod
+  [v: source, `ipam.go`]. So they need the longer period too, and offline such a pod starts only if the node already has a block in its pool.
+- These settings hold for the whole cluster, core nodes included. The blocks of a node limit its pods: a /26 has 64 addresses, the kubelet's default is 110 pods, and none is claimed
+  offline. `blockSize: 25`, with 128, is recommended. It cannot be changed in a pool that exists [i].
 
 ## Alternatives
 
 | | Why not |
 |---|---|
-| `host-local` on the podCIDR | nothing against it: built, needs no writes, and has the same limits as one block per node. Recommended unless the cluster needs Calico's pools, reservations or `calicoctl ipam` for edge nodes |
+| `host-local` on the podCIDR | nothing against it: built, needs no writes, and has the same limit as one block per node. Recommended unless the cluster needs Calico's pools, reservations or `calicoctl ipam` for edge nodes |
 | Answer `200` and forget | two pods with one address |
 | A local etcd or apiserver per node | a second control plane to run and to merge |
 | Queue and replay all writes | the core has moved on; for most objects somebody else writes too, and nobody can say who is right |
 
 ## Limits
 
-- No block is claimed offline: a node needs one from before the outage, and when it is full, new pods wait.
+- No block is claimed offline: a node needs one from before the outage, and when all it has are full, new pods wait.
 - A lost record file loses which addresses are taken. If a file beside it says that something was not delivered, the node refuses offline writes and says so
   until an administrator clears it; its pods must be restarted. If all was delivered, it starts afresh with what it reads online.
 - An object that nobody on the node has written since the preset was enabled has no writer to deliver it: after an outage the core's version counts.

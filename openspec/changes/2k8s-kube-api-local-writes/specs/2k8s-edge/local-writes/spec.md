@@ -19,8 +19,9 @@ A cluster uses `calico-ipam`, and its edge nodes are to give their pods addresse
 |---|---|
 | the node reboots | each pod gets a new sandbox and an address of the node's block |
 | a sandbox ends | its address is free again, also for the next pod |
-| the block is full | new pods wait for a free address or for the core |
-| the node has no block yet | no pod on the pod network starts, as today |
+| the node's blocks are full | new pods wait for a free address or for the core |
+| the node has no block yet, or none in the pool that the pod must use | the pod does not start, as today |
+| the node has several blocks, and one that is empty on the core gets used | it stays the node's, unless kube-controllers has taken it meanwhile: see `leakGracePeriod` in the setup |
 | Calico's garbage collection frees an address on the core, as its pod was deleted there | the node's version replaces that; the kubelet then stops the pod, and the address is freed, at the latest by the next garbage collection |
 | the node's block is given to another node | the node overwrites nothing and reports it; its pods must be restarted |
 | the Node is deleted on the core | its block is free for other nodes. The hub refuses the node until it is reset and joins again, which removes its pods and records |
@@ -41,7 +42,8 @@ A cluster uses `calico-ipam`, and its edge nodes are to give their pods addresse
 For most clusters `host-local` on the node's podCIDR is enough, is simpler, and works today: see `openspec/reference/calico/README.md`. For
 `calico-ipam`, before the nodes' first pods:
 
-1. **One block per node, for it alone.** This is for the whole cluster, core nodes too:
+1. **Blocks for one node alone, and one block per node or a long `leakGracePeriod`.** This is for the whole cluster, core nodes too. `strictAffinity` is needed in
+   both cases. With one block per node:
 
    ```yaml
    apiVersion: crd.projectcalico.org/v1
@@ -50,9 +52,23 @@ For most clusters `host-local` on the node's podCIDR is enough, is simpler, and 
    spec: {strictAffinity: true, autoAllocateBlocks: true, maxBlocksPerHost: 1}
    ```
 
+   With several blocks per node, `maxBlocksPerHost` is higher or left out, and `leakGracePeriod: 720h` is recommended:
+
+   ```sh
+   kubectl patch kubecontrollersconfigurations.crd.projectcalico.org default --type merge \
+       -p '{"spec": {"controllers": {"node": {"leakGracePeriod": "720h"}}}}'
+   ```
+
+   - **Why:** kube-controllers takes a block that is empty on the core from a node that has another one, after this period, by default 15 minutes [v]. Offline the node may have filled it.
+   - **How long:** longer than the longest outage. It counts from when the block became empty, which may be before the outage [v]. If the block is taken all the same, the
+     node reports it, and its pods with addresses of that block must be restarted.
+   - **What it costs:** in the whole cluster a leaked address stays taken for that long. Do not set `0`: that turns the garbage collection of addresses off.
+   - **Pools for certain pods or namespaces** give a node several blocks also with `maxBlocksPerHost: 1`, which counts only blocks of the pools allowed for the pod [v].
+     They need the longer period too, and offline such a pod starts only if the node already has a block in its pool. Several pools for all pods of a site need nothing more.
+
 2. **A pool with `blockSize: 25`,** recommended: 128 addresses, enough for the kubelet's default of 110 pods and the node's tunnel address. With
    the default, 26, a node has 64, and further pods are scheduled to it but wait in `ContainerCreating`; that is enough only where `maxPods` is about 60 or
-   less. The size of a pool that exists cannot be changed [i], so set it when the pool is made. A /16 has 512 such blocks, one per node. A pool can be for one site:
+   less. The size of a pool that exists cannot be changed [i], so set it when the pool is made. A /16 has 512 such blocks. A pool can be for one site:
 
    ```yaml
    apiVersion: crd.projectcalico.org/v1
@@ -87,7 +103,7 @@ For most clusters `host-local` on the node's podCIDR is enough, is simpler, and 
    ```
 
    Where Calico keeps its data in `projectcalico.org/v3`, that is the group in the names.
-7. **Check** that each edge node has one confirmed `BlockAffinity` and has started a pod while connected.
+7. **Check** that each edge node has a confirmed `BlockAffinity`, one in each pool that its pods use, and has started a pod while connected.
 
 A node that has used `host-local` is drained first: its pods' addresses are in no block.
 
@@ -176,6 +192,11 @@ SHALL set the record aside and go on with the core's version. A `403` SHALL NOT 
 #### Scenario: Block given away during the outage
 - **WHEN** a node's block was given to another node during an outage
 - **THEN** the block is left as it is, and the Node's condition names it and says that the node's pods must be restarted
+
+#### Scenario: A second block that was empty before the outage
+- **WHEN** a node has two blocks, one of them empty on the core, and a pod gets an address of that one during an outage that is shorter than `leakGracePeriod`
+- **THEN** after the reconnect the block is still the node's and has the address
+- **AND** if kube-controllers has taken the block meanwhile, it is not made again, and the Node's condition names it
 
 #### Scenario: Node deleted during the outage
 - **WHEN** a node's Node was deleted during an outage, and the connection comes back
