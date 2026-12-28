@@ -379,17 +379,24 @@ func (c *Cache) passthrough(w http.ResponseWriter, r *http.Request, cl *client) 
 		c.serveFiltered(w, r, cl, gvr, v)
 		return
 	}
-	ctx := context.WithValue(r.Context(), clientKey{}, cl)
-	if r.Context().Value(flightKey{}) == nil && writeVerbs[r.Method] != "" {
+	var f *flight
+	if c.local != nil && writeVerbs[r.Method] != "" { // one that is not kept offline, as with impersonation
 		sel, _, _ := objectPath(r.URL.Path)
-		if f := c.local.begin(sel); f != nil { // of one that is not kept offline, as with impersonation
-			defer c.local.end(f)
-			if c.local.waits(sel) {
-				writeStatus(w, r, c.unavailableAs("the apiserver has yet to get the node's version of the object"))
-				return
-			}
-			ctx = context.WithValue(ctx, flightKey{}, f)
+		f = c.local.begin(sel)
+		defer c.local.end(f)
+		if f != nil && c.local.waits(sel) {
+			writeStatus(w, r, c.unavailableAs("the apiserver has yet to get the node's version of the object"))
+			return
 		}
+	}
+	c.forward(w, r, cl, f)
+}
+
+// forward sends r upstream; f is nil if it is no write of what localWrites keep.
+func (c *Cache) forward(w http.ResponseWriter, r *http.Request, cl *client, f *flight) {
+	ctx := context.WithValue(r.Context(), clientKey{}, cl)
+	if f != nil {
+		ctx = context.WithValue(ctx, flightKey{}, f)
 	}
 	c.proxy.ServeHTTP(w, r.WithContext(ctx))
 }

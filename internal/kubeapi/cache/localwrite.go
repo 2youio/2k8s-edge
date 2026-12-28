@@ -2,7 +2,6 @@ package cache
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"io"
 	"maps"
@@ -76,7 +75,7 @@ func (c *Cache) serveLocalWrite(w http.ResponseWriter, cl *client, lw *localWrit
 	switch {
 	case f != nil:
 		defer c.local.end(f)
-		c.passthrough(w, r.WithContext(context.WithValue(r.Context(), flightKey{}, f)), cl)
+		c.forward(w, r, cl, f)
 	case off && !slices.Contains(lw.rule.Verbs, lw.verb):
 		c.serveWriteOffline(w, r, cl)
 	default:

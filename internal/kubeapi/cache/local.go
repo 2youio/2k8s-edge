@@ -242,17 +242,22 @@ func (l *localWrites) load() error {
 	if err := l.loadRules(undelivered); err != nil {
 		return err
 	}
+	var gone []string
 	for _, k := range all {
 		rule, configured := l.rules[k.Resource]
 		switch {
 		case bypassed && k.Dirty:
 			err = l.setAside(k, SetAside{Why: "a version of 2k8s-kube-api that does not know it ran in between", IfLost: rule.IfLost})
 		case bypassed, !configured:
-			err = l.drop(k, false)
+			gone = append(gone, k.key().String())
+			delete(l.kept, k.key())
 		}
 		if err != nil {
 			return err
 		}
+	}
+	if err := dropRecords(l.store, bucketKept, slices.Values(gone)); err != nil {
+		return err
 	}
 	l.unverify()
 	return errors.Join(l.unmark(), l.seenOnline(now))
@@ -818,8 +823,11 @@ func (l *localWrites) waits(sel selector) bool {
 
 // get is what an online read of an object is answered with: the node's version if that is newer.
 func (l *localWrites) get(req *request, answer runtime.Object, err error) (runtime.Object, error) {
-	sel := req.selector()
-	if req.flight == nil || !sel.Get || (err != nil && !missing(sel, err)) {
+	if req.flight == nil {
+		return answer, err
+	}
+	sel := req.flight.sel
+	if !sel.Get || (err != nil && !missing(sel, err)) {
 		return answer, err
 	}
 	key := sel.keptKey()
