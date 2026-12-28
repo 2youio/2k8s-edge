@@ -139,6 +139,22 @@ Nothing else counts time: cached objects do not expire while the node is offline
 evicted unless a `Site` or a node label sets `autonomySeconds`. A cluster with a shorter
 `--cluster-signing-duration`, or a provider that caps tokens, has shorter times.
 
+## Writes while disconnected
+
+They are refused, not queued: a client gets `503` with `Retry-After` and must repeat the write once the node is connected. If it
+creates an object that it knows exists, it gets `409`, as from the apiserver.
+
+Some components write to the API when they start and fail without an answer, so they would not come back after a reboot offline.
+For them there are **presets**: lists of annotations of the node and its pods. A write that changes nothing else is answered as done, but
+is not stored, shown to anyone or sent later.
+
+- **Off by default.** The sample config [offline-writes.yaml](deploy/node/offline-writes.yaml) has one preset, `calico`, with
+  which a node with Calico starts again offline. [How to turn it on](deploy/node/README.md#calico-and-others-that-write-when-they-start), and
+  [why it is safe](openspec/specs/2k8s-edge/offline-writes/spec.md#the-calico-preset).
+- **Your own:** add a preset to the config and enable it, beside others if you like. It needs no new version of 2k8s-edge.
+- **Only for some annotations:** the component must repeat the write until the core has it, or nobody may need the value. Any other
+  value is lost, and nobody notices.
+
 ## Compared with KubeEdge and OpenYurt
 
 Both are mature CNCF projects in production use; 2k8s-edge is built and tested, but new and not yet in use. The table
@@ -155,7 +171,7 @@ compares 2k8s-edge as it is on `main` with the code of KubeEdge v1.23.1 and Open
 | Local cache | by identity, any client | one for the node, any client | by component; by default a list of system components, more by configuration |
 | Offline: object not in the cache | `503` | `404`, and an empty list for a list | `404` |
 | Offline: object that the apiserver said does not exist | `404`: the answer is cached, by identity | `404`, as for any object not in the cache | `404`, as for any object not in the cache |
-| Offline: writes | refused: `409` if a client creates an object that it knows exists, else `503`. With the [preset for Calico](deploy/node/README.md#calico-and-others-that-write-when-they-start), what Calico notes of a node's and its pods' addresses is answered as if done | refused | creates are answered as if done, deletes refused |
+| Offline: writes | refused: `409` if a client creates an object that it knows exists, else `503`. Those of only the annotations in a [preset](#writes-while-disconnected), such as Calico's, are answered as if done | refused | creates are answered as if done, deletes refused |
 | Protobuf from the edge API | yes | no, JSON and YAML | yes |
 | Discovery offline | all groups, OpenAPI | what was asked before | a few fixed paths |
 | Upstream conformance tests on edge nodes | all of them are run: 422 of 424 passed on Kubernetes 1.34 and 456 of 462 on 1.37, and all of them with `autonomySeconds: 300`; [full results](docs/conformance.md) | its CI runs a part, 222 of the 424 of 1.34: those of [six test packages](https://github.com/kubeedge/kubeedge/blob/v1.23.1/build/conformance/kubernetes/kube_conformance_test.go), without the serial ones and [a list of skips](https://github.com/kubeedge/kubeedge/blob/v1.23.1/build/conformance/kubernetes/edge_skip_case.yaml) | its CI has [tests of its own](https://github.com/openyurtio/openyurt/tree/v1.7.0/test/e2e) only. The one result found is of 2021: [27 failures](https://github.com/openyurtio/openyurt/issues/562) with 0.5.0 on Kubernetes 1.20, which passed with pods not going through `YurtHub`; [WebSocket support](https://github.com/openyurtio/openyurt/pull/673) followed, but no newer result |
