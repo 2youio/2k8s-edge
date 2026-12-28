@@ -26,6 +26,13 @@ jobs:
       - run: go mod tidy -diff
       - run: test -z "$(gofmt -l . | tee /dev/stderr)"
       - run: go vet ./...
+      - name: Get etcd and kube-apiserver, for the tests against a real one
+        run: |
+          curl -fsSL --proto '=https' --retry 5 -o envtest.tar.gz https://github.com/kubernetes-sigs/controller-tools/releases/download/envtest-v1.37.0/envtest-v1.37.0-linux-amd64.tar.gz
+          echo '1d1c453633b72c161a5d5a886cde7ac850be1a2ac796a9e1d4ffacacc64868295bdd2d57aa66cd0c158f5ce510f5dfe3fbc61ac21bd3dcfb875bd70658aa663a  envtest.tar.gz' | sha512sum -c
+          tar -xzf envtest.tar.gz -C "$RUNNER_TEMP"
+          rm envtest.tar.gz
+          echo "KUBEBUILDER_ASSETS=$RUNNER_TEMP/controller-tools/envtest" >>"$GITHUB_ENV"
       - run: go test -race -count=1 ./...
       # Not the runner's, which is older and reports what this one does not.
       - name: Install shellcheck

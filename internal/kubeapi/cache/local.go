@@ -351,7 +351,7 @@ func (l *localWrites) offline() bool {
 
 func (l *localWrites) unverify() {
 	for key, k := range l.kept {
-		if !k.unknown && len(l.mayWrite(k)) > 0 { // else nobody could deliver it
+		if l.deliverable(k) {
 			n := *k
 			n.unverified = true
 			l.kept[key] = &n
@@ -359,6 +359,9 @@ func (l *localWrites) unverify() {
 	}
 	clear(l.failed)
 }
+
+// deliverable reports whether somebody could deliver k.
+func (l *localWrites) deliverable(k *kept) bool { return !k.unknown && len(l.mayWrite(k)) > 0 }
 
 // mayWrite are the clients that the apiserver lets write k, as far as is known: first the one that did last.
 func (l *localWrites) mayWrite(k *kept) []Identity {
@@ -388,6 +391,9 @@ func (l *localWrites) owned(rule offlinewrites.LocalWrite, obj *unstructured.Uns
 // l.mu is held.
 func (l *localWrites) commit(have, next *kept, written bool) error {
 	key := cmp.Or(next, have).key()
+	if next != nil && l.offline() && l.deliverable(next) {
+		next.unverified = true // an answer from before the outage: the core may change it since
+	}
 	if next != nil && next.Dirty {
 		if err := l.mark(); err != nil {
 			return err
@@ -681,7 +687,9 @@ func (l *localWrites) answered(resp *http.Response, id Identity, f *flight) erro
 	if u != nil {
 		name = cmp.Or(name, u.GetName())
 	}
-	if f.written[keptKey(gr, f.sel.Namespace, name)] {
+	key := keptKey(gr, f.sel.Namespace, name)
+	l.offline()
+	if have := l.kept[key]; f.written[key] || have != nil && have.local() { // the node's version counts since
 		return apierrors.NewConflict(gr, name, errors.New("it was written meanwhile, while the apiserver was out of reach"))
 	}
 	switch created := resp.StatusCode == http.StatusCreated; {
@@ -692,7 +700,7 @@ func (l *localWrites) answered(resp *http.Response, id Identity, f *flight) erro
 			}
 		}
 	case resp.Request.Method == http.MethodDelete && (u == nil || u.GetDeletionTimestamp() == nil):
-		if have := l.kept[keptKey(gr, f.sel.Namespace, name)]; have != nil {
+		if have := l.kept[key]; have != nil {
 			err = l.gone(f, have)
 		}
 	case u == nil:

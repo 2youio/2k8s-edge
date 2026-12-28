@@ -38,7 +38,8 @@ cache does not take over the answer to an update. Without a base, writes get `50
 
 If the connection breaks between the apiserver's write and its answer, the client hears an error and does not use the address. The core has
 it as taken and the node as free, which is harmless: the node's version is delivered later. If its answer comes after all, when the object has been
-written offline, the client gets `409` instead.
+local since, whether or not it was written offline, the client gets `409` instead: the node's version does not have that address. A random test against a real
+apiserver found this [v].
 
 What the core can change meanwhile is Calico's garbage collection: it only frees addresses [v: source, `node/ipam.go` of kube-controllers]. It may
 free that of a pod that still runs on the node, **also in a block that nobody wrote offline**. So after each outage the node compares every object it has
@@ -74,8 +75,9 @@ files, and that version writes it only in `cache.db`: if it is later there, the 
 6. What was set aside is named in the Node's condition `EdgeLocalWritesDelivered`, with a number and the preset's `ifLost`: what to do on the node. An administrator
    clears it by the Node's annotation `edge.2you.io/local-writes-cleared: "<number>"`. The object itself is in the log, once.
 
-For Calico, 4 means that the node's block was given away: its Node was deleted during the outage. Pods with addresses of that block must
-be restarted, as another node may use them. It is the risk that `host-local` has with a podCIDR.
+For Calico, 4 means that the node's block was given away during the outage while the Node stayed. Pods with addresses of that block must
+be restarted, as another node may use them. If the Node was deleted, the block is free for others too, but then the node delivers nothing at all: the hub refuses
+its certificate until it has been reset and has joined again, which removes its pods and its records. It is the risk that `host-local` has with a podCIDR.
 
 A pod whose handle the garbage collection has deleted keeps its address in the block; when the pod ends, Calico finds no handle and leaves the address to the
 next garbage collection [v: source].

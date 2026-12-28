@@ -22,7 +22,8 @@ A cluster uses `calico-ipam`, and its edge nodes are to give their pods addresse
 | the block is full | new pods wait for a free address or for the core |
 | the node has no block yet | no pod on the pod network starts, as today |
 | Calico's garbage collection frees an address on the core, as its pod was deleted there | the node's version replaces that; the kubelet then stops the pod, and the address is freed, at the latest by the next garbage collection |
-| the Node is deleted on the core | its block may go to another node. The node overwrites nothing and reports it; its pods must be restarted |
+| the node's block is given to another node | the node overwrites nothing and reports it; its pods must be restarted |
+| the Node is deleted on the core | its block is free for other nodes. The hub refuses the node until it is reset and joins again, which removes its pods and records |
 
 **The preset `calico-ipam`, and why each resource is safe in it:**
 
@@ -107,11 +108,15 @@ It MAY say what to do on the node when an object cannot be delivered. `2k8s-kube
 
 ### Requirement: Online writes go to the apiserver unchanged
 While the tunnel is up, `2k8s-kube-api` SHALL pass a write of an object that is not waiting for delivery on as any other, and the client SHALL get the
-apiserver's answer. It SHALL store the object in that answer on disk before the client gets it. If the object was written offline before the answer came, the client SHALL get `409`.
+apiserver's answer. It SHALL store the object in that answer on disk before the client gets it. If an outage began before the answer came and the node has a version of the object, the client SHALL get `409`: the node goes on without that write.
 
 #### Scenario: Outage right after a write
 - **WHEN** a CNI plugin has just taken an address from the node's block, and the tunnel goes down
 - **THEN** the next pod gets another address
+
+#### Scenario: Outage during a write
+- **WHEN** the tunnel is taken for down after the apiserver has accepted a write, and its answer comes after that
+- **THEN** the client gets `409`, and what it wrote is not in the node's version nor, after the reconnect, in the core's
 
 ### Requirement: Offline writes of the node's own objects are kept
 While the tunnel is down, a write that a preset names, of an object that is the node's own before and after it, SHALL be answered as the apiserver
@@ -168,9 +173,13 @@ changed, and is the same object and still the node's, the node's content SHALL r
 If the core's object is gone, is another one, or is no longer the node's, or if the apiserver refuses its content, `2k8s-kube-api` SHALL NOT write it. It
 SHALL set the record aside and go on with the core's version. A `403` SHALL NOT set it aside: the object stays local and is tried again.
 
-#### Scenario: Node deleted during the outage
-- **WHEN** a node's Node was deleted during an outage and another node has its block now
+#### Scenario: Block given away during the outage
+- **WHEN** a node's block was given to another node during an outage
 - **THEN** the block is left as it is, and the Node's condition names it and says that the node's pods must be restarted
+
+#### Scenario: Node deleted during the outage
+- **WHEN** a node's Node was deleted during an outage, and the connection comes back
+- **THEN** the node writes nothing to the core, and once it has been reset and has joined again its pods get addresses of a block that it claims then
 
 ### Requirement: What is not delivered is reported
 The Node's condition `EdgeLocalWritesDelivered` SHALL be `False` and name the objects that were set aside, until an administrator has cleared them by an annotation of

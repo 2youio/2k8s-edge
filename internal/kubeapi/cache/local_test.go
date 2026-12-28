@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -480,48 +481,75 @@ func TestLocalWritesRecreated(t *testing.T) {
 	e.aside(0)
 }
 
-// The answer to an online write comes after the object was written offline.
+// The answer to an online write comes when the outage has begun.
 func TestLocalWritesOvertaken(t *testing.T) {
-	arrived, goOn := make(chan bool), make(chan bool)
-	var hold bool
-	e := newLocalEnv(t, func(c *Config) {
-		tr := c.Transport
-		c.Transport = roundTripperFunc(func(r *http.Request) (*http.Response, error) {
-			resp, err := tr.RoundTrip(r)
-			if hold && r.Method == http.MethodPut {
-				hold = false
-				arrived <- true
-				<-goOn
+	for _, tc := range []struct {
+		name          string
+		written       bool // offline, before the answer
+		method, path  string
+		code          int
+		core, has, no string
+	}{
+		{"written since", true, http.MethodPut, widgets + "/w1", 409, "widgets/w1", "3", "2"},
+		{"not written since", false, http.MethodPut, widgets + "/w1", 409, "widgets/w1", "1", "2"},
+		{"created", false, http.MethodPost, gadgets, 201, "gadgets/g9", "b", "changed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			arrived, goOn := make(chan bool), make(chan bool)
+			var hold atomic.Bool
+			e := newLocalEnv(t, func(c *Config) {
+				tr := c.Transport
+				c.Transport = roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+					resp, err := tr.RoundTrip(r)
+					if r.Method == tc.method && hold.CompareAndSwap(true, false) {
+						arrived <- true
+						<-goOn
+					}
+					return resp, err
+				})
+			})
+			w := e.ready()
+			hold.Store(true)
+			sent := use(w, "2")
+			if tc.method == http.MethodPost {
+				sent = gadget("g9")
 			}
-			return resp, err
+			body, _ := json.Marshal(sent)
+			code := make(chan int)
+			go func() {
+				req, _ := http.NewRequest(tc.method, e.env.local.URL+tc.path, bytes.NewReader(body))
+				req.Header.Set("Authorization", "Bearer "+e.tok)
+				resp, err := http.DefaultClient.Do(req)
+				if err != nil {
+					code <- 0
+					return
+				}
+				resp.Body.Close()
+				code <- resp.StatusCode
+			}()
+			<-arrived
+			e.tun.down.Store(true) // the connection stays
+			if tc.written {
+				e.send(200, e.tok, http.MethodPut, widgets+"/w1", use(w, "3"))
+			}
+			goOn <- true
+			if c := <-code; c != tc.code {
+				t.Error("the client got", c)
+			}
+			res, name, _ := strings.Cut(tc.core, "/")
+			if res == "gadgets" { // the core changes it in the outage
+				g := e.core(res, name).DeepCopy()
+				_ = unstructured.SetNestedField(g.Object, "changed", "spec", "a")
+				e.api.put(g)
+			}
+			e.tun.set(false)
+			e.delivered()
+			spec, _ := json.Marshal(e.core(res, name).Object["spec"])
+			if got := string(spec); strings.Contains(got, `"`+tc.no+`"`) || !strings.Contains(got, `"`+tc.has+`"`) {
+				t.Error("the core has", got)
+			}
+			e.aside(0)
 		})
-	})
-	w := e.ready()
-	hold = true
-	body, _ := json.Marshal(use(w, "2"))
-	code := make(chan int)
-	go func() {
-		req, _ := http.NewRequest(http.MethodPut, e.env.local.URL+widgets+"/w1", bytes.NewReader(body))
-		req.Header.Set("Authorization", "Bearer "+e.tok)
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			code <- 0
-			return
-		}
-		resp.Body.Close()
-		code <- resp.StatusCode
-	}()
-	<-arrived
-	e.tun.down.Store(true) // the connection stays
-	e.send(200, e.tok, http.MethodPut, widgets+"/w1", use(w, "3"))
-	goOn <- true
-	if c := <-code; c != 409 {
-		t.Error("the first client got", c)
-	}
-	e.tun.set(false)
-	e.delivered()
-	if got := used(e.core("widgets", "w1")); strings.Contains(got, "2") || !strings.Contains(got, "3") {
-		t.Error("the core has", got)
 	}
 }
 
