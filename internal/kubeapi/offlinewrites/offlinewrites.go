@@ -1,5 +1,5 @@
-// Package offlinewrites reads which writes 2k8s-kube-api answers as done while the apiserver is out
-// of reach, though nobody gets them. deploy/node/offline-writes.yaml is a sample.
+// Package offlinewrites reads which writes 2k8s-kube-api answers while the apiserver is out of reach:
+// as done though nobody gets them, or kept to be delivered. deploy/node/offline-writes.yaml is a sample.
 package offlinewrites
 
 import (
@@ -12,14 +12,92 @@ import (
 	"slices"
 	"strings"
 
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/validation"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/yaml"
 )
 
-// Preset are the annotations that one component writes.
+// Preset is what one component writes.
 type Preset struct {
 	PodAnnotations  []string `json:"podAnnotations,omitempty"`  // of a pod of this node
 	NodeAnnotations []string `json:"nodeAnnotations,omitempty"` // of this node
+	// LocalWrites are the resources whose writes the node keeps, to deliver them later.
+	LocalWrites []LocalWrite `json:"localWrites,omitempty"`
+}
+
+// LocalWrite is a resource whose objects are a node's own.
+type LocalWrite struct {
+	Resource string   `json:"resource"` // <plural>.<group>
+	Verbs    []string `json:"verbs"`
+	Owned    Owned    `json:"owned"`
+	// IfLost is what to do on the node when an object can no longer be delivered.
+	IfLost string `json:"ifLost,omitempty"`
+	// Preset is the name of the one that this is of.
+	Preset string `json:"-"`
+}
+
+// GroupResource is l.Resource.
+func (l LocalWrite) GroupResource() schema.GroupResource {
+	return schema.ParseGroupResource(l.Resource)
+}
+
+// Owned is the rule for the objects that are the node's: either the first two or CreatedHere.
+type Owned struct {
+	// Field is the path of a field, as spec.node, that has Value, with {node} for the node's name.
+	Field string `json:"field,omitempty"`
+	Value string `json:"value,omitempty"`
+	// CreatedHere is of objects created through the node's 2k8s-kube-api, under names that no other node uses.
+	CreatedHere bool `json:"createdHere,omitempty"`
+}
+
+const nodeInValue = "{node}"
+
+// Of returns the value of Field that makes an object that of node.
+func (o Owned) Of(node string) string { return strings.ReplaceAll(o.Value, nodeInValue, node) }
+
+// Verbs that can be kept.
+const (
+	VerbCreate = "create"
+	VerbUpdate = "update" // and patch
+	VerbDelete = "delete"
+)
+
+func (l LocalWrite) check() error {
+	gr := l.GroupResource()
+	if len(validation.IsDNS1035Label(gr.Resource)) > 0 || len(validation.IsDNS1123Subdomain(gr.Group)) > 0 {
+		return errors.New("is not <plural>.<group>, as widgets.example.com")
+	}
+	if builtinGroup(gr.Group) {
+		return errors.New("is of a built-in API: only custom resources can be a node's own")
+	}
+	if len(l.Verbs) == 0 {
+		return errors.New("has no verbs")
+	}
+	for i, v := range l.Verbs {
+		if v != VerbCreate && v != VerbUpdate && v != VerbDelete {
+			return fmt.Errorf("has the verb %q, not one of create, update, delete", v)
+		}
+		if slices.Contains(l.Verbs[:i], v) {
+			return fmt.Errorf("has the verb %s twice", v)
+		}
+	}
+	switch o := l.Owned; {
+	case o.CreatedHere && (o.Field != "" || o.Value != ""), !o.CreatedHere && o.Field == "":
+		return errors.New("needs owned with either field and value, or createdHere")
+	case o.CreatedHere:
+	case slices.Contains(strings.Split(o.Field, "."), ""):
+		return fmt.Errorf("has the field %q, not a path as spec.node", o.Field)
+	case !strings.Contains(o.Value, nodeInValue):
+		return fmt.Errorf("has the value %q without %s: the objects would be every node's", o.Value, nodeInValue)
+	}
+	return nil
+}
+
+// builtinGroup reports whether the apiserver itself serves a group.
+func builtinGroup(group string) bool {
+	return !strings.Contains(group, ".") || clientgoscheme.Scheme.IsGroupRegistered(group) ||
+		group == "apiextensions.k8s.io" || group == "apiregistration.k8s.io"
 }
 
 type config struct {
@@ -28,7 +106,7 @@ type config struct {
 	Presets map[string]Preset `json:"presets,omitempty"`
 }
 
-// Parse returns all annotations of the enabled presets in a config.
+// Parse returns the enabled presets of a config as one.
 func Parse(b []byte) (Preset, error) {
 	var c config
 	if err := yaml.UnmarshalStrict(b, &c); err != nil {
@@ -41,8 +119,14 @@ func Parse(b []byte) (Preset, error) {
 				return Preset{}, fmt.Errorf("preset %s: %q is not the name of an annotation: %s", name, a, strings.Join(why, "; "))
 			}
 		}
+		for _, l := range p.LocalWrites {
+			if err := l.check(); err != nil {
+				return Preset{}, fmt.Errorf("preset %s: localWrites: %q %w", name, l.Resource, err)
+			}
+		}
 	}
 	var all Preset
+	from := map[string]string{} // the preset of a resource
 	for _, name := range c.Enabled {
 		p, ok := c.Presets[name]
 		if !ok {
@@ -50,6 +134,13 @@ func Parse(b []byte) (Preset, error) {
 		}
 		all.PodAnnotations = append(all.PodAnnotations, p.PodAnnotations...)
 		all.NodeAnnotations = append(all.NodeAnnotations, p.NodeAnnotations...)
+		for _, l := range p.LocalWrites {
+			if other, ok := from[l.Resource]; ok {
+				return Preset{}, fmt.Errorf("localWrites: %s is in the presets %s and %s, or twice in one", l.Resource, other, name)
+			}
+			from[l.Resource], l.Preset = name, name
+			all.LocalWrites = append(all.LocalWrites, l)
+		}
 	}
 	return all, nil
 }

@@ -27,7 +27,9 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	utiljson "k8s.io/apimachinery/pkg/util/json"
 	"k8s.io/apimachinery/pkg/util/strategicpatch"
+	"k8s.io/apimachinery/pkg/util/uuid"
 	"k8s.io/apimachinery/pkg/watch"
 
 	"github.com/2youio/2k8s-edge/internal/kubeapi/satoken"
@@ -56,6 +58,8 @@ var fakeResources = map[string]fakeResource{
 	"discovery.k8s.io/v1/endpointslices":  {schema.GroupVersionKind{Group: "discovery.k8s.io", Version: "v1", Kind: "EndpointSlice"}, true},
 	"crd.projectcalico.org/v1/ippools":    {schema.GroupVersionKind{Group: "crd.projectcalico.org", Version: "v1", Kind: "IPPool"}, false},
 	"crd.projectcalico.org/v1/tiers":      {schema.GroupVersionKind{Group: "crd.projectcalico.org", Version: "v1", Kind: "Tier"}, false},
+	"example.com/v1/widgets":              {schema.GroupVersionKind{Group: "example.com", Version: "v1", Kind: "Widget"}, false},
+	"example.com/v1/gadgets":              {schema.GroupVersionKind{Group: "example.com", Version: "v1", Kind: "Gadget"}, false},
 	"/v1/endpoints":                       {schema.GroupVersionKind{Version: "v1", Kind: "Endpoints"}, true},
 }
 
@@ -462,6 +466,10 @@ func (f *fakeAPI) serveWrite(w http.ResponseWriter, r *http.Request, fp fakePath
 		}
 	}
 	f.mu.Unlock()
+	if code == 0 && strings.HasPrefix(fp.res, "example.com/") {
+		f.writeCustom(w, r, fp, body)
+		return
+	}
 	if code != 0 {
 		f.status(w, r, &apierrors.StatusError{ErrStatus: metav1.Status{Status: metav1.StatusFailure, Code: int32(code), Reason: metav1.StatusReasonInvalid, Message: "write refused"}})
 		return
@@ -478,6 +486,55 @@ func (f *fakeAPI) serveWrite(w http.ResponseWriter, r *http.Request, fp fakePath
 		obj = f.put(next)
 	}
 	f.write(w, r, http.StatusOK, obj.DeepCopyObject())
+}
+
+// writeCustom writes as the apiserver does.
+func (f *fakeAPI) writeCustom(w http.ResponseWriter, r *http.Request, fp fakePath, body []byte) {
+	gr := schema.GroupResource{Group: "example.com", Resource: strings.TrimPrefix(fp.res, "example.com/v1/")}
+	now := &unstructured.Unstructured{}
+	if r.Method != http.MethodDelete || len(body) > 0 {
+		if err := utiljson.Unmarshal(body, &now.Object); err != nil {
+			panic(err)
+		}
+	}
+	name := fp.name
+	if name == "" {
+		name = now.GetName()
+	}
+	f.mu.Lock()
+	have, ok := f.objs[fp.res]["/"+name].(*unstructured.Unstructured)
+	f.mu.Unlock()
+	switch {
+	case r.Method == http.MethodPost && ok:
+		f.status(w, r, apierrors.NewAlreadyExists(gr, name))
+		return
+	case r.Method != http.MethodPost && !ok:
+		f.status(w, r, apierrors.NewNotFound(gr, name))
+		return
+	case r.Method == http.MethodDelete:
+		uid, _, _ := unstructured.NestedString(now.Object, "preconditions", "uid")
+		rv, _, _ := unstructured.NestedString(now.Object, "preconditions", "resourceVersion")
+		if (uid != "" && uid != string(have.GetUID())) || (rv != "" && rv != have.GetResourceVersion()) {
+			f.status(w, r, apierrors.NewConflict(gr, name, errors.New("precondition")))
+			return
+		}
+		f.remove(have)
+		f.write(w, r, http.StatusOK, &metav1.Status{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Status"}, Status: metav1.StatusSuccess})
+		return
+	case r.Method == http.MethodPut:
+		if now.GetResourceVersion() != have.GetResourceVersion() || (now.GetUID() != "" && now.GetUID() != have.GetUID()) {
+			f.status(w, r, apierrors.NewConflict(gr, name, errors.New("modified")))
+			return
+		}
+		now.SetUID(have.GetUID())
+	case r.Method == http.MethodPost:
+		now.SetUID(uuid.NewUUID())
+	}
+	code := http.StatusOK
+	if r.Method == http.MethodPost {
+		code = http.StatusCreated
+	}
+	f.write(w, r, code, f.put(now))
 }
 
 func patchPod(p *corev1.Pod, patch []byte) (*corev1.Pod, error) {

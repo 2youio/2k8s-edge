@@ -42,6 +42,7 @@ func (s *Store) loadOnline() error {
 		return err
 	}
 	if o.Seen.IsZero() {
+		s.created = true
 		now := time.Now()
 		return s.setOnline(onlineTime{Seen: now, Clock: now})
 	}

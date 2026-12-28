@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"sync"
 	"syscall"
 	"time"
@@ -162,6 +163,7 @@ func serve(ctx context.Context, args []string) error {
 		KubeletName:      cache.CommonName(kubelet),
 		OfflineWrites:    offlineWrites,
 		Store:            store,
+		LocalWritesFile:  filepath.Join(filepath.Dir(*storePath), "local-writes.db"),
 		Offline:          func() bool { return tun.DownFor() > offlineAfter },
 		NonResource:      docs.Serve,
 		View:             pods.View(sitelocal.View{}), // no endpoints, until the node is known
@@ -209,6 +211,7 @@ func serve(ctx context.Context, args []string) error {
 		})
 	})
 	wg.Go(func() { docs.Run(agentCtx, c) })
+	wg.Go(func() { reportLocalWrites(agentCtx, c, nodeClient, kubelet) })
 	wg.Go(func() { watchNode(agentCtx, c, pods, localPods, ln.Addr().String(), kubelet, restored) })
 	expiry := []expiring{kubeletExpiry(kubelet)}
 	if pods.On() {
@@ -218,7 +221,7 @@ func serve(ctx context.Context, args []string) error {
 	wg.Go(func() { pods.Run(agentCtx, c.Stored, nodeClient, api, serveHTTP) })
 	defer wg.Wait()
 	defer stopAgent()
-	srv := &http.Server{Handler: withMetrics(api, expiry, localPods.Refused), TLSConfig: tunnel.ServerTLS(certs.Get, clientCAs), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
+	srv := &http.Server{Handler: withMetrics(api, expiry, localPods.Refused, localWritesMetrics(c)), TLSConfig: tunnel.ServerTLS(certs.Get, clientCAs), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
 	srv.RegisterOnShutdown(c.EndWatches)
 	return serveHTTP(ctx, ln, srv)
 }

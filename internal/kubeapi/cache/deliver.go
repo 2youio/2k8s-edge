@@ -1,0 +1,354 @@
+package cache
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"slices"
+	"time"
+
+	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
+)
+
+// failure is of a delivery that is tried again.
+type failure struct {
+	since, next time.Time
+	delay       time.Duration
+	why         string
+}
+
+const maxDeliverDelay = time.Minute
+
+var errNoCredential = errors.New("the client that wrote it has not sent a request with a valid token")
+
+// deliverAll delivers what is due, in the order of the writes.
+func (l *localWrites) deliverAll(ctx context.Context) {
+	l.mu.Lock()
+	var due []*kept
+	if !l.offline() {
+		for key, k := range l.kept {
+			if k.local() && !l.c.now().Before(l.failed[key].next) {
+				due = append(due, k)
+			}
+		}
+	}
+	l.mu.Unlock()
+	slices.SortFunc(due, func(a, b *kept) int { return cmp.Compare(a.Seq, b.Seq) })
+	for _, k := range due {
+		if ctx.Err() != nil || l.c.offline() {
+			return
+		}
+		l.noteDelivery(k, l.deliver(ctx, k.key()))
+	}
+}
+
+// noteDelivery keeps why k waits, if it does.
+func (l *localWrites) noteDelivery(k *kept, err error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	key := k.key()
+	if err == nil {
+		delete(l.failed, key)
+		return
+	}
+	if l.offline() {
+		return
+	}
+	now := l.c.now()
+	f, again := l.failed[key]
+	if !again {
+		f.since = now
+	}
+	if !errors.Is(err, errNoCredential) { // which costs nothing to find out
+		f.delay = min(max(2*f.delay, l.c.cfg.DeliverEvery), maxDeliverDelay)
+		f.next = now.Add(f.delay)
+	}
+	if f.why != err.Error() && k.Dirty {
+		l.c.cfg.Logf("cache: local writes: %s waits: %v", k, err)
+	}
+	f.why = err.Error()
+	l.failed[key] = f
+}
+
+// deliver makes the core's object under key like the node's, or sets the node's aside. An error is of a try to be repeated.
+func (l *localWrites) deliver(ctx context.Context, key string) error {
+	for range 10 {
+		l.mu.Lock()
+		k := l.kept[key]
+		if k == nil || !k.local() {
+			l.mu.Unlock()
+			return nil
+		}
+		cl := l.credential(k)
+		l.mu.Unlock()
+		if cl == nil {
+			return errNoCredential
+		}
+		core, err := l.send(ctx, cl, http.MethodGet, k.selector(), nil)
+		if err != nil && !missing(k.selector(), err) {
+			return err
+		}
+		done, err := l.step(ctx, cl, k, core)
+		if done || err != nil {
+			return err
+		}
+	}
+	return errors.New("the object keeps changing")
+}
+
+// credential is the one to deliver k with: its writer's, else that of another client that may write such objects, or wants to.
+func (l *localWrites) credential(k *kept) *client {
+	for _, id := range append(l.mayWrite(k), l.asking[k.Resource]) {
+		if cl := l.c.credential(id); cl != nil {
+			return cl
+		}
+	}
+	return nil
+}
+
+// step does the next thing for k, given the core's object, nil if there is none.
+func (l *localWrites) step(ctx context.Context, cl *client, k *kept, core *unstructured.Unstructured) (done bool, err error) {
+	rule := l.rules[k.Resource]
+	switch {
+	case core == nil:
+		switch {
+		case k.obj == nil, !k.Dirty && rule.Owned.CreatedHere:
+			return true, l.settle(k, nil)
+		case k.created():
+			return l.sendCreate(ctx, cl, k)
+		}
+		return true, l.giveUp(k, "it is gone on the core", nil)
+	case core.GetUID() != k.CoreUID:
+		switch {
+		case k.Sent != "":
+			return false, l.adopt(k, core)
+		case k.obj == nil:
+			return true, l.settle(k, nil)
+		case k.created() && sameContent(k.obj, core):
+			return true, l.settle(k, core)
+		case k.created():
+			return true, l.giveUp(k, "the core has another object of that name", core)
+		}
+		return true, l.giveUp(k, "it was replaced by another object on the core", core)
+	case !l.owned(rule, core):
+		return true, l.giveUp(k, "it is no longer this node's on the core", core)
+	case k.obj == nil || k.created(): // what the core has goes first
+		uid, rv := core.GetUID(), core.GetResourceVersion()
+		_, err := l.send(ctx, cl, http.MethodDelete, k.selector(), &metav1.DeleteOptions{
+			TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "DeleteOptions"}, Preconditions: &metav1.Preconditions{UID: &uid, ResourceVersion: &rv}})
+		if err == nil && k.obj == nil {
+			return true, l.settle(k, nil)
+		}
+		return false, l.retry(k, err)
+	case !k.Dirty && core.GetResourceVersion() == k.CoreRV, sameContent(k.obj, core):
+		return true, l.settle(k, core)
+	}
+	obj := bare(k.obj)
+	obj.SetUID(core.GetUID())
+	obj.SetResourceVersion(core.GetResourceVersion())
+	return l.sendObject(ctx, cl, http.MethodPut, k, obj)
+}
+
+// sendCreate creates k on the core. That it is about to is stored before: the answer may be lost.
+func (l *localWrites) sendCreate(ctx context.Context, cl *client, k *kept) (done bool, err error) {
+	before := k.Sent != "" // which may still arrive
+	sent, ok, err := l.amend(k, func(n *kept) { n.CoreUID, n.CoreRV, n.Sent = "", "", k.obj.GetUID() })
+	if err != nil || !ok {
+		return false, err
+	}
+	done, err = l.sendObject(ctx, cl, http.MethodPost, sent, bare(k.obj))
+	if !done && !before && (err == nil || apierrors.IsForbidden(err)) { // an answer that nothing was created
+		_, _, aerr := l.amend(sent, func(n *kept) { n.Sent = "" })
+		err = errors.Join(err, aerr)
+	}
+	return done, err
+}
+
+func (l *localWrites) sendObject(ctx context.Context, cl *client, method string, k *kept, obj *unstructured.Unstructured) (done bool, err error) {
+	now, err := l.send(ctx, cl, method, k.selector(), obj)
+	switch {
+	case err == nil:
+		return true, l.settle(k, now)
+	case apierrors.IsBadRequest(err), apierrors.IsInvalid(err), apierrors.IsRequestEntityTooLargeError(err):
+		return true, l.giveUp(k, "the apiserver refused it: "+err.Error(), nil)
+	}
+	return false, l.retry(k, err)
+}
+
+// retry is nil if err only says that the core's object changed.
+func (l *localWrites) retry(k *kept, err error) error {
+	if apierrors.IsConflict(err) || apierrors.IsAlreadyExists(err) || missing(k.selector(), err) {
+		return nil
+	}
+	return err
+}
+
+// amend changes a copy of k, unless k was written since, and returns it.
+func (l *localWrites) amend(k *kept, change func(*kept)) (*kept, bool, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := l.kept[k.key()]
+	if now == nil || now.Seq != k.Seq {
+		return nil, false, nil
+	}
+	n := *now
+	change(&n)
+	if err := l.commit(now, &n, true); err != nil {
+		return nil, false, err
+	}
+	return &n, true, nil
+}
+
+// adopt takes core for the object that k was sent as.
+func (l *localWrites) adopt(k *kept, core *unstructured.Unstructured) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := l.kept[k.key()]
+	if now == nil {
+		return nil
+	}
+	n := *now
+	if err := n.adopt(k.Sent, core); err != nil {
+		return err
+	}
+	return l.commit(now, &n, true)
+}
+
+// adopt makes core the object that k is to replace. An object with the UID sent is that one.
+func (k *kept) adopt(sent types.UID, core *unstructured.Unstructured) error {
+	k.CoreUID, k.CoreRV, k.Sent = core.GetUID(), core.GetResourceVersion(), ""
+	if k.obj == nil || k.obj.GetUID() != sent {
+		return nil
+	}
+	obj := k.obj.DeepCopy()
+	obj.SetUID(core.GetUID())
+	return k.hold(obj)
+}
+
+// settle notes that the core has k now, as core, or not at all if that is nil. If k was written
+// meanwhile, that is to be delivered yet.
+func (l *localWrites) settle(k *kept, core *unstructured.Unstructured) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := l.kept[k.key()]
+	if now == nil {
+		return nil
+	}
+	n := *now
+	switch {
+	case now.Seq == k.Seq && core == nil:
+		if err := l.c.cfg.Store.dropGets(k.selector()); err != nil {
+			return err
+		}
+		return l.commit(now, nil, true)
+	case now.Seq == k.Seq && !l.owned(l.rules[k.Resource], core):
+		return l.commit(now, nil, true)
+	case now.Seq == k.Seq:
+		if err := n.take(core); err != nil {
+			return err
+		}
+	case core == nil:
+		if n.CoreUID, n.CoreRV, n.Sent = "", "", ""; n.obj == nil {
+			return l.commit(now, nil, true)
+		}
+	default:
+		sent := types.UID("")
+		if k.obj != nil {
+			sent = k.obj.GetUID()
+		}
+		if err := n.adopt(sent, core); err != nil {
+			return err
+		}
+	}
+	return l.commit(now, &n, true)
+}
+
+// giveUp sets the present version of k aside, and goes on with the core's if that is the node's.
+func (l *localWrites) giveUp(k *kept, why string, core *unstructured.Unstructured) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := l.kept[k.key()]
+	if now == nil {
+		return nil
+	}
+	rule := l.rules[k.Resource]
+	if err := l.setAside(now, SetAside{Why: why, IfLost: rule.IfLost}); err != nil {
+		return err
+	}
+	if core == nil || rule.Owned.CreatedHere || !l.owned(rule, core) {
+		return nil
+	}
+	n := &kept{Resource: k.Resource, Namespace: k.Namespace, Name: k.Name, Writer: now.Writer}
+	if err := n.take(core); err != nil {
+		return err
+	}
+	return l.commit(nil, n, true)
+}
+
+// bare is a copy of u without what the apiserver gives an object.
+func bare(u *unstructured.Unstructured) *unstructured.Unstructured {
+	u = u.DeepCopy()
+	for _, f := range []string{"uid", "resourceVersion", "creationTimestamp", "generation", "managedFields", "selfLink"} {
+		unstructured.RemoveNestedField(u.Object, "metadata", f)
+	}
+	return u
+}
+
+func sameContent(a, b *unstructured.Unstructured) bool {
+	return equality.Semantic.DeepEqual(bare(a).Object, bare(b).Object)
+}
+
+// send sends a request of sel's object with cl's credentials, and returns the object in the answer. A deletion's
+// answer is not looked at.
+func (l *localWrites) send(ctx context.Context, cl *client, method string, sel selector, body any) (*unstructured.Unstructured, error) {
+	h := http.Header{"Accept": {mediaJSON}}
+	var r io.Reader
+	if body != nil {
+		data, err := json.Marshal(body)
+		if err != nil {
+			return nil, err
+		}
+		h.Set("Content-Type", mediaJSON)
+		r = bytes.NewReader(data)
+	}
+	path := sel
+	if method == http.MethodPost {
+		path.Name = ""
+	}
+	resp, err := l.c.do(ctx, cl, method, path.path(), nil, h, r, true)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode/100 != 2 {
+		if resp.StatusCode == http.StatusUnauthorized {
+			l.c.refused(cl)
+		}
+		return nil, statusError(resp)
+	}
+	if method == http.MethodDelete {
+		_, err := io.Copy(io.Discard, resp.Body)
+		return nil, err
+	}
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, errOffline{err}
+	}
+	obj, err := decode(data)
+	if err != nil {
+		return nil, err
+	}
+	u, ok := obj.(*unstructured.Unstructured)
+	if !ok || u.GetUID() == "" {
+		return nil, errors.New("the apiserver's answer is not the object")
+	}
+	return u, nil
+}

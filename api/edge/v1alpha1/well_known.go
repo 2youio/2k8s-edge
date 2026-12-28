@@ -67,6 +67,12 @@ const (
 	// ConditionEdgeKubeletUnreachable says that the core cannot dial the node's kubelet by the
 	// Node's address and port, and why. A node that never had the problem has no such condition.
 	ConditionEdgeKubeletUnreachable = "EdgeKubeletUnreachable"
+	// ConditionEdgeLocalWritesDelivered says whether the core has what the node kept of the writes during an outage.
+	// A node that never had a problem with that has no such condition.
+	ConditionEdgeLocalWritesDelivered = "EdgeLocalWritesDelivered"
+	// AnnotationLocalWritesCleared has the highest number, of those in that condition's message, that an
+	// administrator has dealt with.
+	AnnotationLocalWritesCleared = "edge.2you.io/local-writes-cleared"
 
 	// LabelEdgeRole marks edge nodes of every kind. A kubelet may not set it: 2k8s-hub does.
 	LabelEdgeRole = "node-role.kubernetes.io/edge"
@@ -87,6 +93,14 @@ const (
 	ReasonAddressShared = "AddressShared"
 	ReasonOtherPort     = "OtherPort"
 	ReasonReachable     = "Reachable"
+)
+
+// Reasons of the EdgeLocalWritesDelivered condition.
+const (
+	ReasonDelivered     = "Delivered"
+	ReasonSetAside      = "SetAside"
+	ReasonRecordsLost   = "RecordsLost"
+	ReasonWaitsForWrite = "Waiting"
 )
 
 // PodAPIAddress is where the pods of every edge node reach its 2k8s-kube-api, which is

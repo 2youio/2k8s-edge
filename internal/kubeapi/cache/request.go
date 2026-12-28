@@ -68,6 +68,7 @@ type request struct {
 	bookmarks   bool
 	initial     bool // sendInitialEvents=true
 	target      target
+	flight      *flight // of an online read of kept objects
 }
 
 // selector is the identity-independent part of a selection's key.

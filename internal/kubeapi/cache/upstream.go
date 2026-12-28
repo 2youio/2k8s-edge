@@ -275,6 +275,14 @@ func statusError(resp *http.Response) error {
 
 // fetch gets and decodes an upstream answer.
 func (c *Cache) fetch(ctx context.Context, cl *client, sel selector, q url.Values, background bool) (runtime.Object, error) {
+	f := c.local.begin(sel)
+	defer c.local.end(f)
+	obj, err := c.fetched(ctx, cl, sel, q, background)
+	c.local.read(f, obj, err, q.Get("resourceVersion") == "")
+	return obj, err
+}
+
+func (c *Cache) fetched(ctx context.Context, cl *client, sel selector, q url.Values, background bool) (runtime.Object, error) {
 	resp, err := c.upstream(ctx, cl, sel, q, background)
 	if err != nil {
 		c.refusedRead(cl.id, sel, q.Get("resourceVersion") == "", err)
@@ -448,6 +456,9 @@ func (s *selection) follow(ctx context.Context, resp *http.Response) error {
 		}
 		switch typ := watch.EventType(we.Type); typ {
 		case watch.Added, watch.Modified, watch.Deleted:
+			if s.sel.Labels == "" && s.sel.Fields == "" { // else one may only cease to match
+				s.c.local.event(s.sel, obj, typ == watch.Deleted)
+			}
 			err = s.apply(typ, obj)
 		case watch.Bookmark:
 			rv, rerr := objectRV(obj)

@@ -43,6 +43,8 @@ type Store struct {
 	// crash ends the process on damage met while the file is in use.
 	crash  func(any)
 	online atomic.Pointer[onlineTime]
+	// created is of a file that had no time online.
+	created bool
 }
 
 // crash moves the file at path aside, for an empty start, and panics where no
@@ -129,9 +131,9 @@ var errDamaged = errors.New("damaged cache file")
 // fileMode lets only the owner at the Secrets and tokens in the file.
 const fileMode = 0o600
 
-// openSound opens the file and creates its buckets. After an unclean stop it
-// checks all of the file: bbolt panics on a bad page, or faults past its end.
-func openSound(path string) (db *bolt.DB, err error) {
+// openSound opens the file, creates its buckets and runs then, if there is one. After an unclean stop
+// it checks all of the file: bbolt panics on a bad page, or faults past its end.
+func openSound(path string, buckets [][]byte, then func(*bolt.Tx) error) (db *bolt.DB, err error) {
 	defer debug.SetPanicOnFault(debug.SetPanicOnFault(true))
 	defer func() {
 		if r := recover(); r != nil {
@@ -151,12 +153,15 @@ func openSound(path string) (db *bolt.DB, err error) {
 	}
 	if err = db.View(func(tx *bolt.Tx) error { return check(tx, path) }); err == nil {
 		err = db.Update(func(tx *bolt.Tx) error {
-			for _, b := range [][]byte{bucketTokens, bucketIDs, bucketOpen, bucketState, bucketIssued, bucketReports} {
+			for _, b := range buckets {
 				if _, err := tx.CreateBucketIfNotExists(b); err != nil {
 					return err
 				}
 			}
-			return dropObsolete(tx)
+			if then == nil {
+				return nil
+			}
+			return then(tx)
 		})
 	}
 	if err != nil {
@@ -212,11 +217,12 @@ func dropObsolete(tx *bolt.Tx) error {
 // OpenStore opens or creates the bbolt file at path. A damaged file is moved
 // to path.damaged: the cache fills again.
 func OpenStore(path string) (*Store, error) {
-	db, err := openSound(path)
+	buckets := [][]byte{bucketTokens, bucketIDs, bucketOpen, bucketState, bucketIssued, bucketReports}
+	db, err := openSound(path, buckets, dropObsolete)
 	if errors.Is(err, errDamaged) {
 		log.Printf("cache: %s: %v; starting empty", path, err)
 		if err = os.Rename(path, path+".damaged"); err == nil {
-			db, err = openSound(path)
+			db, err = openSound(path, buckets, dropObsolete)
 		}
 	}
 	if err != nil {
@@ -852,4 +858,16 @@ func selections(tx *bolt.Tx, keep func(*bolt.Bucket, selMeta) bool) ([]storedSel
 		})
 	})
 	return out, err
+}
+
+// dropGets drops what every identity has stored of gets of sel's object.
+func (s *Store) dropGets(sel selector) error {
+	return s.update(func(tx *bolt.Tx) error {
+		return tx.Bucket(bucketIDs).ForEachBucket(func(id []byte) error {
+			if selBucket(tx, string(id), sel.key()) == nil {
+				return nil
+			}
+			return dropBucket(tx, string(id), sel.key())
+		})
+	})
 }

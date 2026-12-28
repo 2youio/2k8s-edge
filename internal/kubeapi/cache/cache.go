@@ -7,6 +7,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"maps"
 	"net/http"
@@ -44,6 +45,8 @@ type Config struct {
 	OfflineWrites offlinewrites.Preset
 	// Store is the disk cache.
 	Store *Store
+	// LocalWritesFile is where the objects of OfflineWrites.LocalWrites are kept; empty for not at all.
+	LocalWritesFile string
 
 	// Offline, if set, reports the tunnel down without trying it.
 	Offline func() bool
@@ -73,8 +76,10 @@ type Config struct {
 	KeyRefresh time.Duration
 	// RetryAfter is the Retry-After of 503 answers.
 	RetryAfter time.Duration
-	Logf       func(format string, args ...any)
-	Now        func() time.Time
+	// DeliverEvery is how often local writes are looked at that wait for their delivery.
+	DeliverEvery time.Duration
+	Logf         func(format string, args ...any)
+	Now          func() time.Time
 }
 
 // Cache is an http.Handler serving the local Kubernetes API.
@@ -101,6 +106,7 @@ type Cache struct {
 	viewed atomic.Pointer[viewed]
 
 	reports reports
+	local   *localWrites
 }
 
 // New returns a Cache; Close stops its upstream watches.
@@ -121,6 +127,7 @@ func New(cfg Config) (*Cache, error) {
 	cfg.Retention = cmp.Or(cfg.Retention, 30*24*time.Hour)
 	cfg.KeyRefresh = max(cmp.Or(cfg.KeyRefresh, time.Hour), keyRetryMin)
 	cfg.RetryAfter = cmp.Or(cfg.RetryAfter, 5*time.Second)
+	cfg.DeliverEvery = cmp.Or(cfg.DeliverEvery, time.Second)
 	if cfg.Logf == nil {
 		cfg.Logf = log.Printf
 	}
@@ -142,6 +149,12 @@ func New(cfg Config) (*Cache, error) {
 	c.reports = reports{pods: pods, changed: make(chan struct{}, 1)}
 	c.viewed.Store(newViewed(cfg.View, c.shownReports()))
 	c.proxy, c.upgrade = c.newProxy(), http1Only(cfg.Transport)
+	if c.local, err = c.openLocalWrites(); err != nil {
+		return nil, fmt.Errorf("the writes kept offline: %w", err)
+	}
+	if c.local != nil {
+		c.wg.Go(func() { c.local.run(c.ctx) })
+	}
 	c.wg.Go(func() {
 		select {
 		case <-c.ctx.Done():
@@ -164,7 +177,7 @@ func (c *Cache) prune(ctx context.Context) {
 		return
 	}
 	now := c.now()
-	if err := c.cfg.Store.SeenOnline(now); err != nil {
+	if err := errors.Join(c.local.seenOnline(now), c.cfg.Store.SeenOnline(now)); err != nil {
 		c.cfg.Logf("cache: recording the time online: %v", err)
 	}
 	gone, err := c.cfg.Store.pruneTokens(now)
@@ -227,6 +240,9 @@ func (c *Cache) EndWatches() { c.stop() }
 func (c *Cache) Close() {
 	c.stop()
 	c.wg.Wait()
+	if err := c.local.close(); err != nil {
+		c.cfg.Logf("cache: closing the writes kept offline: %v", err)
+	}
 }
 
 func (c *Cache) now() time.Time { return c.cfg.Now() }
@@ -252,6 +268,7 @@ func (c *Cache) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	tokenOf, isTokenRequest := tokenRequestPath(r)
 	pod, isPodStatus := podStatusPath(r)
 	req, ok := parseRequest(r, cl.id)
+	lw, isLocalWrite := c.local.of(r, cl)
 	switch {
 	case impersonating(r.Header) || cl.expired(c.now()):
 		// Expired by this clock: the apiserver's decides, if it can be reached.
@@ -262,6 +279,8 @@ func (c *Cache) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		c.serveTokenRequest(w, r, cl, tokenOf)
 	case isPodStatus && cl.kubelet():
 		c.servePodStatus(w, r, cl, pod)
+	case isLocalWrite:
+		c.serveLocalWrite(w, r, cl, lw)
 	case !ok && isResource && c.offline():
 		c.serveWriteOffline(w, r, cl)
 	case !ok:
@@ -334,7 +353,10 @@ func (c *Cache) newProxy() *httputil.ReverseProxy {
 func (c *Cache) passthroughFailed(w http.ResponseWriter, r *http.Request, cl *client, err error) {
 	if r.Context().Err() == nil {
 		c.cfg.Logf("cache: pass-through %s %s: %v", r.Method, r.URL.Path, err)
-		writeStatus(w, r, c.refusal(cl))
+		if !isStatus(err) {
+			err = c.refusal(cl)
+		}
+		writeStatus(w, r, err)
 	}
 }
 

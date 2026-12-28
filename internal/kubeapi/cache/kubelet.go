@@ -18,6 +18,11 @@ import (
 func (c *Cache) noteWritten(resp *http.Response) error {
 	r := resp.Request
 	cl := r.Context().Value(clientKey{}).(*client)
+	if f, ok := r.Context().Value(flightKey{}).(*flight); ok {
+		if err := c.local.answered(resp, cl.id, f); err != nil {
+			return err
+		}
+	}
 	if r.Method == http.MethodGet || resp.StatusCode/100 != 2 || r.URL.Query().Has("dryRun") {
 		return nil
 	}

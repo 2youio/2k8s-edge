@@ -41,17 +41,26 @@ func (c *Cache) serveRead(w http.ResponseWriter, r *http.Request, cl *client, re
 		}
 		base = m.RV
 	}
+	req.flight = c.local.begin(sel)
+	defer c.local.end(req.flight)
 	answer, err := c.fetch(r.Context(), cl, sel, q, false)
+	stored := false
 	switch {
 	case err == nil:
 		_ = c.storeRead(cl.id, sel, answer, base) // the answer is good without
 		if covered && q.Get("resourceVersion") == "" {
 			present.listed(answer)
 		}
-		answer, err = c.answer(req, answer)
 	case isOffline(err):
+		stored = true
 		if err = c.vouch(cl); err == nil {
 			answer, err = c.storedAnswer(req)
+		}
+	}
+	if !stored {
+		answer, err = c.local.get(req, answer, err)
+		if err == nil {
+			answer, err = c.answer(req, answer)
 		}
 	}
 	if err == nil || apierrors.IsNotFound(err) {
@@ -182,6 +191,9 @@ func (c *Cache) storedList(req *request) (runtime.Object, error) {
 			_ = c.storeRead(req.id, sel, list, 0)
 		}
 	}
+	if items, err = c.local.list(req, items, true, true); err != nil {
+		return nil, err
+	}
 	return c.listAnswer(req, m.gvk(), items, strconv.FormatUint(m.RV, 10))
 }
 
@@ -192,7 +204,7 @@ func (c *Cache) Stored(id Identity, gvr schema.GroupVersionResource, namespace, 
 
 // storedGet answers a get from the store.
 func (c *Cache) storedGet(req *request) (runtime.Object, error) {
-	obj, err := c.storedObject(req.id, req.selector())
+	obj, err := c.local.getOffline(req.id, req.selector(), func() (runtime.Object, error) { return c.storedObject(req.id, req.selector()) })
 	if err != nil {
 		return nil, err
 	}
@@ -244,11 +256,14 @@ func (c *Cache) answer(req *request, obj runtime.Object) (runtime.Object, error)
 	if err != nil {
 		return nil, err
 	}
-	list, err := c.listAnswer(req, obj.GetObjectKind().GroupVersionKind(), items, rv)
+	from, err := meta.ListAccessor(obj)
 	if err != nil {
 		return nil, err
 	}
-	from, err := meta.ListAccessor(obj)
+	if items, err = c.local.list(req, items, false, from.GetContinue() == ""); err != nil {
+		return nil, err
+	}
+	list, err := c.listAnswer(req, obj.GetObjectKind().GroupVersionKind(), items, rv)
 	if err != nil {
 		return nil, err
 	}
