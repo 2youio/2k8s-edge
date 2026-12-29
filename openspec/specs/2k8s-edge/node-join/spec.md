@@ -13,7 +13,7 @@ service. The kubelet SHALL use containerd through CRI and SHALL reach the API on
 
 #### Scenario: Fresh node
 - **WHEN** `join.sh` runs on a host with containerd, for a cluster that has what `docs/requirements.md` asks for
-- **THEN** `kubelet` and `2k8s-kube-api` are active, and the node is `Ready` within 5 minutes once it has a podCIDR and a CNI config
+- **THEN** `kubelet` and `2k8s-kube-api` are active, and the node is `Ready` within 5 minutes once it has a CNI config and, unless the hubs run with `--pod-cidrs=none`, a podCIDR
 
 ### Requirement: Nodes join by kubelet TLS bootstrap
 The kubelet SHALL get its client certificate by CSR through the tunnel, with a bootstrap token, and SHALL rotate it
