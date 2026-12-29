@@ -15,8 +15,8 @@ This is not the Certified Kubernetes mark, which is given to whole distributions
 
 ## How they were run
 
-- On 2026-12-28, release [26.12.0-rc4](https://github.com/2youio/2k8s-edge/releases/tag/v26.12.0-rc4). Its
-  `conformance-26.12.0-rc4.tar.gz` has the reports, JUnit files and logs of all six runs. Every release has such a file.
+- On 2026-12-29, release [26.12.0-rc6](https://github.com/2youio/2k8s-edge/releases/tag/v26.12.0-rc6). Its
+  `conformance-26.12.0-rc6.tar.gz` has the reports, JUnit files and logs of all six runs. Every release has such a file.
 - With `autonomySeconds: 300` only the tests that may run beside others, 395 and 433. The other 29 of each version, which run
   one at a time, were run with the defaults only, and all passed.
 - With the upstream image `registry.k8s.io/conformance` of the cluster's own version, unchanged.
@@ -31,14 +31,14 @@ To run them again, start the workflow `conformance`, or see [tests/conformance](
 
 On the two edge nodes, and none on the control plane node:
 
-| Pods, 26.12.0-rc4 | edge-1 | edge-2 | Other nodes |
+| Pods, 26.12.0-rc6 | edge-1 | edge-2 | Other nodes |
 |---|---|---|---|
-| 1.34, with the defaults | 242 | 251 | 0 |
-| 1.34, `autonomySeconds: 300` | 254 | 230 | 0 |
-| 1.34, tests that run one at a time | 181 | 182 | 0 |
-| 1.37, with the defaults | 296 | 226 | 0 |
-| 1.37, `autonomySeconds: 300` | 266 | 261 | 0 |
-| 1.37, tests that run one at a time | 185 | 178 | 0 |
+| 1.34, with the defaults | 239 | 253 | 0 |
+| 1.34, `autonomySeconds: 300` | 262 | 223 | 0 |
+| 1.34, tests that run one at a time | 182 | 181 | 0 |
+| 1.37, with the defaults | 245 | 278 | 0 |
+| 1.37, `autonomySeconds: 300` | 252 | 287 | 0 |
+| 1.37, tests that run one at a time | 174 | 189 | 0 |
 
 The runner puts a taint on every node that is not under test, and watches that it stays. It also records the node of each
 test pod: `podsByNode` in `run.json`, and `elsewhere` for pods on nodes that are not under test, which no run has.
