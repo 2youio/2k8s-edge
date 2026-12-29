@@ -1,20 +1,29 @@
 ## ADDED Requirements
 
 ### Requirement: Endpoints follow a node that changes its zone
-When the label `topology.kubernetes.io/zone` of an edge node, 2k8s-edge's or KubeEdge's, is changed, added or removed, `2k8s-hub` SHALL have Kubernetes write the new
+When the label `topology.kubernetes.io/zone` of a 2k8s-edge node is changed, added or removed, or a node becomes a 2k8s-edge node, `2k8s-hub` SHALL have Kubernetes write the new
 zone into the endpoints of the pods that run on it, without a restart of a pod. It SHALL do so by the annotation
 `edge.2you.io/zones-refreshed` on their Services, and SHALL NOT write EndpointSlices.
+It SHALL NOT do so for KubeEdge nodes.
 
 #### Scenario: Node joins a site
-- **WHEN** a node with a running pod of a Service gets both labels of site `a`
+- **WHEN** a 2k8s-edge node with a running pod of a Service gets both labels of site `a`
 - **THEN** within a minute the clients on the other nodes of site `a` see its endpoint, and the pod was not restarted
 
 #### Scenario: Node leaves a site
 - **WHEN** the node gets both labels of site `b` instead
 - **THEN** within a minute the clients in site `a` no longer see its endpoint, and those in site `b` do
 
+#### Scenario: KubeEdge node changes its zone
+- **WHEN** a KubeEdge node gets another zone, and no 2k8s-edge node has endpoints with a wrong one
+- **THEN** the hub writes to no Service
+
+#### Scenario: Converted node
+- **WHEN** a KubeEdge node whose endpoints have an old zone becomes a 2k8s-edge node
+- **THEN** within a minute its endpoints have its zone
+
 #### Scenario: Changed while no hub led
-- **WHEN** a node's zone changes while no hub runs
+- **WHEN** the zone of a 2k8s-edge node changes while no hub runs
 - **THEN** its endpoints are corrected within a minute after a hub begins to lead the controllers
 
 #### Scenario: Kubernetes sees the label late
@@ -30,7 +39,7 @@ zone into the endpoints of the pods that run on it, without a restart of a pod. 
 - **THEN** the hub does not touch its Service
 
 #### Scenario: Nothing to correct
-- **WHEN** a hub begins to lead, and all endpoints have the zones of their nodes
+- **WHEN** a hub begins to lead, and all endpoints of 2k8s-edge nodes have the zones of their nodes
 - **THEN** it writes to no Service
 
 ### Requirement: The hub changes nothing else of a Service

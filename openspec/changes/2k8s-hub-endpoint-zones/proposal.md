@@ -16,9 +16,11 @@ Today the docs tell the operator to restart the node's pods, which is easy to fo
 
 - **A controller in `2k8s-hub`** finds the Services whose endpoints have another zone than their nodes, and sets the annotation
   `edge.2you.io/zones-refreshed` on them. That makes Kubernetes process them, and write the zones.
-- It looks when the zone of an edge node changes, and when a hub begins to lead the controllers. KubeEdge nodes count too: a site can have both kinds.
+- It looks when the zone of a 2k8s-edge node changes, when a node becomes one, and when a hub begins to lead the controllers.
+- **Not covered: KubeEdge nodes.** If one changes its site, its endpoints keep the old zone as today, also for the 2k8s-edge nodes of a site with
+  both kinds. Whoever moves it has to touch the Services or restart its pods, until the cluster has no KubeEdge nodes.
 - **New rights of the hub:** list EndpointSlices and patch Services, in the whole cluster. An admission policy limits the second to that annotation.
-- The docs no longer tell to restart pods.
+- The docs tell to restart pods only for KubeEdge nodes.
 
 ## Capabilities
 

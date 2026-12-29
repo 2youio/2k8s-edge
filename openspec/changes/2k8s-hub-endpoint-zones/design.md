@@ -21,7 +21,8 @@ endpoints for a moment.
 
 ## Z2 — When it looks
 
-- An edge node of any kind (`nodes.IsAnyEdge`) has another `topology.kubernetes.io/zone` than before, or the label is gone.
+- A 2k8s-edge node (`nodes.IsEdge`) has another `topology.kubernetes.io/zone` than before, or the label is gone.
+- A node becomes a 2k8s-edge node, as after a conversion: its zone may have changed under KubeEdge.
 - Once when a hub begins to lead: a zone may have changed while none did.
 
 The work item is the cluster, not a node: changes within 5 seconds share one look, as when a whole site is labelled. A look lists the EndpointSlices in pages of 500, and keeps
@@ -29,11 +30,13 @@ only the names of Services to touch. Nothing is watched or cached: at 1000 nodes
 
 ## Z3 — Which Services
 
-A Service is touched if one of its slices has an endpoint whose `nodeName` is an edge node of the cluster and whose `zone` is not that node's label, where no zone is the same as no label.
+A Service is touched if one of its slices has an endpoint whose `nodeName` is a 2k8s-edge node of the cluster and whose `zone` is not that node's label, where no zone is the same as no label.
 Left alone are:
 
 - slices without the label `endpointslice.kubernetes.io/managed-by: endpointslice-controller.k8s.io`: written by hand, mirrored or another controller's. A touch would not change them.
-- endpoints of nodes that are gone or are not edge nodes: Kubernetes deals with the first, and the filter does not ask about the second.
+- endpoints of nodes that are gone: Kubernetes deals with them.
+- endpoints of other nodes, KubeEdge's too: the hub looks after its own nodes only. In a site with both kinds, the 2k8s-edge nodes so go by an
+  old zone of a KubeEdge node that has moved. If a Service is touched for a 2k8s-edge node, Kubernetes corrects all its endpoints, also those.
 
 ## Z4 — Again until it is right
 

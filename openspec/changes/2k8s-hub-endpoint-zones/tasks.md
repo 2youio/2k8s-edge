@@ -6,7 +6,7 @@
 
 ## 2. The controller
 
-- [ ] 2.1 `internal/controller/endpointzone`: wake at a zone change of an edge node and at the start; changes within 5 s share one look
+- [ ] 2.1 `internal/controller/endpointzone`: wake at a zone change of a 2k8s-edge node, when a node becomes one, and at the start; changes within 5 s share one look
 - [ ] 2.2 The look: slices in pages, compared with the Nodes in the cache; only the names of Services kept
 - [ ] 2.3 The annotation, at most 10 patches per second; a Service that is gone is skipped
 - [ ] 2.4 Again after 10 s, 20 s and so on; after 10 minutes the event on the node
@@ -26,5 +26,5 @@
 
 ## 5. Docs
 
-- [ ] 5.1 `README.md` and `docs/install.md`: no restart of pods after a change of the site
+- [ ] 5.1 `README.md` and `docs/install.md`: no restart of pods after a change of the site, except for KubeEdge nodes
 - [ ] 5.2 D6 in `openspec/reference/2k8s-edge/README.md`: who corrects the zone
