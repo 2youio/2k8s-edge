@@ -1,0 +1,46 @@
+## ADDED Requirements
+
+### Requirement: Endpoints follow a node that changes its zone
+When the label `topology.kubernetes.io/zone` of an edge node, 2k8s-edge's or KubeEdge's, is changed, added or removed, `2k8s-hub` SHALL have Kubernetes write the new
+zone into the endpoints of the pods that run on it, without a restart of a pod. It SHALL do so by the annotation
+`edge.2you.io/zones-refreshed` on their Services, and SHALL NOT write EndpointSlices.
+
+#### Scenario: Node joins a site
+- **WHEN** a node with a running pod of a Service gets both labels of site `a`
+- **THEN** within a minute the clients on the other nodes of site `a` see its endpoint, and the pod was not restarted
+
+#### Scenario: Node leaves a site
+- **WHEN** the node gets both labels of site `b` instead
+- **THEN** within a minute the clients in site `a` no longer see its endpoint, and those in site `b` do
+
+#### Scenario: Changed while no hub led
+- **WHEN** a node's zone changes while no hub runs
+- **THEN** its endpoints are corrected within a minute after a hub begins to lead the controllers
+
+#### Scenario: Kubernetes sees the label late
+- **WHEN** Kubernetes still writes the old zone after the Service was annotated
+- **THEN** the hub annotates it again, after growing delays
+
+#### Scenario: It does not help
+- **WHEN** an endpoint has the wrong zone 10 minutes after the change
+- **THEN** the hub stops, and an event on the node names the Service
+
+#### Scenario: Slices of others
+- **WHEN** an EndpointSlice that Kubernetes' own controller does not manage has another zone than its node
+- **THEN** the hub does not touch its Service
+
+#### Scenario: Nothing to correct
+- **WHEN** a hub begins to lead, and all endpoints have the zones of their nodes
+- **THEN** it writes to no Service
+
+### Requirement: The hub changes nothing else of a Service
+The release SHALL have an admission policy that refuses each update of a Service by `2k8s-hub` that changes anything but the annotation
+`edge.2you.io/zones-refreshed`.
+
+#### Scenario: Another change
+- **WHEN** the ServiceAccount of `2k8s-hub` patches the selector, a port, a label or another annotation of a Service
+- **THEN** the apiserver refuses it
+
+#### Scenario: Hub without the rights
+- **WHEN** `2k8s-hub` may not list EndpointSlices or patch Services
+- **THEN** its log says so, and its other controllers work

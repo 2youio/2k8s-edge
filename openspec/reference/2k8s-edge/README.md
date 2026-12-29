@@ -460,6 +460,8 @@ in-cluster config, are part of what a conformant cluster does.
 | S14 | Any conformant cluster: one manifest, kubelet access without apiserver flags, install with kubectl, tests on kubeadm, k3s and MicroK8s | R14 | S2, S3 | archived: [`2k8s-edge-any-cluster`](../../changes/archive/2026-12-22-2k8s-edge-any-cluster/), spec [`any-cluster`](../../specs/2k8s-edge/any-cluster/spec.md) |
 | S15 | The apiserver reaches pods on edge nodes; edge pods reach `kubernetes.default` | R3, R14, R16 | S3, S6, S14 | [`2k8s-edge-pod-access`](../../changes/archive/2026-12-23-2k8s-edge-pod-access/) |
 | S16 | Writes of a node's own objects kept offline and delivered later, by configured presets; Calico's IPAM is the first | R7 | S7 | [`2k8s-kube-api-local-writes`](../../changes/archive/2026-12-28-2k8s-kube-api-local-writes/) |
+| S17 | Edge nodes without podCIDRs, for a CNI that needs none, as Calico's IPAM | R7, R14 | S8, S16 | [`2k8s-hub-no-pod-cidrs`](../../changes/2k8s-hub-no-pod-cidrs/) |
+| S18 | The hub has the zones of endpoints corrected when a node changes its site | R8 | S6, S8 | [`2k8s-hub-endpoint-zones`](../../changes/2k8s-hub-endpoint-zones/) |
 
 ### State
 
@@ -477,6 +479,7 @@ all passed.
 | S10, S11 | not started |
 | S12 | not scheduled |
 | S16 | built, in CI: against a real apiserver at random, and with Calico's IPAM on two edge nodes |
+| S17, S18 | not started |
 
 The first release candidate is 26.12.0-rc1; there is no final release yet.
 

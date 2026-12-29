@@ -1,0 +1,54 @@
+# Design
+
+Marks: [v] checked, with how; [i] inferred; [?] to check. "Source" is Kubernetes' EndpointSlice controller in 1.34.0, 1.37.0 and `master` of 2026-12.
+
+## What Kubernetes does
+
+- It writes a node's zone into an endpoint when it reconciles the Service [v: source, `reconciler.go`].
+- When a Node's zone label changes, it queues only the Services whose topology hints were overloaded, not those with a pod there [v: source, `updateNode`].
+- Any update of a Service queues it, also one of an annotation, and the reconciliation then replaces an endpoint whose zone differs [v: source].
+- Else it comes to each Service with its resync, a period between 12 and 24 hours by default [i: `--min-resync-period`, 12 h].
+
+Not yet seen on a cluster: task 1.1.
+
+## Z1 — Touch the Service, not the slice
+
+The annotation `edge.2you.io/zones-refreshed` gets the time as its value, so each try is a change. Kubernetes stays the only writer of endpoints.
+
+Rejected: writing the zone into the EndpointSlices. It needs the right to write any endpoint's address, and competes with Kubernetes' controller.
+The edge nodes looking up each endpoint's site: each would have to know all other nodes, also offline (D8). Deleting the slices: clients would see no
+endpoints for a moment.
+
+## Z2 — When it looks
+
+- An edge node of any kind (`nodes.IsAnyEdge`) has another `topology.kubernetes.io/zone` than before, or the label is gone.
+- Once when a hub begins to lead: a zone may have changed while none did.
+
+The work item is the cluster, not a node: changes within 5 seconds share one look, as when a whole site is labelled. A look lists the EndpointSlices in pages of 500, and keeps
+only the names of Services to touch. Nothing is watched or cached: at 1000 nodes with DaemonSets on each, the slices are large, and zones seldom change.
+
+## Z3 — Which Services
+
+A Service is touched if one of its slices has an endpoint whose `nodeName` is an edge node of the cluster and whose `zone` is not that node's label, where no zone is the same as no label.
+Left alone are:
+
+- slices without the label `endpointslice.kubernetes.io/managed-by: endpointslice-controller.k8s.io`: written by hand, mirrored or another controller's. A touch would not change them.
+- endpoints of nodes that are gone or are not edge nodes: Kubernetes deals with the first, and the filter does not ask about the second.
+
+## Z4 — Again until it is right
+
+Kubernetes' controller reads Nodes from a cache of its own, which may not have the new label yet when the Service changes; then it writes the old zone again, and nothing
+tells it later. So the hub looks again after 10 seconds, and then after twice the time each, and touches what is still wrong. After 10 minutes it stops,
+with a Warning event on each node concerned that names some of the Services. The next change of a zone or of the leader starts anew.
+
+Patches are limited to 10 per second. Each makes one reconciliation in Kubernetes, and, where a zone was wrong, one change of a slice, which each edge
+node with a watch gets, as with any change of an endpoint. A node may change its own zone label [v: NodeRestriction's list], so one that was taken over could
+cause this again and again: the limit and the 5 seconds hold for all changes together.
+
+## Z5 — Rights
+
+RBAC cannot limit a patch to an annotation, and who can write any Service can lead its traffic elsewhere. A ValidatingAdmissionPolicy, as those in
+`deploy/hub/policy.yaml`, refuses every update of a Service by the ServiceAccount of `2k8s-hub` that changes the spec, labels, finalizers, owners or
+any other annotation. `failurePolicy: Fail`, as there.
+
+Without the rights, as with an older manifest, the controller logs it once and tries again with the next change: it must not end the other controllers.
