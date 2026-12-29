@@ -815,13 +815,13 @@ if [ -n "$sites" ]; then
     wait_for 90 ten_requests
 
     step "two nodes in one site"
+    everywhere_uids() { kubectl get pods -l app=everywhere -o 'jsonpath={.items[*].metadata.uid}'; }
+    uids=$(everywhere_uids)
     kubectl label node edge-3 "topology.2you.io/site=site-1" "topology.kubernetes.io/zone=site-1"
-    # Endpoints get the new zone only with the next change of the Service, such as new pods.
-    kubectl rollout restart daemonset/everywhere
-    kubectl rollout status daemonset/everywhere --timeout=180s
-    wait_for 90 shows "$edge" "edge-1 edge-3"
-    wait_for 90 shows "$edge-3" "edge-1 edge-3"
-    wait_for 90 shows "$edge-2" "edge-2"
+    # The hub has Kubernetes correct the zones of the endpoints.
+    wait_for 60 shows "$edge" "edge-1 edge-3"
+    wait_for 60 shows "$edge-3" "edge-1 edge-3"
+    wait_for 60 shows "$edge-2" "edge-2"
     wait_for 90 site_status site-1 2
     # other <jsonpath> is of the pod on edge-3.
     other() { kubectl get pods -l app=everywhere --field-selector spec.nodeName=edge-3 -o "jsonpath={.items[0]$1}"; }
@@ -839,6 +839,24 @@ if [ -n "$sites" ]; then
     connect_pods "$edge" edge-1 "$edge-3" edge-3
     wait_for 30 on_other
     wait_for 60 both_answer
+
+    step "a node goes to another site"
+    kubectl label --overwrite node edge-3 "topology.2you.io/site=site-2" "topology.kubernetes.io/zone=site-2"
+    wait_for 60 shows "$edge" "edge-1"
+    wait_for 60 shows "$edge-3" "edge-2 edge-3"
+    wait_for 60 shows "$edge-2" "edge-2 edge-3"
+    [ "$(everywhere_uids)" = "$uids" ] || fail "the changes of the site replaced pods"
+    refreshed() { kubectl get service "$1" -o 'jsonpath={.metadata.annotations.edge\.2you\.io/zones-refreshed}'; }
+    [ -n "$(refreshed everywhere)" ] || fail "the zones were not corrected by the hub"
+    [ -z "$(refreshed web)" ] || fail "the hub has touched a Service whose endpoints have the right zones"
+    # may <patch>: the hub may patch the Service so.
+    may() { kubectl patch service everywhere --as=system:serviceaccount:2k8s-edge:2k8s-hub --dry-run=server -p "$1"; }
+    may '{"metadata": {"annotations": {"edge.2you.io/zones-refreshed": "x"}}}'
+    for patch in '{"spec": {"selector": {"app": "web"}}}' '{"spec": {"ports": [{"port": 80, "targetPort": 81}]}}' \
+        '{"metadata": {"labels": {"a": "b"}}}' '{"metadata": {"annotations": {"a": "b"}}}'; do
+        if may "$patch" 2>"$work/refusal"; then fail "the hub may patch a Service with $patch"; fi
+        grep -q 2k8s-hub-services "$work/refusal" || fail "not refused by the policy: $(cat "$work/refusal")"
+    done
 
     step "two nodes with one address"
     # reaches <node>: the apiserver reaches the node's kubelet.

@@ -46,6 +46,9 @@ const (
 	// site on edge nodes.
 	LabelServiceSiteLocal = "service.2you.io/site-local"
 
+	// AnnotationZonesRefreshed on a Service is when 2k8s-hub last had Kubernetes write the zones of its endpoints.
+	AnnotationZonesRefreshed = "edge.2you.io/zones-refreshed"
+
 	// KeyAutonomy with the value "false", as a pod's label or annotation, leaves its tolerations alone.
 	KeyAutonomy = "edge.2you.io/autonomy"
 
@@ -94,6 +97,9 @@ const (
 	ReasonOtherPort     = "OtherPort"
 	ReasonReachable     = "Reachable"
 )
+
+// ReasonEndpointZonesOutdated is that of an event on a node whose endpoints keep the zone that it had before.
+const ReasonEndpointZonesOutdated = "EndpointZonesOutdated"
 
 // Reasons of the EdgeLocalWritesDelivered condition.
 const (

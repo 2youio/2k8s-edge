@@ -119,9 +119,10 @@ END
 ```
 
 A node has its site in two labels with the same value, `topology.2you.io/site` and
-`topology.kubernetes.io/zone`. Set them when it joins: Kubernetes writes the zone into the endpoints
-of a pod when it starts, and does not correct it later. After a change, restart the node's pods. No
-core node may have a zone with the name of a site.
+`topology.kubernetes.io/zone`. Best set them when it joins. Kubernetes writes the zone into the endpoints
+of a pod when it starts, and does not correct it soon if it changes. `2k8s-hub` has it do so, by the annotation
+`edge.2you.io/zones-refreshed` on the Services; if that does not help for 10 minutes, the node gets the event `EndpointZonesOutdated`.
+It does not do this for KubeEdge nodes: after a change, restart the pods of such a node. No core node may have a zone with the name of a site.
 
 A Service with the label `service.2you.io/site-local: "false"` keeps all its endpoints. `kubernetes.default` leads
 to the node's own `2k8s-kube-api` in any case, see [requirements.md](requirements.md#pods-that-use-the-api).

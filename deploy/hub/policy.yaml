@@ -60,3 +60,45 @@ metadata:
 spec:
   policyName: 2k8s-hub-node-inputs
   validationActions: [Deny]
+---
+# 2k8s-hub may patch Services, for the annotation edge.2you.io/zones-refreshed: not to lead their traffic elsewhere.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: 2k8s-hub-services
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [UPDATE]
+        resources: [services]
+  matchConditions:
+    - name: from-2k8s-hub
+      expression: request.userInfo.username == 'system:serviceaccount:2k8s-edge:2k8s-hub'
+  variables:
+    - name: new
+      expression: "has(object.metadata.annotations) ? object.metadata.annotations : {}"
+    - name: old
+      expression: "has(oldObject.metadata.annotations) ? oldObject.metadata.annotations : {}"
+  validations:
+    - message: 2k8s-hub may change nothing of a Service but the annotation edge.2you.io/zones-refreshed
+      expression: >-
+        object.spec == oldObject.spec
+        && (has(object.metadata.labels) ? object.metadata.labels : {})
+        == (has(oldObject.metadata.labels) ? oldObject.metadata.labels : {})
+        && (has(object.metadata.finalizers) ? object.metadata.finalizers : [])
+        == (has(oldObject.metadata.finalizers) ? oldObject.metadata.finalizers : [])
+        && (has(object.metadata.ownerReferences) ? object.metadata.ownerReferences : [])
+        == (has(oldObject.metadata.ownerReferences) ? oldObject.metadata.ownerReferences : [])
+        && variables.new.all(k, k == 'edge.2you.io/zones-refreshed' || (k in variables.old && variables.old[k] == variables.new[k]))
+        && variables.old.all(k, k == 'edge.2you.io/zones-refreshed' || k in variables.new)
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: 2k8s-hub-services
+spec:
+  policyName: 2k8s-hub-services
+  validationActions: [Deny]

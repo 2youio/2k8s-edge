@@ -43,6 +43,14 @@ rules:
   - apiGroups: [""]
     resources: [pods]
     verbs: [get, list, watch, patch]
+  # Endpoints that have another zone than their node: an annotation on the Service has Kubernetes
+  # correct them. policy.yaml keeps all else of a Service as it is.
+  - apiGroups: [discovery.k8s.io]
+    resources: [endpointslices]
+    verbs: [list]
+  - apiGroups: [""]
+    resources: [services]
+    verbs: [patch]
   - apiGroups: [edge.2you.io]
     resources: [sites]
     verbs: [list, watch, create]

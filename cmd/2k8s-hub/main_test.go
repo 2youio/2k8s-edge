@@ -278,6 +278,10 @@ func TestRBAC(t *testing.T) {
 	c.api.Put(n)
 	c.api.Put(&edgev1.Site{ObjectMeta: metav1.ObjectMeta{Name: "paris"}, Spec: edgev1.SiteSpec{PodCIDR: "10.65.0.0/24"}})
 	c.api.Put(app)
+	c.api.Put(&corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "moved"}})
+	c.api.Put(&discoveryv1.EndpointSlice{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "moved-x", Labels: map[string]string{
+		discoveryv1.LabelServiceName: "moved", discoveryv1.LabelManagedBy: "endpointslice-controller.k8s.io"}},
+		Endpoints: []discoveryv1.Endpoint{{Addresses: []string{"10.0.0.1"}, NodeName: ptr.To("edge-1"), Zone: ptr.To("old")}}})
 	stop := c.start()
 	c.tunnel("edge-1", "")
 	c.tunnel("", token)
@@ -308,6 +312,10 @@ func TestRBAC(t *testing.T) {
 	answered(request(t, "b", certv1.KubeletServingSignerName, &pkix.Name{CommonName: "system:node:edge-1", Organization: []string{"system:nodes"}}, []string{"edge-1"}, nil))
 	answered(request(t, "c", certv1.KubeletServingSignerName, &pkix.Name{CommonName: "system:node:edge-1", Organization: []string{"system:nodes"}},
 		edgev1.APIServiceNames, []net.IP{net.ParseIP("10.96.0.1"), net.ParseIP(edgev1.PodAPIAddress)}))
+	tunneltest.Eventually(t, func() bool {
+		var s corev1.Service
+		return c.api.Get(corev1.SchemeGroupVersion.WithResource("services"), "default", "moved", &s) && s.Annotations[edgev1.AnnotationZonesRefreshed] != ""
+	})
 	c.api.Delete(apitest.Nodes, "", "edge-1")
 	tunneltest.Eventually(t, func() bool { return !c.api.Get(apitest.CSRs, "", "a", &certv1.CertificateSigningRequest{}) })
 	stop()

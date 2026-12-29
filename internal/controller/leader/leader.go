@@ -19,6 +19,7 @@ import (
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
+	"k8s.io/client-go/util/flowcontrol"
 	"k8s.io/utils/clock"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -32,6 +33,7 @@ import (
 	"github.com/2youio/2k8s-edge/internal/castore"
 	"github.com/2youio/2k8s-edge/internal/controller/autonomy"
 	"github.com/2youio/2k8s-edge/internal/controller/csr"
+	"github.com/2youio/2k8s-edge/internal/controller/endpointzone"
 	"github.com/2youio/2k8s-edge/internal/controller/kubeletaddress"
 	"github.com/2youio/2k8s-edge/internal/controller/nodegroup"
 	"github.com/2youio/2k8s-edge/internal/controller/nodes"
@@ -173,6 +175,8 @@ func (cfg Config) setup(mgr ctrl.Manager, crds discovery.DiscoveryInterface, kub
 		&csr.Reconciler{Client: mgr.GetClient(), CA: ca.Load, APIServer: cfg.APIServer,
 			PodSigner: cfg.PodSigner, APIService: func(ctx context.Context) ([]netip.Addr, error) { return apiService(ctx, clientset) }},
 		&csr.NodeReconciler{Client: mgr.GetClient(), Tunnels: cfg.Tunnels},
+		&endpointzone.Reconciler{Client: mgr.GetClient(), Slices: mgr.GetAPIReader(), Recorder: mgr.GetEventRecorder("edge-endpoint-zone"),
+			Limiter: flowcontrol.NewTokenBucketRateLimiter(endpointzone.PatchesPerSecond, 1), Clock: clock.RealClock{}},
 	}
 	if kubeEdge {
 		reconcilers = append(reconcilers,

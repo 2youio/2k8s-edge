@@ -5,6 +5,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/intstr"
 
 	edgev1 "github.com/2youio/2k8s-edge/api/edge/v1alpha1"
 	"github.com/2youio/2k8s-edge/internal/apitest/policy"
@@ -48,5 +49,42 @@ func TestNodeInputPolicy(t *testing.T) {
 	}
 	if clients.Name = "2k8s-kube-api-ca"; refusal(policy.HubUser, clients) != "" {
 		t.Error("the hub's own CA is refused")
+	}
+}
+
+func TestServicePolicy(t *testing.T) {
+	refusal := policy.Load(t, "2k8s-hub-services")
+	old := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "web", Labels: map[string]string{"a": "b"}, Annotations: map[string]string{"a": "b"}},
+		Spec: corev1.ServiceSpec{Selector: map[string]string{"app": "web"}, Ports: []corev1.ServicePort{{Port: 80, TargetPort: intstr.FromString("http")}}}}
+	plain := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "web"}}
+	for _, before := range []*corev1.Service{old, plain} {
+		first := before.DeepCopy()
+		metav1.SetMetaDataAnnotation(&first.ObjectMeta, edgev1.AnnotationZonesRefreshed, "1")
+		again := first.DeepCopy()
+		again.Annotations[edgev1.AnnotationZonesRefreshed] = "2"
+		if got := refusal(policy.HubUser, first, before) + refusal(policy.HubUser, again, first); got != "" {
+			t.Error(got)
+		}
+	}
+	for name, change := range map[string]func(*corev1.Service){
+		"selector":           func(s *corev1.Service) { s.Spec.Selector["app"] = "other" },
+		"port":               func(s *corev1.Service) { s.Spec.Ports[0].TargetPort = intstr.FromInt32(81) },
+		"external address":   func(s *corev1.Service) { s.Spec.ExternalIPs = []string{"192.0.2.1"} },
+		"label":              func(s *corev1.Service) { s.Labels["c"] = "d" },
+		"no labels":          func(s *corev1.Service) { s.Labels = nil },
+		"finalizer":          func(s *corev1.Service) { s.Finalizers = []string{"a/b"} },
+		"owner":              func(s *corev1.Service) { s.OwnerReferences = []metav1.OwnerReference{{Name: "a"}} },
+		"another annotation": func(s *corev1.Service) { s.Annotations["c"] = "d" },
+		"changed annotation": func(s *corev1.Service) { s.Annotations["a"] = "c" },
+		"no annotations":     func(s *corev1.Service) { s.Annotations = nil },
+	} {
+		s := old.DeepCopy()
+		change(s)
+		if refusal(policy.HubUser, s, old) == "" {
+			t.Errorf("%s: allowed", name)
+		}
+		if got := refusal("admin", s, old); got != "" {
+			t.Errorf("%s: another user is refused: %s", name, got)
+		}
 	}
 }
