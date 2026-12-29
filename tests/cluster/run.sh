@@ -864,7 +864,8 @@ if [ -n "$sites" ]; then
         '{"metadata": {"labels": {"a": "b"}}}' '{"metadata": {"annotations": {"a": "b"}}}' '{"metadata": {"finalizers": ["a.example/b"]}}' \
         '{"metadata": {"ownerReferences": [{"apiVersion": "v1", "kind": "ConfigMap", "name": "a", "uid": "b"}]}}'; do
         if may "$patch"; then fail "the hub may patch a Service with $patch"; fi
-        [ "$code" = 403 ] && grep -q 2k8s-hub-services "$work/answer" || fail "not refused by the policy: $(cat "$work/answer")"
+        [ "$code" = 403 ] || fail "$code instead of 403: $(cat "$work/answer")"
+        grep -q 2k8s-hub-services "$work/answer" || fail "not refused by the policy: $(cat "$work/answer")"
     done
 
     step "two nodes with one address"

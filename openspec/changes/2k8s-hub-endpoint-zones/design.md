@@ -9,7 +9,7 @@ Marks: [v] checked, with how; [i] inferred; [?] to check. "Source" is Kubernetes
 - Any update of a Service queues it, also one of an annotation, and the reconciliation then replaces an endpoint whose zone differs [v: source].
 - Else it comes to each Service with its resync, a period between 12 and 24 hours by default [i: `--min-resync-period`, 12 h].
 
-SEEN
+Not yet seen on a cluster: task 1.1.
 
 ## Z1 — Touch the Service, not the slice
 
