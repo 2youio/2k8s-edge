@@ -481,7 +481,7 @@ all passed.
 | S12 | not scheduled |
 | S16 | built, in CI: against a real apiserver at random, and with Calico's IPAM on two edge nodes |
 | S17 | built, in CI: with Calico's IPAM, a node that joins without a podCIDR |
-| S18 | not started |
+| S18 | built, in CI: a node that joins a site and one that goes to another, without a restart of pods |
 
 The first release candidate is 26.12.0-rc1; there is no final release yet.
 

@@ -22,7 +22,7 @@
 - [x] 4.1 Unit tests for each scenario of the hub, and for 3.1
 - [x] 4.2 `tests/cluster/run.sh --with calico-ipam`: before `edge-2` joins again, kube-controller-manager gets `--allocate-node-cidrs=false` and the hubs `--pod-cidrs=none`.
   It joins without a podCIDR; pods, Services, `kubernetes.default` and a restart of its host offline work. `edge-1` keeps its podCIDR
-- [ ] 4.3 The plain test and `--with calico` still pass
+- [x] 4.3 The plain test and `--with calico` still pass. Seen: `--with calico`, `--with kubeedge` and, for the plain one, `--sites`, which has all its steps
 
 ## 5. Docs
 

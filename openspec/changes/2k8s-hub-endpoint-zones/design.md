@@ -9,7 +9,7 @@ Marks: [v] checked, with how; [i] inferred; [?] to check. "Source" is Kubernetes
 - Any update of a Service queues it, also one of an annotation, and the reconciliation then replaces an endpoint whose zone differs [v: source].
 - Else it comes to each Service with its resync, a period between 12 and 24 hours by default [i: `--min-resync-period`, 12 h].
 
-Not yet seen on a cluster: task 1.1.
+All but the last seen in kind with 1.34 and 1.37: the old zone 45 s after the label, the new one 3 s after an annotation.
 
 ## Z1 — Touch the Service, not the slice
 
@@ -26,7 +26,8 @@ endpoints for a moment.
 - Once when a hub begins to lead: a zone may have changed while none did.
 
 The work item is the cluster, not a node: changes within 5 seconds share one look, as when a whole site is labelled. A look lists the EndpointSlices in pages of 500, and keeps
-only the names of Services to touch. Nothing is watched or cached: at 1000 nodes with DaemonSets on each, the slices are large, and zones seldom change.
+only the names of Services to touch. Nothing is watched or cached: at 1000 nodes with DaemonSets on each, the slices are large, and zones seldom change. With 20 such DaemonSets and all zones wrong, a look keeps 1.4 MiB and makes 20
+patches [v: a fake client, which gives all slices in one page and allocates 35 MiB].
 
 ## Z3 — Which Services
 
