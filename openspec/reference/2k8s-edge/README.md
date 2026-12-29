@@ -480,7 +480,8 @@ all passed.
 | S10, S11 | not started |
 | S12 | not scheduled |
 | S16 | built, in CI: against a real apiserver at random, and with Calico's IPAM on two edge nodes |
-| S17, S18 | not started |
+| S17 | built, in CI: with Calico's IPAM, a node that joins without a podCIDR |
+| S18 | not started |
 
 The first release candidate is 26.12.0-rc1; there is no final release yet.
 

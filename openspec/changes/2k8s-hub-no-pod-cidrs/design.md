@@ -33,8 +33,8 @@ The hub removes it, as today, so a node needs no setting of its own and the hub'
 | The kubelet with containerd | does not need it [i] |
 
 **kube-proxy.** With `calico-ipam`, `NodeCIDR` is wrong even where there is a podCIDR: the pods' addresses are not in it, so kube-proxy takes their traffic
-to Services for traffic from outside [i]. `detectLocalMode: InterfaceNamePrefix` with `detectLocal.interfaceNamePrefix: cali` goes by Calico's interfaces and needs no
-range [v: the mode, in kube-proxy's source; ?: with Calico on an edge node, task 1.1]. The release's manifest keeps `NodeCIDR`: it goes with the release's CNI config.
+to Services for traffic from outside [i: not tried]. `detectLocalMode: InterfaceNamePrefix` with `detectLocal.interfaceNamePrefix: cali` goes by Calico's interfaces and needs no
+range [v: in kube-proxy's source, and with Calico on an edge node, task 1.1]. The release's manifest keeps `NodeCIDR`: it goes with the release's CNI config.
 
 ## P5 — Changing the setting
 
