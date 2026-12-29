@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
@@ -225,7 +226,7 @@ func TestGivesUp(t *testing.T) {
 
 func TestErrors(t *testing.T) {
 	forbidden := apierrors.NewForbidden(schema.GroupResource{Resource: "x"}, "", nil)
-	e := newEnv(t, []client.Object{edge("a", "berlin")}, service("web", "a/old"), service("db", "a/old"), service("gone", "a/old"))
+	e := newEnv(t, []client.Object{edge("a", "berlin"), edge("b", "berlin")}, service("web", "a/old"), service("db", "a/old"), service("gone", "a/old"), service("other", "b/old"))
 	e.listErr = forbidden
 	for range 10 { // however long it takes
 		if next, n := e.look(); next != rightsRetry || n != 0 || !e.r.lacksRights {
@@ -238,21 +239,33 @@ func TestErrors(t *testing.T) {
 	}
 	e.listErr = nil
 	e.patchErr = map[string]error{"web": forbidden, "gone": apierrors.NewNotFound(schema.GroupResource{Resource: "services"}, "gone")}
-	if next, n := e.look(); next != retry || n != 3 || e.r.lacksRights || e.refreshed("db") == "" {
+	if next, n := e.look(); next != retry || n != 4 || e.r.lacksRights || e.refreshed("db") == "" {
 		t.Errorf("with Services that cannot be patched: %d patches, next in %s", n, next)
 	}
 	e.correct("db", "berlin")
 	e.correct("gone", "berlin")
 	for next, n := e.look(); next != 0; next, n = e.look() {
-		if n != 1 {
+		if n != 2 {
 			t.Fatalf("%d patches", n)
 		}
 	}
-	if len(e.rec.Events) != 1 {
+	if len(e.rec.Events) != 2 {
 		t.Fatalf("%d events", len(e.rec.Events))
 	}
-	if ev := <-e.rec.Events; !strings.Contains(ev, "default/web could not be patched") || strings.Contains(ev, "default/db") {
-		t.Error(ev)
+	for range 2 {
+		ev := <-e.rec.Events
+		if web := strings.Contains(ev, "default/web could not be patched"); web == strings.Contains(ev, "default/other") || strings.Contains(ev, "default/db") {
+			t.Error(ev)
+		}
+	}
+}
+
+func TestCut(t *testing.T) {
+	if got := cut("a" + strings.Repeat("é", 600)); len(got) != 1023 || !utf8.ValidString(got) {
+		t.Errorf("%d bytes", len(got))
+	}
+	if got := cut("short"); got != "short" {
+		t.Error(got)
 	}
 }
 

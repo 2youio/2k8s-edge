@@ -44,7 +44,7 @@ the event. To leave it out, the hub would have to read Services.
 ## Z4 — Again until it is right
 
 Kubernetes' controller reads Nodes from a cache of its own, which may not have the new label yet when the Service changes; then it writes the old zone again, and nothing
-tells it later. So the hub looks again after 10 seconds, and then after twice the time each, and touches what is still wrong. After some 10 minutes, or 6 tries, it stops,
+tells it later. So the hub looks again after 10 seconds, and then after twice the time each, and touches what is still wrong. After 6 tries, some 10 minutes if there are few Services, it stops,
 with a Warning event on each node concerned that names some of the Services, and why a patch was refused, if one was. The next change of a zone or of the leader starts anew.
 If the first look finds nothing wrong, there is still a second: Kubernetes may only then write what it knew before the change.
 

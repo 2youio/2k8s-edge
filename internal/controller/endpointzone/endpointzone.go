@@ -5,6 +5,8 @@ package endpointzone
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -61,8 +63,8 @@ type Reconciler struct {
 	changed atomic.Bool
 	// delay is the time from this look to the next.
 	delay time.Duration
-	// refusal is why the last patches failed, if they did.
-	refusal string
+	// refusals is why the last patches of Services failed.
+	refusals map[string]error
 	// lacksRights says that the log has the missing right.
 	lacksRights bool
 }
@@ -70,7 +72,7 @@ type Reconciler struct {
 // Reconcile looks at the whole cluster: there is only one request.
 func (r *Reconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.Result, error) {
 	if r.changed.Swap(false) {
-		r.delay, r.refusal = retry, ""
+		r.delay, r.refusals = retry, nil
 	}
 	wrong, err := r.look(ctx)
 	if apierrors.IsForbidden(err) { // an older manifest, or the new one comes after the hub
@@ -89,7 +91,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.Result
 		return ctrl.Result{}, nil
 	case len(wrong) == 0: // look once more: Kubernetes may still write what it knew before the change
 	case r.delay > lastRetry:
-		r.report(ctx, wrong)
+		if !r.changed.Load() { // else the next look starts anew
+			r.report(ctx, wrong)
+		}
 		return ctrl.Result{}, nil
 	default:
 		if err := r.touch(ctx, wrong); err != nil {
@@ -146,8 +150,7 @@ func (r *Reconciler) touch(ctx context.Context, wrong services) error {
 	l.Info("endpoints have other zones than their nodes: touching the Services", "services", len(wrong), "some", wrong.some())
 	patch := nodes.Encode(map[string]any{"metadata": map[string]any{"annotations": map[string]string{
 		edgev1.AnnotationZonesRefreshed: r.Clock.Now().UTC().Format(time.RFC3339Nano)}}})
-	failed := 0
-	r.refusal = ""
+	r.refusals = map[string]error{}
 	for svc := range wrong {
 		if err := r.Limiter.Wait(ctx); err != nil {
 			return err
@@ -155,12 +158,11 @@ func (r *Reconciler) touch(ctx context.Context, wrong services) error {
 		o := &corev1.Service{}
 		o.Namespace, o.Name = svc.Namespace, svc.Name
 		if err := r.Client.Patch(ctx, o, client.RawPatch(types.MergePatchType, []byte(patch))); client.IgnoreNotFound(err) != nil {
-			failed++
-			r.refusal = fmt.Sprintf("; %s could not be patched: %v", svc, err)
+			r.refusals[svc.String()] = err
 		}
 	}
-	if failed > 0 {
-		l.Info("Services were not touched", "services", failed, "why", strings.TrimPrefix(r.refusal, "; "))
+	if len(r.refusals) > 0 {
+		l.Info("Services were not touched", "services", len(r.refusals), "one", r.refusal(slices.Collect(maps.Keys(r.refusals))))
 	}
 	return nil
 }
@@ -179,9 +181,31 @@ func (r *Reconciler) report(ctx context.Context, wrong services) {
 		if err := r.Client.Get(ctx, client.ObjectKey{Name: node}, &n); err != nil {
 			continue // it is gone
 		}
-		r.Recorder.Eventf(&n, nil, corev1.EventTypeWarning, edgev1.ReasonEndpointZonesOutdated, "RefreshZones",
-			"Endpoints on this node have another zone than the node, so other sites may see them, or its own may not: %s%.500s", nodes.Names(names), r.refusal)
+		note := "Endpoints on this node have another zone than the node, so other sites may see them, or its own may not: " + nodes.Names(names)
+		if why := r.refusal(names); why != "" {
+			note += "; " + why
+		}
+		r.Recorder.Eventf(&n, nil, corev1.EventTypeWarning, edgev1.ReasonEndpointZonesOutdated, "RefreshZones", "%s", cut(note))
 	}
+}
+
+// refusal says why the first of these Services that could not be patched was not, "" if all were.
+func (r *Reconciler) refusal(names []string) string {
+	for _, name := range slices.Sorted(slices.Values(names)) {
+		if err := r.refusals[name]; err != nil {
+			return fmt.Sprintf("%s could not be patched: %v", name, err)
+		}
+	}
+	return ""
+}
+
+// cut shortens a note to what the apiserver takes for an event.
+func cut(note string) string {
+	const most = 1024
+	if len(note) > most {
+		note = strings.ToValidUTF8(note[:most], "")
+	}
+	return note
 }
 
 // services have wrong zones, each on these nodes.
