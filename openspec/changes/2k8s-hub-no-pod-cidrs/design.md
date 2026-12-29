@@ -27,7 +27,7 @@ The hub removes it, as today, so a node needs no setting of its own and the hub'
 |---|---|
 | kube-proxy with `detectLocalMode: NodeCIDR`, as in `2k8s-edge-daemonsets.yaml` | waits 5 minutes, then exits [v: source of 1.34.13 and 1.37.0, `pkg/proxy/node.go`]. Needs another mode, below |
 | The CNI config of `2k8s-edge-daemonsets.yaml`, and `host-local` with `usePodCidr` | cannot work: they need `hub`, or kube-controller-manager |
-| `2k8s-kube-api`, to tell its pods from others at `kubernetes.default` | knows them by the node's routes [v: `allowed` in `internal/kubeapi/podaccess/listener.go`]. But it takes its facts as incomplete and reads them again each second instead of each minute [v: `facts.go`]: to be changed |
+| `2k8s-kube-api`, to tell its pods from others at `kubernetes.default` | knows them by the node's routes [v: `allowed` in `internal/kubeapi/podaccess/listener.go`]. But it takes its facts as incomplete and reads them again each second instead of each minute [v: `facts.go`]. So a node without the taint counts as complete. If it gets a podCIDR later, that is seen within a minute; until then pods without a route of their own, as behind a bridge, can be refused |
 | `2k8s-hub`, for `pod-ranges` | does not reach the node's pods. The same as with `calico-ipam` and a podCIDR: their addresses are not in it |
 | `node.sh`, for a node that changes its agent | carries no podCIDR; nothing to change [i] |
 | The kubelet with containerd | does not need it [i] |

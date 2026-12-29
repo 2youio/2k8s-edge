@@ -24,7 +24,7 @@ again while a node has a podCIDR outside of its `--cluster-cidr`.
 
 A CNI with an IPAM of its own, as Calico's, needs no podCIDRs. With `--pod-cidrs=none` `2k8s-hub` gives none, whatever range a `Site` has, and lets
 pods on new nodes at once; nodes keep the podCIDRs they have. It is for the whole cluster. The kube-proxy of the edge nodes then needs
-[another `detectLocalMode`](../openspec/reference/calico/README.md#with-calico-ipam), and `pod-ranges` does not reach pods without a podCIDR.
+[another `detectLocalMode`](../openspec/reference/calico/README.md#with-calico-ipam), and `pod-ranges` does not reach pods whose addresses are in no podCIDR.
 
 The CA of the apiserver's certificate and the CA of client certificates may be two, as in k3s. The
 hub reads the second one from the ConfigMap `kube-system/extension-apiserver-authentication`, which

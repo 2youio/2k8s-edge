@@ -114,6 +114,8 @@ Needs a version of `2k8s-kube-api` with `localWrites` and `refreshLists` on all 
    detectLocal: {interfaceNamePrefix: cali}
    ```
 
+   Restart its pods then. Keep the change in a kustomization: the manifest of the next release has `NodeCIDR` again.
+
 5. **Both presets:** `enabled: [calico, calico-ipam]`. `calico-ipam` is:
 
    ```yaml

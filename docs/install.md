@@ -166,8 +166,8 @@ Copy these files, `node/` of the archive and the two binaries to the host, and t
 
 For a node in a site add `NODE_LABELS=topology.2you.io/site=site-1,topology.kubernetes.io/zone=site-1`.
 
-[deploy/node/README.md](../deploy/node/README.md) has all values. The node is `Ready` once it has a
-podCIDR and the CNI config; it has the taint `node-role.kubernetes.io/edge:NoSchedule`, which its pods must tolerate.
+[deploy/node/README.md](../deploy/node/README.md) has all values. The node is `Ready` once it has the
+CNI config and, unless the hubs run with `--pod-cidrs=none`, a podCIDR; it has the taint `node-role.kubernetes.io/edge:NoSchedule`, which its pods must tolerate.
 No two edge nodes may have the same `InternalIP`, see [requirements.md](requirements.md#two-nodes-with-one-address).
 
 ## Removal

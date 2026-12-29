@@ -24,7 +24,7 @@ load() {
 step "KubeEdge $keadm_version"
 fetch "https://github.com/kubeedge/kubeedge/releases/download/$keadm_version/keadm-$keadm_version-linux-$arch.tar.gz" \
     "$keadm_sum" "$work/keadm.tar.gz"
-tar -xzf "$work/keadm.tar.gz" -C "$work"
+tar --no-same-owner -xzf "$work/keadm.tar.gz" -C "$work"
 keadm=$work/keadm-$keadm_version-linux-$arch/keadm/keadm
 load "$core" cloudcore "$cloudcore_digest"
 load "$core" controller-manager "$controller_manager_digest"

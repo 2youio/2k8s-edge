@@ -34,7 +34,7 @@ it to their namespaces, where the hub needs the ClusterRole `2k8s-hub-ca-publish
 | `KUBELET`, `KUBE_API` | the binaries; they tell their versions themselves |
 | `TOKEN_FILE` | the file with the token, or `-` for stdin; not needed once the node has joined |
 | `NODE_LABELS` | more labels, `a=b,c=d`; not those that a kubelet may not set |
-| `NODE_TAINTS` | taints beside `edge.2you.io/pod-cidr-pending`, which `2k8s-hub` takes off; default `node-role.kubernetes.io/edge:NoSchedule` |
+| `NODE_TAINTS` | taints beside `edge.2you.io/pod-cidr-pending`, which `2k8s-hub` takes off once the node has a podCIDR, or at once with `--pod-cidrs=none`; default `node-role.kubernetes.io/edge:NoSchedule` |
 | `KUBELET_CONFIG` | the first config; default `kubelet-config.yaml` |
 | `RESOLV_CONF` | the pods' upstream resolvers; default: the host's |
 | `POD_SIGNER` | the signer of the certificate that pods get for `kubernetes.default`, if `--pod-signer` of `2k8s-hub` is set |

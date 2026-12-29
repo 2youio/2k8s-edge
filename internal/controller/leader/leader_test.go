@@ -27,19 +27,22 @@ func edgeNode(name, site string) *corev1.Node {
 		edgev1.LabelEdgeAgent: edgev1.EdgeAgent2k8sEdge, edgev1.LabelSite: site}}}
 }
 
+var defaultRange = netip.MustParsePrefix("10.64.0.0/16")
+
 // start runs the controllers of a hub until the test or the returned func ends them.
-func start(t *testing.T, api *apitest.Server, settle time.Duration) (stop func()) {
+func start(t *testing.T, api *apitest.Server, cfg Config) (stop func()) {
 	t.Helper()
 	srv := httptest.NewServer(api)
 	t.Cleanup(srv.Close)
 	api.Users["t"] = authnv1.UserInfo{Username: "hub"}
+	cfg.REST = &rest.Config{Host: srv.URL, BearerToken: "t", QPS: 100, Burst: 100}
+	cfg.Namespace = "2k8s-edge"
+	cfg.Tunnels = controllertest.Down{}
+	cfg.LeaseDuration = 1500 * time.Millisecond
+	cfg.MinBackoff, cfg.MaxBackoff, cfg.KubeEdgePeriod = 10*time.Millisecond, 50*time.Millisecond, 50*time.Millisecond
+	cfg.Logger = slog.New(slog.DiscardHandler)
 	return tunneltest.Run(t, func(ctx context.Context) error {
-		Run(ctx, Config{
-			REST: &rest.Config{Host: srv.URL, BearerToken: "t", QPS: 100, Burst: 100}, Namespace: "2k8s-edge",
-			Tunnels: controllertest.Down{}, DefaultRange: netip.MustParsePrefix("10.64.0.0/16"),
-			Settle: settle, LeaseDuration: 1500 * time.Millisecond, MinBackoff: 10 * time.Millisecond, MaxBackoff: 50 * time.Millisecond, KubeEdgePeriod: 50 * time.Millisecond,
-			Logger: slog.New(slog.DiscardHandler),
-		})
+		Run(ctx, cfg)
 		return nil
 	})
 }
@@ -59,7 +62,7 @@ func TestControllersRun(t *testing.T) {
 	api.Put(n)
 	api.Put(&edgev1.Site{ObjectMeta: metav1.ObjectMeta{Name: "berlin"},
 		Spec: edgev1.SiteSpec{PodCIDR: "10.65.0.0/24", AutonomySeconds: ptr.To[int64](60)}})
-	stop := start(t, api, 0)
+	stop := start(t, api, Config{DefaultRange: defaultRange})
 	tunneltest.Eventually(t, func() bool {
 		var s edgev1.Site
 		return api.Get(edgev1.SchemeGroupVersion.WithResource("sites"), "", "berlin", &s) && s.Status.ConnectedTunnels == 1 && len(s.Status.PodCIDRAllocations) == 1
@@ -76,11 +79,29 @@ func TestControllersRun(t *testing.T) {
 	}
 }
 
+func TestRunsWithoutPodCIDRs(t *testing.T) {
+	api := apitest.New()
+	n := edgeNode("edge-1", "berlin")
+	n.Spec.Taints = []corev1.Taint{{Key: edgev1.TaintPodCIDRPending, Effect: corev1.TaintEffectNoSchedule}}
+	api.Put(n)
+	api.Put(&edgev1.Site{ObjectMeta: metav1.ObjectMeta{Name: "berlin"}, Spec: edgev1.SiteSpec{PodCIDR: "10.65.0.0/24"}})
+	start(t, api, Config{NoPodCIDRs: true})
+	var s edgev1.Site
+	tunneltest.Eventually(t, func() bool {
+		var got corev1.Node
+		api.Get(apitest.Nodes, "", "edge-1", &got)
+		return len(got.Spec.Taints) == 0 && api.Get(edgev1.SchemeGroupVersion.WithResource("sites"), "", "berlin", &s) && s.Status.ConnectedTunnels == 1
+	})
+	if cidr := podCIDR(api, "edge-1"); cidr != "" || len(s.Status.PodCIDRAllocations) != 0 || len(s.Status.Conditions) != 0 {
+		t.Fatalf("podCIDR %q, status %+v", cidr, s.Status)
+	}
+}
+
 func TestStartsOnceCRDsAppear(t *testing.T) {
 	api := apitest.New()
 	api.Serve(edgev1.GroupName, false)
 	api.Put(edgeNode("edge-1", ""))
-	start(t, api, 0)
+	start(t, api, Config{DefaultRange: defaultRange})
 	time.Sleep(300 * time.Millisecond)
 	for _, r := range api.Requests() {
 		if r.Resource == "nodes" || r.Resource == "leases" {
@@ -102,7 +123,7 @@ func TestKubeEdgeComesAndGoes(t *testing.T) {
 	api.Put(n)
 	var granted atomic.Bool
 	api.Authorize = func(r apitest.Request) bool { return r.Group != apitest.KubeEdge || granted.Load() }
-	start(t, api, 0)
+	start(t, api, Config{DefaultRange: defaultRange})
 	zone := func() string {
 		var n corev1.Node
 		api.Get(apitest.Nodes, "", "edge-1", &n)
@@ -136,7 +157,7 @@ func TestKubeEdgeComesAndGoes(t *testing.T) {
 func TestLeadsAgainAfterLosingTheLease(t *testing.T) {
 	api := apitest.New()
 	api.Put(edgeNode("edge-1", ""))
-	start(t, api, 0)
+	start(t, api, Config{DefaultRange: defaultRange})
 	tunneltest.Eventually(t, func() bool { return podCIDR(api, "edge-1") != "" })
 	first := holder(api)
 
@@ -155,7 +176,7 @@ func TestLeadsAgainAfterLosingTheLease(t *testing.T) {
 
 func TestSettles(t *testing.T) {
 	api := apitest.New()
-	stop := start(t, api, time.Hour)
+	stop := start(t, api, Config{DefaultRange: defaultRange, Settle: time.Hour})
 	time.Sleep(100 * time.Millisecond)
 	if r := api.Requests(); len(r) > 0 {
 		t.Fatalf("started at once: %v", r)

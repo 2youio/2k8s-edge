@@ -318,8 +318,11 @@ no_core_cidrs
 kubectl -n 2k8s-edge rollout status daemonset/2k8s-hub --timeout=180s
 online edge-1
 join_node "$edge-2" edge-2 "$labels"
-not_pending() { ! kubectl get node edge-2 -o 'jsonpath={.spec.taints[*].key}' | grep pod-cidr-pending; }
-wait_for 60 not_pending
+not_pending() {
+    taints=$(kubectl get node edge-2 -o 'jsonpath={.spec.taints[*].key}') || return 1
+    case $taints in *pod-cidr-pending*) return 1 ;; esac
+}
+wait_for 10 not_pending
 for ds in calico-edge kube-proxy-edge coredns-edge; do kubectl -n kube-system rollout status "daemonset/$ds" --timeout=300s; done
 rolled_out
 wait_for 300 on_edge2 agrees "$there_pods"
@@ -328,7 +331,6 @@ no_address_twice
 if on_edge2 delivered False; then fail "a node that has joined again reports what was before"; fi
 [ -z "$(pod_range edge-2)" ] || fail "edge-2 has the podCIDR $(pod_range edge-2)"
 [ "$(pod_range edge-1)" = "$here_range" ] || fail "edge-1 has another podCIDR than $here_range"
-if kubectl get events -A | grep NoPodCIDR; then fail "an event about a podCIDR that is not needed"; fi
 
 kubectl create service clusterip ipam-1 --tcp=80:80
 kubectl patch service ipam-1 -p '{"spec": {"internalTrafficPolicy": "Local"}}'
@@ -336,8 +338,9 @@ service_ip=$(kubectl get service ipam-1 -o 'jsonpath={.spec.clusterIP}')
 # local_service: a pod reaches kubernetes.default, and a Service whose pod is on its own node and sees the first one's address.
 local_service() {
     from=$(given | sed -n 's/ ipam-2-.*//p')
+    [ -n "$from" ] || return 1
     on_edge crictl exec "$(container ipam-2)" curl -fsS -m 5 -o /dev/null "http://$service_ip/" || return 1
-    on_edge crictl logs --tail 5 "$(container ipam-1)" 2>&1 | grep -F "$from - " || return 1
+    on_edge crictl logs --tail 5 "$(container ipam-1)" 2>&1 | grep "^$from - " || return 1
     # shellcheck disable=SC2016 # for the shell there
     on_edge crictl exec "$(container ipam-2)" sh -c 'd=/var/run/secrets/kubernetes.io/serviceaccount
         curl -fsS -m 5 --cacert $d/ca.crt -H "Authorization: Bearer $(cat $d/token)" https://kubernetes.default.svc.cluster.local/version'
@@ -353,4 +356,6 @@ wait_for 120 on_edge2 local_service
 end_outage edge-2
 wait_for 90 on_edge2 agrees "$there_pods"
 no_address_twice
+events=$(kubectl get events -A) # the hub writes them once a node is a minute old
+case $events in *NoPodCIDR*) fail "an event about a podCIDR that is not needed" ;; esac
 echo "=== passed: Calico's IPAM"
