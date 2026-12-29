@@ -854,6 +854,7 @@ if [ -n "$sites" ]; then
     server=$(kubectl config view --minify -o 'jsonpath={.clusters[0].cluster.server}')
     hub_token=$(kubectl -n 2k8s-edge create token 2k8s-hub)
     may() {
+        rm -f "$work/answer"
         code=$(curl -ksS -m 20 -o "$work/answer" -w '%{http_code}' -X PATCH -H "Authorization: Bearer $hub_token" -H 'Content-Type: application/merge-patch+json' \
             -d "$1" "$server/api/v1/namespaces/default/services/everywhere?dryRun=All")
         [ "$code" = 200 ]
@@ -863,7 +864,7 @@ if [ -n "$sites" ]; then
         '{"metadata": {"labels": {"a": "b"}}}' '{"metadata": {"annotations": {"a": "b"}}}' '{"metadata": {"finalizers": ["a.example/b"]}}' \
         '{"metadata": {"ownerReferences": [{"apiVersion": "v1", "kind": "ConfigMap", "name": "a", "uid": "b"}]}}'; do
         if may "$patch"; then fail "the hub may patch a Service with $patch"; fi
-        grep -q 2k8s-hub-services "$work/answer" || fail "not refused by the policy: $(cat "$work/answer")"
+        [ "$code" = 403 ] && grep -q 2k8s-hub-services "$work/answer" || fail "not refused by the policy: $(cat "$work/answer")"
     done
 
     step "two nodes with one address"

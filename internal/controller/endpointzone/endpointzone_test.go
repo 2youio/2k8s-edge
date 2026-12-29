@@ -194,7 +194,7 @@ func TestUntilItIsRight(t *testing.T) {
 
 func TestGivesUp(t *testing.T) {
 	e := newEnv(t, []client.Object{edge("a", "berlin"), edge("b", "berlin")}, service("web", "a/old"), service("db", "a/old"))
-	start := e.clock.Now()
+	var took time.Duration
 	for {
 		next, n := e.look()
 		if next == 0 {
@@ -206,9 +206,9 @@ func TestGivesUp(t *testing.T) {
 		if n != 2 {
 			t.Fatalf("%d patches", n)
 		}
-		e.clock.SetTime(e.clock.Now().Add(next))
+		took += next
 	}
-	if took := e.clock.Since(start); took != giveUp {
+	if took < 10*time.Minute || took > 11*time.Minute {
 		t.Errorf("gave up after %s", took)
 	}
 	if len(e.rec.Events) != 1 {
@@ -225,29 +225,34 @@ func TestGivesUp(t *testing.T) {
 
 func TestErrors(t *testing.T) {
 	forbidden := apierrors.NewForbidden(schema.GroupResource{Resource: "x"}, "", nil)
-	e := newEnv(t, []client.Object{edge("a", "berlin")}, service("web", "a/old"), service("db", "a/old"))
+	e := newEnv(t, []client.Object{edge("a", "berlin")}, service("web", "a/old"), service("db", "a/old"), service("gone", "a/old"))
 	e.listErr = forbidden
-	if next, n := e.look(); next != giveUp || n != 0 || !e.r.refused {
-		t.Errorf("without the right to list: %d patches, next in %s", n, next)
+	for range 10 { // however long it takes
+		if next, n := e.look(); next != rightsRetry || n != 0 || !e.r.lacksRights {
+			t.Errorf("without the right to list: %d patches, next in %s", n, next)
+		}
 	}
 	e.listErr = apierrors.NewServiceUnavailable("x")
 	if _, err := e.r.Reconcile(t.Context(), ctrl.Request{}); err == nil {
 		t.Error("an error that passes is forgotten")
 	}
-	e.clock.SetTime(e.clock.Now().Add(2 * giveUp)) // which does not count
 	e.listErr = nil
-	e.patchErr = map[string]error{"web": forbidden, "db": apierrors.NewNotFound(schema.GroupResource{Resource: "services"}, "db")}
-	if next, n := e.look(); next != retry || n != 2 || e.r.refused {
-		t.Errorf("Services that cannot be patched: %d patches, next in %s", n, next)
+	e.patchErr = map[string]error{"web": forbidden, "gone": apierrors.NewNotFound(schema.GroupResource{Resource: "services"}, "gone")}
+	if next, n := e.look(); next != retry || n != 3 || e.r.lacksRights || e.refreshed("db") == "" {
+		t.Errorf("with Services that cannot be patched: %d patches, next in %s", n, next)
 	}
-	e.patchErr["db"] = forbidden
-	if next, n := e.look(); next != giveUp || n != 2 || !e.r.refused {
-		t.Errorf("without the right to patch: %d patches, next in %s", n, next)
+	e.correct("db", "berlin")
+	e.correct("gone", "berlin")
+	for next, n := e.look(); next != 0; next, n = e.look() {
+		if n != 1 {
+			t.Fatalf("%d patches", n)
+		}
 	}
-	e.patchErr = nil // the right has come
-	e.clock.SetTime(e.clock.Now().Add(giveUp))
-	if next, n := e.look(); next != retry || n != 2 || e.r.refused || len(e.rec.Events) != 0 {
-		t.Errorf("with the right: %d patches, next in %s", n, next)
+	if len(e.rec.Events) != 1 {
+		t.Fatalf("%d events", len(e.rec.Events))
+	}
+	if ev := <-e.rec.Events; !strings.Contains(ev, "default/web could not be patched") || strings.Contains(ev, "default/db") {
+		t.Error(ev)
 	}
 }
 

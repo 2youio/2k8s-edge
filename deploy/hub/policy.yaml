@@ -84,6 +84,7 @@ spec:
       expression: "oldObject.metadata.?annotations.orValue({})"
   validations:
     - message: 2k8s-hub may change nothing of a Service but the annotation edge.2you.io/zones-refreshed
+      reason: Forbidden
       expression: >-
         object.spec == oldObject.spec
         && object.metadata.?labels == oldObject.metadata.?labels

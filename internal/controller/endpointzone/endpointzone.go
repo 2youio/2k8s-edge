@@ -4,7 +4,8 @@ package endpointzone
 
 import (
 	"context"
-	"errors"
+	"fmt"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -35,8 +36,10 @@ const (
 	settle = 5 * time.Second
 	// retry is the time to the second look, and doubles with each: Kubernetes may see a label later than the hub.
 	retry = 10 * time.Second
-	// giveUp is how long after the last change the hub goes on.
-	giveUp = 10 * time.Minute
+	// lastRetry is the last such time: the hub stops some 10 minutes after a change.
+	lastRetry = 32 * retry
+	// rightsRetry is the time to the next look of a hub without the rights.
+	rightsRetry = 10 * time.Minute
 
 	pageSize = 500
 	// managedBy is the value of discoveryv1.LabelManagedBy on the slices that a Service's update corrects.
@@ -56,57 +59,46 @@ type Reconciler struct {
 
 	// changed says that a zone has changed since the last look began.
 	changed atomic.Bool
-	// since is when the first look after the last change succeeded, delay the time to the next one.
-	since time.Time
+	// delay is the time from this look to the next.
 	delay time.Duration
-	// refused says that the log has the missing right.
-	refused bool
+	// refusal is why the last patches failed, if they did.
+	refusal string
+	// lacksRights says that the log has the missing right.
+	lacksRights bool
 }
 
 // Reconcile looks at the whole cluster: there is only one request.
 func (r *Reconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.Result, error) {
 	if r.changed.Swap(false) {
-		r.since, r.delay = time.Time{}, retry
+		r.delay, r.refusal = retry, ""
 	}
 	wrong, err := r.look(ctx)
-	if apierrors.IsForbidden(err) {
-		return r.lacksRights(ctx, err)
+	if apierrors.IsForbidden(err) { // an older manifest, or the new one comes after the hub
+		if !r.lacksRights {
+			log.FromContext(ctx).Error(err, "the zones of endpoints are not corrected: 2k8s-hub lacks the rights of deploy/hub/rbac.yaml")
+		}
+		r.lacksRights = true
+		return ctrl.Result{RequeueAfter: rightsRetry}, nil
 	}
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	if r.since.IsZero() {
-		r.since = r.Clock.Now()
-	}
-	left := giveUp - r.Clock.Since(r.since)
+	r.lacksRights = false
 	switch {
 	case len(wrong) == 0 && r.delay > retry:
 		return ctrl.Result{}, nil
 	case len(wrong) == 0: // look once more: Kubernetes may still write what it knew before the change
-	case left <= 0:
+	case r.delay > lastRetry:
 		r.report(ctx, wrong)
 		return ctrl.Result{}, nil
 	default:
-		if err := r.touch(ctx, wrong); apierrors.IsForbidden(err) {
-			return r.lacksRights(ctx, err)
-		} else if err != nil {
+		if err := r.touch(ctx, wrong); err != nil {
 			return ctrl.Result{}, err
 		}
-		r.refused = false
 	}
-	next := min(r.delay, left)
+	next := r.delay
 	r.delay *= 2
 	return ctrl.Result{RequeueAfter: next}, nil
-}
-
-// lacksRights is for a hub with an older manifest, or one that comes before its new one. It logs that once.
-func (r *Reconciler) lacksRights(ctx context.Context, err error) (ctrl.Result, error) {
-	if !r.refused {
-		log.FromContext(ctx).Error(err, "the zones of endpoints are not corrected: 2k8s-hub lacks the rights of deploy/hub/rbac.yaml, or a policy refuses its patches")
-	}
-	r.refused = true
-	r.changed.Store(true)
-	return ctrl.Result{RequeueAfter: giveUp}, nil
 }
 
 // look returns the Services with wrong zones, each with the nodes whose zones are wrong.
@@ -147,15 +139,15 @@ func (r *Reconciler) look(ctx context.Context) (services, error) {
 	}
 }
 
-// touch has Kubernetes process the Services. One that cannot be patched does not keep the others waiting; the
-// error is Forbidden if none may be.
+// touch has Kubernetes process the Services. One that cannot be patched does not keep the others waiting. It
+// returns an error only if ctx ends.
 func (r *Reconciler) touch(ctx context.Context, wrong services) error {
 	l := log.FromContext(ctx)
 	l.Info("endpoints have other zones than their nodes: touching the Services", "services", len(wrong), "some", wrong.some())
 	patch := nodes.Encode(map[string]any{"metadata": map[string]any{"annotations": map[string]string{
 		edgev1.AnnotationZonesRefreshed: r.Clock.Now().UTC().Format(time.RFC3339Nano)}}})
-	var failed []error
-	forbidden := 0
+	failed := 0
+	r.refusal = ""
 	for svc := range wrong {
 		if err := r.Limiter.Wait(ctx); err != nil {
 			return err
@@ -163,17 +155,12 @@ func (r *Reconciler) touch(ctx context.Context, wrong services) error {
 		o := &corev1.Service{}
 		o.Namespace, o.Name = svc.Namespace, svc.Name
 		if err := r.Client.Patch(ctx, o, client.RawPatch(types.MergePatchType, []byte(patch))); client.IgnoreNotFound(err) != nil {
-			failed = append(failed, err)
-			if apierrors.IsForbidden(err) {
-				forbidden++
-			}
+			failed++
+			r.refusal = fmt.Sprintf("; %s could not be patched: %v", svc, err)
 		}
 	}
-	if forbidden == len(wrong) {
-		return failed[0]
-	}
-	if len(failed) > 0 {
-		l.Error(errors.Join(failed[:min(len(failed), 3)]...), "Services were not touched", "services", len(failed))
+	if failed > 0 {
+		l.Info("Services were not touched", "services", failed, "why", strings.TrimPrefix(r.refusal, "; "))
 	}
 	return nil
 }
@@ -193,7 +180,7 @@ func (r *Reconciler) report(ctx context.Context, wrong services) {
 			continue // it is gone
 		}
 		r.Recorder.Eventf(&n, nil, corev1.EventTypeWarning, edgev1.ReasonEndpointZonesOutdated, "RefreshZones",
-			"Endpoints on this node have another zone than the node, so other sites may see them, or its own may not: %s", nodes.Names(names))
+			"Endpoints on this node have another zone than the node, so other sites may see them, or its own may not: %s%.500s", nodes.Names(names), r.refusal)
 	}
 }
 

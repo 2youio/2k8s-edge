@@ -9,7 +9,7 @@ Marks: [v] checked, with how; [i] inferred; [?] to check. "Source" is Kubernetes
 - Any update of a Service queues it, also one of an annotation, and the reconciliation then replaces an endpoint whose zone differs [v: source].
 - Else it comes to each Service with its resync, a period between 12 and 24 hours by default [i: `--min-resync-period`, 12 h].
 
-Not yet seen on a cluster: task 1.1.
+SEEN
 
 ## Z1 — Touch the Service, not the slice
 
@@ -44,8 +44,8 @@ the event. To leave it out, the hub would have to read Services.
 ## Z4 — Again until it is right
 
 Kubernetes' controller reads Nodes from a cache of its own, which may not have the new label yet when the Service changes; then it writes the old zone again, and nothing
-tells it later. So the hub looks again after 10 seconds, and then after twice the time each, and touches what is still wrong. After 10 minutes it stops,
-with a Warning event on each node concerned that names some of the Services. The next change of a zone or of the leader starts anew.
+tells it later. So the hub looks again after 10 seconds, and then after twice the time each, and touches what is still wrong. After some 10 minutes, or 6 tries, it stops,
+with a Warning event on each node concerned that names some of the Services, and why a patch was refused, if one was. The next change of a zone or of the leader starts anew.
 If the first look finds nothing wrong, there is still a second: Kubernetes may only then write what it knew before the change.
 
 Patches are limited to 10 per second, so more than about 500 Services take longer than a minute. Each makes one reconciliation in Kubernetes, and, where a zone was wrong, one change of a slice, which each edge
@@ -55,9 +55,9 @@ cause this again and again: the limit and the 5 seconds hold for all changes tog
 ## Z5 — Rights
 
 RBAC cannot limit a patch to an annotation, and who can write any Service can lead its traffic elsewhere. A ValidatingAdmissionPolicy, as those in
-`deploy/hub/policy.yaml`, refuses every update of a Service by the ServiceAccount of `2k8s-hub` that changes the spec, labels, finalizers, owners or
+`deploy/hub/policy.yaml`, refuses every update of a Service by the ServiceAccount of `2k8s-hub` that changes the spec, labels, finalizers, owners, `generateName` or
 any other annotation. `failurePolicy: Fail`, as there. `managedFields` are left out: they change with each write. The policy sees a Service after
-mutating webhooks: if one adds a label on each update, the hub's patches are refused, and the log says so.
+mutating webhooks: if one adds a label on each update, the hub's patches are refused, and the log and the event say so.
 
-Without the rights, as with an older manifest, the controller logs it once and tries again with the next change, or after 10 minutes: the new rights may come after the new hub. The other controllers go on.
-The same if every patch is refused.
+Without the right to list, as with an older manifest, the controller logs it once and tries again with the next change, or after 10 minutes: the new rights may come after the new hub. The other controllers go on.
+Refused patches are tried again as in Z4: one Service that a webhook guards must not look like a missing right.

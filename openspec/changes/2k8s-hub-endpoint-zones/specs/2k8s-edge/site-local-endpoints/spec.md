@@ -31,7 +31,7 @@ It SHALL NOT do so for KubeEdge nodes. The times below are for up to 500 Service
 - **THEN** the hub annotates it again, after growing delays
 
 #### Scenario: It does not help
-- **WHEN** an endpoint has the wrong zone 10 minutes after the change
+- **WHEN** an endpoint still has the wrong zone after some 10 minutes of tries
 - **THEN** the hub stops, and an event on the node names the Service
 
 #### Scenario: Slices of others
