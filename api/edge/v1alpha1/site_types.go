@@ -31,7 +31,8 @@ type SiteSpec struct {
 	// +optional
 	SiteLocal *bool `json:"siteLocal,omitempty"`
 
-	// PodCIDR is the IPv4 range the site's nodes get their podCIDRs from.
+	// PodCIDR is the IPv4 range the site's nodes get their podCIDRs from. It is not used if
+	// 2k8s-hub runs with --pod-cidrs=none.
 	// +kubebuilder:validation:MaxLength=18
 	// +kubebuilder:validation:XValidation:rule="isCIDR(self) && cidr(self).ip().family() == 4",message="podCIDR must be an IPv4 CIDR"
 	// +kubebuilder:validation:XValidation:rule="!isCIDR(self) || cidr(self) == cidr(self).masked()",message="podCIDR must have no host bits set"

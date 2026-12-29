@@ -213,6 +213,32 @@ func TestPodCIDROfAnotherAllocator(t *testing.T) {
 	}
 }
 
+func TestNoPodCIDRs(t *testing.T) {
+	pending := []corev1.Taint{{Key: edgev1.TaintPodCIDRPending, Effect: corev1.TaintEffectNoSchedule}, {Key: "keep"}}
+	bare, sited, had, lost := edgeNode("bare", ""), edgeNode("sited", "berlin"), edgeNode("had", "berlin"), edgeNode("lost", "gone")
+	for _, n := range []*corev1.Node{bare, sited, had, lost} {
+		n.Spec.Taints = pending
+	}
+	had.Spec.PodCIDR = "10.65.0.0/26"
+	e := newEnvFuncs(t, interceptor.Funcs{List: func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error {
+		return errors.New("a list, for no podCIDR")
+	}}, newSite("berlin", "10.65.0.0/20", 0), bare, sited, had, lost)
+	e.a.None, e.a.DefaultRange = true, netip.Prefix{}
+	e.a.Reserved = func(context.Context) ([]netip.Prefix, error) { return nil, errors.New("no pools") }
+	for name, want := range map[string]string{"bare": "", "sited": "", "had": "10.65.0.0/26", "lost": ""} {
+		got, res := e.allocate(name)
+		if taints := e.node(name).Spec.Taints; got != want || !res.IsZero() || len(taints) != 1 || taints[0].Key != "keep" {
+			t.Errorf("%s: podCIDR %q, %v, taints %v", name, got, res, taints)
+		}
+		if e.a.wants(e.node(name)) {
+			t.Errorf("%s: more to do", name)
+		}
+	}
+	if len(e.rec.Events) > 0 {
+		t.Errorf("event %q", <-e.rec.Events)
+	}
+}
+
 func TestParseRange(t *testing.T) {
 	if p, err := ParseRange("10.64.0.1/16"); err != nil || p != pfx("10.64.0.0/16") {
 		t.Fatalf("%v %v", p, err)

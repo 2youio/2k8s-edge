@@ -35,7 +35,8 @@ systemctl restart k3s
 --enable-bootstrap-token-auth=true
 ```
 
-It gives nodes no podCIDRs: set `--default-pod-cidr`, below, or the ranges of `Site`s.
+It gives nodes no podCIDRs: set `--default-pod-cidr`, below, or the ranges of `Site`s, or `--pod-cidrs=none` if the edge nodes'
+CNI [needs none](requirements.md#control-plane).
 
 **Another distribution:** see [what the control plane needs](requirements.md#control-plane). The hub runs on the
 nodes with the label `node-role.kubernetes.io/control-plane` or `node.kubernetes.io/microk8s-controlplane`; each
@@ -55,7 +56,7 @@ load balancer in front of port 10443 of the control plane's nodes, or such a nod
 The kubelets of all edge nodes have the port 10450, see [requirements.md](requirements.md#the-way-to-the-kubelets). If
 your control plane's hosts dial that port elsewhere, choose another before the first node joins: `--kubelet-port` in both
 containers of the DaemonSet, and `port` in the ConfigMap `kubelet-config`.
-If kube-controller-manager gives no podCIDRs, add `--default-pod-cidr`.
+If kube-controller-manager gives no podCIDRs, add `--default-pod-cidr`, or `--pod-cidrs=none` if the edge nodes' CNI needs none.
 
 **Webhooks, aggregated APIs and `kubectl proxy`** do not reach pods on edge nodes unless you turn it on, see
 [requirements.md](requirements.md#from-the-core-to-pods-on-edge-nodes): add `--from-literal=pod-ranges=10.112.0.0/12`, with the

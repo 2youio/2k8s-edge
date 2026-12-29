@@ -34,6 +34,8 @@ type StatusReconciler struct {
 	Client   client.Client
 	Tunnels  nodes.Tunnels
 	Reserved podcidr.Reserved
+	// NoPodCIDRs leaves out what is about the Site's range: it is not used.
+	NoPodCIDRs bool
 	// Period is how often a Site is counted again: tunnels come and go without an event.
 	Period time.Duration
 }
@@ -74,7 +76,9 @@ func (r *StatusReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 			st.ConnectedTunnels++
 		}
 	}
-	if err := podcidr.SiteStatus(ctx, r.Client, r.Reserved, &s, mine, &st); err != nil {
+	if r.NoPodCIDRs {
+		podcidr.NoRange(&st)
+	} else if err := podcidr.SiteStatus(ctx, r.Client, r.Reserved, &s, mine, &st); err != nil {
 		return ctrl.Result{}, err
 	}
 	if !equality.Semantic.DeepEqual(s.Status, st) {

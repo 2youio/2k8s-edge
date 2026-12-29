@@ -14,12 +14,17 @@ import (
 	edgev1 "github.com/2youio/2k8s-edge/api/edge/v1alpha1"
 )
 
+// NoRange takes from a Site's status what an earlier one had about its range.
+func NoRange(st *edgev1.SiteStatus) {
+	meta.RemoveStatusCondition(&st.Conditions, edgev1.SiteRangeFull)
+	meta.RemoveStatusCondition(&st.Conditions, edgev1.SiteRangeConflict)
+}
+
 // SiteStatus fills the part of a Site's status about its range; mine are the Site's nodes.
 func SiteStatus(ctx context.Context, c client.Reader, reservedRanges Reserved, s *edgev1.Site, mine []corev1.Node, st *edgev1.SiteStatus) error {
 	rng, ok := SiteRange(s)
 	if !ok {
-		meta.RemoveStatusCondition(&st.Conditions, edgev1.SiteRangeFull)
-		meta.RemoveStatusCondition(&st.Conditions, edgev1.SiteRangeConflict)
+		NoRange(st)
 		return nil
 	}
 	var all corev1.NodeList

@@ -406,4 +406,11 @@ func TestRunBadFiles(t *testing.T) {
 	if err := run(context.Background(), []string{"-default-pod-cidr", "10.0.0.0/30"}); err == nil {
 		t.Fatal("a range without room accepted")
 	}
+	if err := run(context.Background(), []string{"-name", "a", "-pod-cidrs", "node"}); err == nil || !strings.Contains(err.Error(), "neither hub nor none") {
+		t.Fatalf("podCIDRs from nobody: %v", err)
+	}
+	if err := run(context.Background(), []string{"-name", "a", "-pod-cidrs", "none", "-default-pod-cidr", "10.200.0.0/16"}); err == nil ||
+		!strings.Contains(err.Error(), "--pod-cidrs=none") || !strings.Contains(err.Error(), "--default-pod-cidr") {
+		t.Fatalf("no podCIDRs, and a range for them: %v", err)
+	}
 }

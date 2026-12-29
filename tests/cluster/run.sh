@@ -91,6 +91,22 @@ connect_pods() {
     docker exec "$1" ip route add "$(pod_range "$4")" via "$(address "$4")"
     docker exec "$3" ip route add "$(pod_range "$2")" via "$(address "$2")"
 }
+# no_core_cidrs: kind's kube-controller-manager gives no podCIDRs from now on.
+no_core_cidrs() {
+    docker exec "$core" sh -c 'f=/etc/kubernetes/manifests/kube-controller-manager.yaml
+        sed s/--allocate-node-cidrs=true/--allocate-node-cidrs=false/ $f >/tmp/manager.yaml && cat /tmp/manager.yaml >$f'
+    wait_for 180 gives_no_cidrs
+}
+gives_no_cidrs() {
+    kubectl -n kube-system get pods -l component=kube-controller-manager -o 'jsonpath={.items[*].spec.containers[0].command}' |
+        grep -q -e --allocate-node-cidrs=false || return 1
+    kubectl -n kube-system wait --for=condition=Ready pods -l component=kube-controller-manager --timeout=5s
+}
+# hub_argument <argument> is for 2k8s-hub.
+hub_argument() {
+    kubectl -n 2k8s-edge patch daemonset 2k8s-hub --type=json \
+        -p '[{"op": "add", "path": "/spec/template/spec/containers/0/args/-", "value": "'"$1"'"}]'
+}
 site_labels() { echo "topology.2you.io/site=$1,topology.kubernetes.io/zone=$1"; }
 case $distribution in
 kind)
@@ -292,8 +308,7 @@ fi
 step "install"
 kubectl apply -f dist/2k8s-edge.yaml
 if [ "$distribution" = microk8s ]; then # its kube-controller-manager gives no podCIDRs
-    kubectl -n 2k8s-edge patch daemonset 2k8s-hub --type=json \
-        -p '[{"op": "add", "path": "/spec/template/spec/containers/0/args/-", "value": "--default-pod-cidr=10.200.0.0/16"}]'
+    hub_argument --default-pod-cidr=10.200.0.0/16
 fi
 # The podCIDRs of all nodes; on MicroK8s those that the hub gives.
 case $distribution in

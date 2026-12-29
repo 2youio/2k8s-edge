@@ -106,6 +106,14 @@ Needs a version of `2k8s-kube-api` with `localWrites` and `refreshLists` on all 
    a /16 has 512.
 
 4. **The CNI config** has `"ipam": {"type": "calico-ipam"}`, and calico-node no `USE_POD_CIDR`.
+   No podCIDRs are needed: with [`--pod-cidrs=none`](../../../docs/requirements.md#control-plane) `2k8s-hub` gives none. Then **kube-proxy** must not go by them, or it does not
+   start. Nor should it else: with `detectLocalMode: NodeCIDR`, as in `2k8s-edge-daemonsets.yaml`, it takes the pods for clients from outside. In its config:
+
+   ```yaml
+   detectLocalMode: InterfaceNamePrefix
+   detectLocal: {interfaceNamePrefix: cali}
+   ```
+
 5. **Both presets:** `enabled: [calico, calico-ipam]`. `calico-ipam` is:
 
    ```yaml

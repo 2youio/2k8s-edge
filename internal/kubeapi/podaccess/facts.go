@@ -4,6 +4,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"slices"
 	"sync"
 	"time"
 
@@ -26,7 +27,8 @@ const (
 // facts are what a node must know of its cluster to serve its pods. Any may be missing.
 type facts struct {
 	serviceIPs []net.IP       // of kubernetes.default
-	podCIDRs   []netip.Prefix // of the node
+	podCIDRs   []netip.Prefix // of the node; it may have none
+	nodeRead   bool           // and does not wait for a podCIDR
 	domain     string         // the cluster's
 	configRead bool           // whether domain is what the kubelet has, if only that it has none
 }
@@ -52,7 +54,7 @@ func (s *source) get() facts {
 	}
 	s.read()
 	s.next = now.Add(factsTTL)
-	if len(s.last.serviceIPs) == 0 || len(s.last.podCIDRs) == 0 || !s.last.configRead {
+	if len(s.last.serviceIPs) == 0 || !s.last.nodeRead || !s.last.configRead {
 		s.next = now.Add(factsRetry)
 	}
 	return s.last
@@ -89,6 +91,7 @@ func (s *source) readObjects(name string) {
 	}
 	if n, ok := stored("nodes", "", name).(*corev1.Node); ok {
 		s.last.podCIDRs = nil
+		s.last.nodeRead = len(n.Spec.PodCIDRs) > 0 || !slices.ContainsFunc(n.Spec.Taints, func(t corev1.Taint) bool { return t.Key == edgev1.TaintPodCIDRPending })
 		for _, c := range n.Spec.PodCIDRs {
 			if p, err := netip.ParsePrefix(c); err == nil {
 				s.last.podCIDRs = append(s.last.podCIDRs, p)

@@ -15,12 +15,16 @@ and k3s with all of them, and MicroK8s with 1.34.
 | A signer for `kubernetes.default` on edge nodes, whose CA is in `kube-root-ca.crt`, [see below](#pods-that-use-the-api) | pods on edge nodes cannot use the API with in-cluster configuration | default | default | default |
 | A way to the kubelets, see below | no `exec`, `logs`, `port-forward` and metrics of edge nodes | nothing to set | `egress-selector-mode: disabled` | nothing to set |
 | `--node-monitor-grace-period=180s` (kube-controller-manager) | short breaks of a link make a node `NotReady` | to be set, optional | to be set, optional | to be set, optional |
-| podCIDRs for edge nodes | their pods do not start | kube-controller-manager gives them, if the cluster has a pod subnet | the same | `--default-pod-cidr` or a `Site` |
+| podCIDRs for edge nodes, unless their CNI needs none | their pods do not start | kube-controller-manager gives them, if the cluster has a pod subnet | the same | `--default-pod-cidr` or a `Site` |
 
 Either kube-controller-manager gives podCIDRs (`--allocate-node-cidrs`), or `2k8s-hub` does, with
 `--default-pod-cidr` or the ranges of `Site`s. Do not use both: the first to write wins, and each
 could give out what the other has given. kube-controller-manager with `--allocate-node-cidrs` also does not start
 again while a node has a podCIDR outside of its `--cluster-cidr`.
+
+A CNI with an IPAM of its own, as Calico's, needs no podCIDRs. With `--pod-cidrs=none` `2k8s-hub` gives none, whatever range a `Site` has, and lets
+pods on new nodes at once; nodes keep the podCIDRs they have. It is for the whole cluster. The kube-proxy of the edge nodes then needs
+[another `detectLocalMode`](../openspec/reference/calico/README.md#with-calico-ipam), and `pod-ranges` does not reach pods without a podCIDR.
 
 The CA of the apiserver's certificate and the CA of client certificates may be two, as in k3s. The
 hub reads the second one from the ConfigMap `kube-system/extension-apiserver-authentication`, which
@@ -171,7 +175,7 @@ nodes with the label `capability.2you.io/edge-agent` alone; if it cannot, do not
 
 - Linux with systemd, containerd with the systemd cgroup driver, `iptables`, `ip`; the kernel module
   `dummy` for the pods' way to the API and the node's DNS.
-- A CNI that works without the core and takes the pod's addresses from the node's podCIDR, or Calico's as above, a kube-proxy
+- A CNI that works without the core and takes the pod's addresses from the node's podCIDR, or Calico as above, a kube-proxy
   and a DNS server on the node. `2k8s-edge-daemonsets.yaml` has simple ones, which need the standard CNI
   plugins `ptp`, `host-local`, `portmap` and `loopback` in `/opt/cni/bin`.
 - They must reach the API at `https://127.0.0.1:10550`, with the CA in the ConfigMap `2k8s-kube-api-ca`: this is what

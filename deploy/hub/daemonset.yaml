@@ -1,6 +1,6 @@
 # 2k8s-hub on every node of the control plane, all active: what their hosts dial at the kubelet
 # port of the edge nodes ends up at the hub on the same host. Where kube-controller-manager gives
-# nodes no podCIDRs, set --default-pod-cidr.
+# nodes no podCIDRs, set --default-pod-cidr, or --pod-cidrs=none if their CNI needs none.
 apiVersion: v1
 kind: Service
 metadata:

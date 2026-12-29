@@ -70,6 +70,7 @@ func run(ctx context.Context, args []string) error {
 		kubelets    = addKubeletFlags(fs)
 
 		defaultRange netip.Prefix
+		noPodCIDRs   bool
 	)
 	certs := certFlags(fs)
 	pods := podFlags(fs)
@@ -79,11 +80,21 @@ func run(ctx context.Context, args []string) error {
 		}
 		return err
 	})
+	fs.Func("pod-cidrs", "who gives edge nodes podCIDRs: hub, or none if their CNI needs none, as Calico's IPAM; then the ranges of Sites are not used (default hub)", func(s string) error {
+		if s != "hub" && s != "none" {
+			return errors.New("neither hub nor none")
+		}
+		noPodCIDRs = s == "none"
+		return nil
+	})
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if *name == "" {
 		return errors.New("--name or NODE_NAME is required")
+	}
+	if noPodCIDRs && defaultRange.IsValid() {
+		return errors.New("--pod-cidrs=none and --default-pod-cidr exclude each other")
 	}
 	if *lease < time.Second { // a Lease holds whole seconds
 		return errors.New("--leader-elect-lease-duration must be 1s or more")
@@ -196,7 +207,7 @@ func run(ctx context.Context, args []string) error {
 	controllers.Go(func() {
 		leader.Run(leadCtx, leader.Config{REST: rc, Namespace: *namespace, Tunnels: h,
 			CANamespaces: certs.caNamespaces, PodSigner: *certs.podSigner, APIServer: func(ctx context.Context) (*x509.Certificate, error) { return apiserverCert(ctx, apiserverAt.Dial) },
-			DefaultRange: defaultRange, KubeletPort: int(kubelets.redirect.Port), Settle: *settle, LeaseDuration: *lease, Logger: log})
+			DefaultRange: defaultRange, NoPodCIDRs: noPodCIDRs, KubeletPort: int(kubelets.redirect.Port), Settle: *settle, LeaseDuration: *lease, Logger: log})
 	})
 
 	select {

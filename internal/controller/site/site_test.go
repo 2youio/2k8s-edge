@@ -129,6 +129,23 @@ func TestSiteRangeConflict(t *testing.T) {
 	}
 }
 
+// What the status had about the range goes when podCIDRs are turned off.
+func TestSiteWithoutPodCIDRs(t *testing.T) {
+	a := node("a", "berlin", true)
+	a.Spec.PodCIDR = "10.65.0.0/26"
+	c := newClient(siteObj("berlin", edgev1.SiteSpec{PodCIDR: "10.65.0.0/24"}), a)
+	r := &StatusReconciler{Client: c, Tunnels: controllertest.Down{}, Reserved: noneReserved}
+	reconcileStatus(t, r, "berlin")
+	if st := getSite(t, c, "berlin").Status; len(st.Conditions) != 2 || st.PodCIDRsFree == nil {
+		t.Fatalf("before: %+v", st)
+	}
+	r.NoPodCIDRs = true
+	reconcileStatus(t, r, "berlin")
+	if st := getSite(t, c, "berlin").Status; st.Nodes != 1 || len(st.Conditions) > 0 || st.PodCIDRsFree != nil || len(st.PodCIDRAllocations) > 0 {
+		t.Fatalf("after: %+v", st)
+	}
+}
+
 func TestSiteCreatedForLabelInUse(t *testing.T) {
 	c := newClient(node("a", "berlin", true), node("b", "Bad_Name", true))
 	r := &StatusReconciler{Client: c, Tunnels: controllertest.Down{}, Reserved: noneReserved}

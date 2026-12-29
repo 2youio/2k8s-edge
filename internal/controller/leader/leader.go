@@ -68,6 +68,8 @@ type Config struct {
 	PodSigner string
 	// DefaultRange gives podCIDRs to nodes without a Site's range; without it they get none.
 	DefaultRange netip.Prefix
+	// NoPodCIDRs gives podCIDRs to no node, also not from a Site's range.
+	NoPodCIDRs bool
 	// KubeletPort is the port that the kubelets of all edge nodes should have.
 	KubeletPort int
 	// Settle delays the first start: to a hub that has just started, edges on their way back
@@ -162,10 +164,10 @@ func (cfg Config) setup(mgr ctrl.Manager, crds discovery.DiscoveryInterface, kub
 	}
 	reserved := podcidr.CalicoPools(mgr.GetAPIReader(), clock.RealClock{})
 	reconcilers := []interface{ SetupWithManager(ctrl.Manager) error }{
-		&site.StatusReconciler{Client: mgr.GetClient(), Tunnels: cfg.Tunnels, Reserved: reserved, Period: sitePeriod},
+		&site.StatusReconciler{Client: mgr.GetClient(), Tunnels: cfg.Tunnels, Reserved: reserved, NoPodCIDRs: cfg.NoPodCIDRs, Period: sitePeriod},
 		&site.SettingsReconciler{Client: mgr.GetClient()},
 		&podcidr.Allocator{Client: mgr.GetClient(), Recorder: mgr.GetEventRecorder("edge-podcidr"),
-			DefaultRange: cfg.DefaultRange, Reserved: reserved, Retry: podCIDRRetry},
+			DefaultRange: cfg.DefaultRange, None: cfg.NoPodCIDRs, Reserved: reserved, Retry: podCIDRRetry},
 		&autonomy.Reconciler{Nodes: mgr.GetClient(), Pods: pods, MinBackoff: time.Second, MaxBackoff: time.Minute},
 		&kubeletaddress.Reconciler{Client: mgr.GetClient(), Recorder: mgr.GetEventRecorder("edge-kubelet-address"), Port: cfg.KubeletPort},
 		&csr.Reconciler{Client: mgr.GetClient(), CA: ca.Load, APIServer: cfg.APIServer,

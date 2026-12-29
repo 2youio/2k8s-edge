@@ -302,6 +302,24 @@ func testFacts(t *testing.T) {
 	if f := s.get(); reads == n || !full(f) {
 		t.Errorf("forgotten what is not there now: %+v", f)
 	}
+
+	// Without a podCIDR the facts are complete, unless the node waits for one.
+	objs["nodes /edge-1"] = &corev1.Node{Spec: corev1.NodeSpec{Taints: []corev1.Taint{{Key: edgev1.TaintPodCIDRPending}}}}
+	time.Sleep(factsTTL)
+	s.get()
+	n = reads
+	time.Sleep(factsRetry)
+	if s.get(); reads == n {
+		t.Error("a podCIDR that comes is not looked for")
+	}
+	objs["nodes /edge-1"] = &corev1.Node{}
+	time.Sleep(factsRetry)
+	s.get()
+	n = reads
+	time.Sleep(factsRetry)
+	if f := s.get(); reads != n || len(f.podCIDRs) > 0 {
+		t.Errorf("read again each second for a podCIDR that is not needed: %+v", f)
+	}
 }
 
 // routes is /proc/net/route of a node with Calico's and ptp's links, a bridge, two tunnels and,

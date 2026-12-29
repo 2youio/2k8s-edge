@@ -57,7 +57,7 @@ const (
 	// upgrade-node.sh. A node cannot write it, and so not say itself that it had the step.
 	LabelHostStep = "edge.2you.io.node-restriction.kubernetes.io/host-step"
 
-	// TaintPodCIDRPending keeps pods off a node until 2k8s-hub has set its podCIDR.
+	// TaintPodCIDRPending keeps pods off a node until 2k8s-hub has set its podCIDR, or sees that it needs none.
 	TaintPodCIDRPending = "edge.2you.io/pod-cidr-pending"
 
 	// ConditionEdgeConnected says whether the node has a tunnel.

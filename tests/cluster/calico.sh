@@ -43,6 +43,14 @@ wait_for 180 every_edge on_edge sh -c '[ "$(stat -c %Y "/proc/$(systemctl show -
 kubectl -n kube-system delete daemonset/cni-edge
 kubectl apply -f "$work/calico-edge.yaml"
 kubectl -n kube-system rollout status daemonset/calico-edge --timeout=300s
+if [ "$with" = calico-ipam ]; then # the pods' addresses are in no podCIDR
+    kubectl -n kube-system get configmap kube-proxy-edge -o json |
+        jq '.data["config.yaml"] |= sub("detectLocalMode: NodeCIDR"; "detectLocalMode: InterfaceNamePrefix\ndetectLocal: {interfaceNamePrefix: cali}")' |
+        kubectl apply -f -
+    kubectl -n kube-system get configmap kube-proxy-edge -o yaml | grep -q 'interfaceNamePrefix: cali' || fail "kube-proxy's config is as it was"
+    kubectl -n kube-system rollout restart daemonset/kube-proxy-edge
+    kubectl -n kube-system rollout status daemonset/kube-proxy-edge --timeout=180s
+fi
 kubectl delete pod -l app=test
 
 kubectl apply -f "$work/workload.yaml"

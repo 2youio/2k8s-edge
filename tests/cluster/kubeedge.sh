@@ -79,14 +79,7 @@ is_driver false
 start_host "$edge-2" edge-2
 join_kubeedge "$edge-2" edge-2
 # With podCIDRs outside of its own range, kube-controller-manager would not start again.
-docker exec "$core" sh -c 'f=/etc/kubernetes/manifests/kube-controller-manager.yaml
-    sed s/--allocate-node-cidrs=true/--allocate-node-cidrs=false/ $f >/tmp/manager.yaml && cat /tmp/manager.yaml >$f'
-gives_no_cidrs() {
-    kubectl -n kube-system get pods -l component=kube-controller-manager -o 'jsonpath={.items[*].spec.containers[0].command}' |
-        grep -q -e --allocate-node-cidrs=false || return 1
-    kubectl -n kube-system wait --for=condition=Ready pods -l component=kube-controller-manager --timeout=5s
-}
-wait_for 180 gives_no_cidrs
+no_core_cidrs
 node_uid=$(node .metadata.uid)
 
 step "a NodeGroup becomes a site"

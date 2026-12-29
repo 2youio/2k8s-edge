@@ -27,7 +27,9 @@ type Allocator struct {
 	// DefaultRange serves nodes in no site, or in a Site without a range. Without one they get no
 	// podCIDR here.
 	DefaultRange netip.Prefix
-	Reserved     Reserved
+	// None gives no node a podCIDR: new ones only lose the taint.
+	None     bool
+	Reserved Reserved
 	// Retry is the requeue interval of a node left without a podCIDR.
 	Retry time.Duration
 
@@ -45,11 +47,11 @@ func (a *Allocator) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resul
 	if err := a.Client.Get(ctx, req.NamespacedName, &n); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
-	if !wantsPodCIDR(&n) {
+	if !a.wants(&n) {
 		return ctrl.Result{}, nil
 	}
 	orig := n.DeepCopy()
-	if n.Spec.PodCIDR == "" {
+	if n.Spec.PodCIDR == "" && !a.None {
 		cidr, problem, err := a.take(ctx, &n)
 		if err != nil {
 			return ctrl.Result{}, err
@@ -68,10 +70,10 @@ func (a *Allocator) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resul
 	return ctrl.Result{}, a.Client.Patch(ctx, &n, client.MergeFromWithOptions(orig, client.MergeFromWithOptimisticLock{}))
 }
 
-// wantsPodCIDR reports whether the allocator has something to do for a node.
-func wantsPodCIDR(n *corev1.Node) bool {
+// wants reports whether the allocator has something to do for a node.
+func (a *Allocator) wants(n *corev1.Node) bool {
 	return nodes.IsEdge(n) && n.DeletionTimestamp == nil &&
-		(n.Spec.PodCIDR == "" || slices.ContainsFunc(n.Spec.Taints, isPending))
+		(n.Spec.PodCIDR == "" && !a.None || slices.ContainsFunc(n.Spec.Taints, isPending))
 }
 
 func isPending(t corev1.Taint) bool { return t.Key == edgev1.TaintPodCIDRPending }
@@ -160,7 +162,7 @@ func (a *Allocator) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("edge-podcidr").
 		For(&corev1.Node{}, builder.WithPredicates(predicate.NewPredicateFuncs(func(o client.Object) bool {
-			return wantsPodCIDR(o.(*corev1.Node))
+			return a.wants(o.(*corev1.Node))
 		}))).
 		WithOptions(controller.Options{MaxConcurrentReconciles: 1}).
 		Complete(a)
