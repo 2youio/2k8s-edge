@@ -4,7 +4,7 @@
 When the label `topology.kubernetes.io/zone` of a 2k8s-edge node is changed, added or removed, or a node becomes a 2k8s-edge node, `2k8s-hub` SHALL have Kubernetes write the new
 zone into the endpoints of the pods that run on it, without a restart of a pod. It SHALL do so by the annotation
 `edge.2you.io/zones-refreshed` on their Services, and SHALL NOT write EndpointSlices.
-It SHALL NOT do so for KubeEdge nodes.
+It SHALL NOT do so for KubeEdge nodes. The times below are for up to 500 Services with wrong zones.
 
 #### Scenario: Node joins a site
 - **WHEN** a 2k8s-edge node with a running pod of a Service gets both labels of site `a`

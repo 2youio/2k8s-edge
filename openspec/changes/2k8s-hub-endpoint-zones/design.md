@@ -38,13 +38,17 @@ Left alone are:
 - endpoints of other nodes, KubeEdge's too: the hub looks after its own nodes only. In a site with both kinds, the 2k8s-edge nodes so go by an
   old zone of a KubeEdge node that has moved. If a Service is touched for a 2k8s-edge node, Kubernetes corrects all its endpoints, also those.
 
+A Service that has lost its selector or become an `ExternalName` keeps its slices, and Kubernetes no longer corrects them: it is touched in vain, up to
+the event. To leave it out, the hub would have to read Services.
+
 ## Z4 — Again until it is right
 
 Kubernetes' controller reads Nodes from a cache of its own, which may not have the new label yet when the Service changes; then it writes the old zone again, and nothing
 tells it later. So the hub looks again after 10 seconds, and then after twice the time each, and touches what is still wrong. After 10 minutes it stops,
 with a Warning event on each node concerned that names some of the Services. The next change of a zone or of the leader starts anew.
+If the first look finds nothing wrong, there is still a second: Kubernetes may only then write what it knew before the change.
 
-Patches are limited to 10 per second. Each makes one reconciliation in Kubernetes, and, where a zone was wrong, one change of a slice, which each edge
+Patches are limited to 10 per second, so more than about 500 Services take longer than a minute. Each makes one reconciliation in Kubernetes, and, where a zone was wrong, one change of a slice, which each edge
 node with a watch gets, as with any change of an endpoint. A node may change its own zone label [v: NodeRestriction's list], so one that was taken over could
 cause this again and again: the limit and the 5 seconds hold for all changes together.
 
@@ -52,6 +56,8 @@ cause this again and again: the limit and the 5 seconds hold for all changes tog
 
 RBAC cannot limit a patch to an annotation, and who can write any Service can lead its traffic elsewhere. A ValidatingAdmissionPolicy, as those in
 `deploy/hub/policy.yaml`, refuses every update of a Service by the ServiceAccount of `2k8s-hub` that changes the spec, labels, finalizers, owners or
-any other annotation. `failurePolicy: Fail`, as there.
+any other annotation. `failurePolicy: Fail`, as there. `managedFields` are left out: they change with each write. The policy sees a Service after
+mutating webhooks: if one adds a label on each update, the hub's patches are refused, and the log says so.
 
-Without the rights, as with an older manifest, the controller logs it once and tries again with the next change: it must not end the other controllers.
+Without the rights, as with an older manifest, the controller logs it once and tries again with the next change, or after 10 minutes: the new rights may come after the new hub. The other controllers go on.
+The same if every patch is refused.

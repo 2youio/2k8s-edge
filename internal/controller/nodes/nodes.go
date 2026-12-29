@@ -71,7 +71,7 @@ func KubeletAddressKeys(n *corev1.Node) []string {
 	return nil
 }
 
-// Names lists nodes for a message, sorted, and only the first of many.
+// Names lists names for a message, sorted, and only the first of many.
 func Names(names []string) string {
 	const most = 5
 	names = slices.Sorted(slices.Values(names))

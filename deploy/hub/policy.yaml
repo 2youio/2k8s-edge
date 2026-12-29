@@ -79,19 +79,17 @@ spec:
       expression: request.userInfo.username == 'system:serviceaccount:2k8s-edge:2k8s-hub'
   variables:
     - name: new
-      expression: "has(object.metadata.annotations) ? object.metadata.annotations : {}"
+      expression: "object.metadata.?annotations.orValue({})"
     - name: old
-      expression: "has(oldObject.metadata.annotations) ? oldObject.metadata.annotations : {}"
+      expression: "oldObject.metadata.?annotations.orValue({})"
   validations:
     - message: 2k8s-hub may change nothing of a Service but the annotation edge.2you.io/zones-refreshed
       expression: >-
         object.spec == oldObject.spec
-        && (has(object.metadata.labels) ? object.metadata.labels : {})
-        == (has(oldObject.metadata.labels) ? oldObject.metadata.labels : {})
-        && (has(object.metadata.finalizers) ? object.metadata.finalizers : [])
-        == (has(oldObject.metadata.finalizers) ? oldObject.metadata.finalizers : [])
-        && (has(object.metadata.ownerReferences) ? object.metadata.ownerReferences : [])
-        == (has(oldObject.metadata.ownerReferences) ? oldObject.metadata.ownerReferences : [])
+        && object.metadata.?labels == oldObject.metadata.?labels
+        && object.metadata.?finalizers == oldObject.metadata.?finalizers
+        && object.metadata.?ownerReferences == oldObject.metadata.?ownerReferences
+        && object.metadata.?generateName == oldObject.metadata.?generateName
         && variables.new.all(k, k == 'edge.2you.io/zones-refreshed' || (k in variables.old && variables.old[k] == variables.new[k]))
         && variables.old.all(k, k == 'edge.2you.io/zones-refreshed' || k in variables.new)
 ---

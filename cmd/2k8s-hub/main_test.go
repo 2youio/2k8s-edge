@@ -312,7 +312,7 @@ func TestRBAC(t *testing.T) {
 	answered(request(t, "b", certv1.KubeletServingSignerName, &pkix.Name{CommonName: "system:node:edge-1", Organization: []string{"system:nodes"}}, []string{"edge-1"}, nil))
 	answered(request(t, "c", certv1.KubeletServingSignerName, &pkix.Name{CommonName: "system:node:edge-1", Organization: []string{"system:nodes"}},
 		edgev1.APIServiceNames, []net.IP{net.ParseIP("10.96.0.1"), net.ParseIP(edgev1.PodAPIAddress)}))
-	tunneltest.Eventually(t, func() bool {
+	tunneltest.EventuallyWithin(t, 30*time.Second, func() bool {
 		var s corev1.Service
 		return c.api.Get(corev1.SchemeGroupVersion.WithResource("services"), "default", "moved", &s) && s.Annotations[edgev1.AnnotationZonesRefreshed] != ""
 	})

@@ -57,7 +57,7 @@ kubectl apply -f "$work/workload.yaml"
 kubectl wait --for=condition=Ready pod -l app=test --timeout=180s
 wait_for 120 get_web
 [ -n "$(kubectl get pod web -o 'jsonpath={.metadata.annotations.cni\.projectcalico\.org/podIP}')" ] || fail "web is not on Calico's network"
-uids=$(pod_uids)
+uids=$(pod_uids test)
 if [ "$with" = calico-ipam ]; then
     # shellcheck source=/dev/null
     . "$here/calico-ipam.sh"
@@ -98,7 +98,7 @@ connected() {
 step "reconnect"
 docker unpause "$gateway" >/dev/null
 connected
-[ "$(pod_uids)" = "$uids" ] || fail "the outage replaced pods: $uids became $(pod_uids)"
+[ "$(pod_uids test)" = "$uids" ] || fail "the outage replaced pods: $uids became $(pod_uids test)"
 forgotten() { ! node_has gone-later && node_has eth0; }
 wait_for 180 forgotten
 kubectl delete pod -l app=test --timeout=120s

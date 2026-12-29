@@ -3,7 +3,7 @@ package endpointzone
 import (
 	"context"
 	"fmt"
-	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -65,23 +65,34 @@ type env struct {
 	clock   *clocktesting.FakePassiveClock
 	rec     *events.FakeRecorder
 	patches int
+	// paged gives the slices one by one.
+	paged bool
 	// listErr and patchErr are what the apiserver answers.
 	listErr  error
 	patchErr map[string]error
 }
 
 func newEnv(t *testing.T, objs ...[]client.Object) *env {
-	e := &env{T: t, clock: clocktesting.NewFakePassiveClock(time.Now()), rec: events.NewFakeRecorder(20), patchErr: map[string]error{}}
+	e := &env{T: t, clock: clocktesting.NewFakePassiveClock(time.Now()), rec: events.NewFakeRecorder(20)}
 	b := fake.NewClientBuilder().WithScheme(nodes.Scheme())
 	for _, o := range objs {
 		b.WithObjects(o...)
 	}
 	e.c = b.WithInterceptorFuncs(interceptor.Funcs{
 		List: func(ctx context.Context, c client.WithWatch, l client.ObjectList, opts ...client.ListOption) error {
-			if _, ok := l.(*discoveryv1.EndpointSliceList); ok && e.listErr != nil {
+			slices, ok := l.(*discoveryv1.EndpointSliceList)
+			if ok && e.listErr != nil {
 				return e.listErr
 			}
-			return c.List(ctx, l, opts...)
+			if err := c.List(ctx, l, opts...); err != nil || !ok || !e.paged {
+				return err
+			}
+			at, _ := strconv.Atoi((&client.ListOptions{}).ApplyOptions(opts).Continue)
+			if at+1 < len(slices.Items) {
+				slices.Continue = strconv.Itoa(at + 1)
+			}
+			slices.Items = slices.Items[at : at+1]
+			return nil
 		},
 		Patch: func(ctx context.Context, c client.WithWatch, o client.Object, p client.Patch, opts ...client.PatchOption) error {
 			e.patches++
@@ -151,8 +162,19 @@ func TestWhichServices(t *testing.T) {
 
 func TestNothingToCorrect(t *testing.T) {
 	e := newEnv(t, []client.Object{edge("a", "berlin")}, service("web", "a/berlin"))
-	if next, n := e.look(); next != 0 || n != 0 {
+	if next, n := e.look(); next != retry || n != 0 { // once more
 		t.Errorf("%d patches, next in %s", n, next)
+	}
+	if next, n := e.look(); next != 0 || n != 0 {
+		t.Errorf("%d patches at the second look, next in %s", n, next)
+	}
+}
+
+func TestPages(t *testing.T) {
+	e := newEnv(t, []client.Object{edge("a", "berlin")}, service("one", "a/old"), service("two", "a/berlin"), service("three", "a/old"))
+	e.paged = true
+	if _, n := e.look(); n != 2 {
+		t.Errorf("%d patches", n)
 	}
 }
 
@@ -205,17 +227,27 @@ func TestErrors(t *testing.T) {
 	forbidden := apierrors.NewForbidden(schema.GroupResource{Resource: "x"}, "", nil)
 	e := newEnv(t, []client.Object{edge("a", "berlin")}, service("web", "a/old"), service("db", "a/old"))
 	e.listErr = forbidden
-	if next, n := e.look(); next != 0 || n != 0 || !e.r.refused {
+	if next, n := e.look(); next != giveUp || n != 0 || !e.r.refused {
 		t.Errorf("without the right to list: %d patches, next in %s", n, next)
 	}
 	e.listErr = apierrors.NewServiceUnavailable("x")
-	if _, err := e.r.Reconcile(t.Context(), ctrl.Request{}); err == nil || !e.r.changed.Load() {
+	if _, err := e.r.Reconcile(t.Context(), ctrl.Request{}); err == nil {
 		t.Error("an error that passes is forgotten")
 	}
+	e.clock.SetTime(e.clock.Now().Add(2 * giveUp)) // which does not count
 	e.listErr = nil
 	e.patchErr = map[string]error{"web": forbidden, "db": apierrors.NewNotFound(schema.GroupResource{Resource: "services"}, "db")}
 	if next, n := e.look(); next != retry || n != 2 || e.r.refused {
 		t.Errorf("Services that cannot be patched: %d patches, next in %s", n, next)
+	}
+	e.patchErr["db"] = forbidden
+	if next, n := e.look(); next != giveUp || n != 2 || !e.r.refused {
+		t.Errorf("without the right to patch: %d patches, next in %s", n, next)
+	}
+	e.patchErr = nil // the right has come
+	e.clock.SetTime(e.clock.Now().Add(giveUp))
+	if next, n := e.look(); next != retry || n != 2 || e.r.refused || len(e.rec.Events) != 0 {
+		t.Errorf("with the right: %d patches, next in %s", n, next)
 	}
 }
 
@@ -287,21 +319,14 @@ func large(t *testing.T) *env {
 	return newEnv(t, append(objs, ns)...)
 }
 
-// TestLarge: the patches go by the number of Services, and little is kept.
+// TestLarge: the patches go by the number of Services, not of nodes.
 func TestLarge(t *testing.T) {
 	e := large(t)
-	var before, after runtime.MemStats
-	runtime.GC()
-	runtime.ReadMemStats(&before)
 	wrong, err := e.r.look(t.Context())
-	runtime.GC()
-	runtime.ReadMemStats(&after)
 	if err != nil || len(wrong) != 20 || len(wrong[client.ObjectKey{Namespace: "default", Name: "ds0"}]) != 1000 {
 		t.Fatalf("%d Services, %v", len(wrong), err)
 	}
-	t.Logf("kept: %d KiB, allocated: %d KiB", (int64(after.HeapAlloc)-int64(before.HeapAlloc))/1024, (after.TotalAlloc-before.TotalAlloc)/1024)
 	if _, n := e.look(); n != 20 {
 		t.Errorf("%d patches", n)
 	}
-	runtime.KeepAlive(wrong)
 }

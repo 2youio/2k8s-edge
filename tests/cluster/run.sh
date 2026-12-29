@@ -653,8 +653,9 @@ if [ "$with" = upgrade ]; then
 fi
 
 step "an outage"
-pod_uids() { kubectl get pods -l app=test -o 'jsonpath={range .items[*]}{.metadata.name}={.metadata.uid} {end}'; }
-uids=$(pod_uids)
+# pod_uids <app>
+pod_uids() { kubectl get pods -l "app=$1" -o 'jsonpath={range .items[*]}{.metadata.name}={.metadata.uid} {end}'; }
+uids=$(pod_uids test)
 no_limit() {
     [ -z "$(kubectl get pod web -o 'jsonpath={.spec.tolerations[*].tolerationSeconds}')" ]
 }
@@ -783,7 +784,7 @@ wait_for 60 in_cluster_user
 wait_for 60 in_cluster
 wait_for 120 raw $pod_proxy 'hello from the edge' # at the address that it has since
 kubectl logs --tail=1 ticker | grep -q '^tick' || fail "no logs after the outage"
-[ "$(pod_uids)" = "$uids" ] || fail "the outage replaced pods: $uids became $(pod_uids)"
+[ "$(pod_uids test)" = "$uids" ] || fail "the outage replaced pods: $uids became $(pod_uids test)"
 
 if [ -n "$sites" ]; then
     step "two sites, and a node in none"
@@ -815,9 +816,9 @@ if [ -n "$sites" ]; then
     wait_for 90 ten_requests
 
     step "two nodes in one site"
-    everywhere_uids() { kubectl get pods -l app=everywhere -o 'jsonpath={.items[*].metadata.uid}'; }
-    uids=$(everywhere_uids)
-    kubectl label node edge-3 "topology.2you.io/site=site-1" "topology.kubernetes.io/zone=site-1"
+    uids=$(pod_uids everywhere)
+    to_site() { kubectl label --overwrite node edge-3 "topology.2you.io/site=$1" "topology.kubernetes.io/zone=$1"; }
+    to_site site-1
     # The hub has Kubernetes correct the zones of the endpoints.
     wait_for 60 shows "$edge" "edge-1 edge-3"
     wait_for 60 shows "$edge-3" "edge-1 edge-3"
@@ -841,21 +842,28 @@ if [ -n "$sites" ]; then
     wait_for 60 both_answer
 
     step "a node goes to another site"
-    kubectl label --overwrite node edge-3 "topology.2you.io/site=site-2" "topology.kubernetes.io/zone=site-2"
+    to_site site-2
     wait_for 60 shows "$edge" "edge-1"
     wait_for 60 shows "$edge-3" "edge-2 edge-3"
     wait_for 60 shows "$edge-2" "edge-2 edge-3"
-    [ "$(everywhere_uids)" = "$uids" ] || fail "the changes of the site replaced pods"
+    [ "$(pod_uids everywhere)" = "$uids" ] || fail "the changes of the site replaced pods: $uids became $(pod_uids everywhere)"
     refreshed() { kubectl get service "$1" -o 'jsonpath={.metadata.annotations.edge\.2you\.io/zones-refreshed}'; }
     [ -n "$(refreshed everywhere)" ] || fail "the zones were not corrected by the hub"
     [ -z "$(refreshed web)" ] || fail "the hub has touched a Service whose endpoints have the right zones"
-    # may <patch>: the hub may patch the Service so.
-    may() { kubectl patch service everywhere --as=system:serviceaccount:2k8s-edge:2k8s-hub --dry-run=server -p "$1"; }
-    may '{"metadata": {"annotations": {"edge.2you.io/zones-refreshed": "x"}}}'
+    # may <patch>: the hub may patch the Service so. Not with kubectl, which would read it first.
+    server=$(kubectl config view --minify -o 'jsonpath={.clusters[0].cluster.server}')
+    hub_token=$(kubectl -n 2k8s-edge create token 2k8s-hub)
+    may() {
+        code=$(curl -ksS -m 20 -o "$work/answer" -w '%{http_code}' -X PATCH -H "Authorization: Bearer $hub_token" -H 'Content-Type: application/merge-patch+json' \
+            -d "$1" "$server/api/v1/namespaces/default/services/everywhere?dryRun=All")
+        [ "$code" = 200 ]
+    }
+    may '{"metadata": {"annotations": {"edge.2you.io/zones-refreshed": "x"}}}' || fail "the hub may not touch a Service: $(cat "$work/answer")"
     for patch in '{"spec": {"selector": {"app": "web"}}}' '{"spec": {"ports": [{"port": 80, "targetPort": 81}]}}' \
-        '{"metadata": {"labels": {"a": "b"}}}' '{"metadata": {"annotations": {"a": "b"}}}'; do
-        if may "$patch" 2>"$work/refusal"; then fail "the hub may patch a Service with $patch"; fi
-        grep -q 2k8s-hub-services "$work/refusal" || fail "not refused by the policy: $(cat "$work/refusal")"
+        '{"metadata": {"labels": {"a": "b"}}}' '{"metadata": {"annotations": {"a": "b"}}}' '{"metadata": {"finalizers": ["a.example/b"]}}' \
+        '{"metadata": {"ownerReferences": [{"apiVersion": "v1", "kind": "ConfigMap", "name": "a", "uid": "b"}]}}'; do
+        if may "$patch"; then fail "the hub may patch a Service with $patch"; fi
+        grep -q 2k8s-hub-services "$work/answer" || fail "not refused by the policy: $(cat "$work/answer")"
     done
 
     step "two nodes with one address"

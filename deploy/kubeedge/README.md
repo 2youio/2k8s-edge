@@ -151,6 +151,8 @@ for a custom resource; on a node of 2k8s-edge the `EndpointSlice`s have the whol
 deleted while nodes are in its site is made again: take the label off the nodes. A node chosen by a group's
 `matchLabels` cannot be moved by its site label; an event says so.
 
+If a KubeEdge node changes its zone, restart its pods: `2k8s-hub` has the zones of endpoints corrected only for 2k8s-edge nodes.
+
 Do not convert a node whose zone is not that of its site yet: its pods would see the wrong endpoints.
 
 ## When KubeEdge can go

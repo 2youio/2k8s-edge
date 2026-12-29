@@ -97,6 +97,24 @@ func TestRunsWithoutPodCIDRs(t *testing.T) {
 	}
 }
 
+// TestWithoutRightsForZones: a hub with an older manifest does all else.
+func TestWithoutRightsForZones(t *testing.T) {
+	api := apitest.New()
+	var asked atomic.Bool
+	api.Authorize = func(r apitest.Request) bool {
+		if r.Resource == "endpointslices" {
+			asked.Store(true)
+			return false
+		}
+		return true
+	}
+	api.Put(edgeNode("edge-1", ""))
+	start(t, api, Config{DefaultRange: defaultRange})
+	tunneltest.Eventually(t, asked.Load)
+	api.Put(edgeNode("edge-2", ""))
+	tunneltest.Eventually(t, func() bool { return podCIDR(api, "edge-2") != "" })
+}
+
 func TestStartsOnceCRDsAppear(t *testing.T) {
 	api := apitest.New()
 	api.Serve(edgev1.GroupName, false)

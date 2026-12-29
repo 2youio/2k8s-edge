@@ -73,6 +73,7 @@ func TestServicePolicy(t *testing.T) {
 		"label":              func(s *corev1.Service) { s.Labels["c"] = "d" },
 		"no labels":          func(s *corev1.Service) { s.Labels = nil },
 		"finalizer":          func(s *corev1.Service) { s.Finalizers = []string{"a/b"} },
+		"generated name":     func(s *corev1.Service) { s.GenerateName = "a" },
 		"owner":              func(s *corev1.Service) { s.OwnerReferences = []metav1.OwnerReference{{Name: "a"}} },
 		"another annotation": func(s *corev1.Service) { s.Annotations["c"] = "d" },
 		"changed annotation": func(s *corev1.Service) { s.Annotations["a"] = "c" },

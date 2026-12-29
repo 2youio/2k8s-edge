@@ -49,6 +49,8 @@ const LeaseName = "2k8s-hub-controllers"
 const (
 	sitePeriod   = 30 * time.Second
 	podCIDRRetry = time.Minute
+	// zonePatches is how many Services a second are touched to correct the zones of endpoints.
+	zonePatches = 10
 	// stopTimeout is how long reconciles may take to end before the Lease is released.
 	stopTimeout = 10 * time.Second
 )
@@ -176,7 +178,7 @@ func (cfg Config) setup(mgr ctrl.Manager, crds discovery.DiscoveryInterface, kub
 			PodSigner: cfg.PodSigner, APIService: func(ctx context.Context) ([]netip.Addr, error) { return apiService(ctx, clientset) }},
 		&csr.NodeReconciler{Client: mgr.GetClient(), Tunnels: cfg.Tunnels},
 		&endpointzone.Reconciler{Client: mgr.GetClient(), Slices: mgr.GetAPIReader(), Recorder: mgr.GetEventRecorder("edge-endpoint-zone"),
-			Limiter: flowcontrol.NewTokenBucketRateLimiter(endpointzone.PatchesPerSecond, 1), Clock: clock.RealClock{}},
+			Limiter: flowcontrol.NewTokenBucketRateLimiter(zonePatches, 1), Clock: clock.RealClock{}},
 	}
 	if kubeEdge {
 		reconcilers = append(reconcilers,

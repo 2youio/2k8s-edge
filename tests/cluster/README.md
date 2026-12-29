@@ -37,7 +37,8 @@ paused, so packets vanish as on a broken link.
 
 `--sites` adds one edge node in another site, joined with the deb package, and one in none, and looks at the endpoints that each shows. The one in
 none then moves to the first node's site: both show the endpoints of both, but the pods of one reach the other's only once the hosts
-have routes, which here stand for a CNI that connects them. At last two nodes have the same address.
+have routes, which here stand for a CNI that connects them. Then it moves to the other site. No pod restarts for that, and
+the hub's token can change nothing of a Service but the annotation it needs. At last two nodes have the same address.
 
 `--with` runs another test in place of the outage and what follows it, and not with `--sites`:
 
