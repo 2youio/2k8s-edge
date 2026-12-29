@@ -688,6 +688,13 @@ started_again() {
         [ -n "$id" ] && ! grep -q "$id" "$work/before" || return 1
     done
 }
+# restart_host <name>... restarts the edge's host; then these containers must run again.
+restart_host() {
+    containers >"$work/before"
+    docker restart "$edge" >/dev/null
+    sleep 10 # for cgroup.service
+    wait_for 300 started_again "$@"
+}
 offline_web() {
     on_edge crictl exec "$(container client)" curl -fsS -m 5 http://web.default.svc.cluster.local/ | grep -q nginx
 }
@@ -758,10 +765,7 @@ wait_for 60 started_again web
 wait_for 60 offline_web
 
 step "the edge's host restarts during the outage"
-containers >"$work/before"
-docker restart "$edge" >/dev/null
-sleep 10 # for cgroup.service
-wait_for 300 started_again web client ticker in-cluster from-core
+restart_host web client ticker in-cluster from-core
 wait_for 120 read_config
 wait_for 60 read_node
 wait_for 60 told_missing

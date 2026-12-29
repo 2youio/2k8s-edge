@@ -27,9 +27,9 @@ type Allocator struct {
 	// DefaultRange serves nodes in no site, or in a Site without a range. Without one they get no
 	// podCIDR here.
 	DefaultRange netip.Prefix
-	// None gives no node a podCIDR: new ones only lose the taint.
-	None     bool
-	Reserved Reserved
+	// NoPodCIDRs gives no node one: new ones only lose the taint.
+	NoPodCIDRs bool
+	Reserved   Reserved
 	// Retry is the requeue interval of a node left without a podCIDR.
 	Retry time.Duration
 
@@ -51,7 +51,7 @@ func (a *Allocator) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resul
 		return ctrl.Result{}, nil
 	}
 	orig := n.DeepCopy()
-	if n.Spec.PodCIDR == "" && !a.None {
+	if n.Spec.PodCIDR == "" && !a.NoPodCIDRs {
 		cidr, problem, err := a.take(ctx, &n)
 		if err != nil {
 			return ctrl.Result{}, err
@@ -65,7 +65,7 @@ func (a *Allocator) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resul
 		}
 		SetNodeCIDR(&n, cidr)
 	}
-	n.Spec.Taints = slices.DeleteFunc(n.Spec.Taints, isPending)
+	n.Spec.Taints = slices.DeleteFunc(n.Spec.Taints, nodes.IsPodCIDRPending)
 	// On an error the block stays assumed: the write may have reached the apiserver.
 	return ctrl.Result{}, a.Client.Patch(ctx, &n, client.MergeFromWithOptions(orig, client.MergeFromWithOptimisticLock{}))
 }
@@ -73,10 +73,8 @@ func (a *Allocator) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resul
 // wants reports whether the allocator has something to do for a node.
 func (a *Allocator) wants(n *corev1.Node) bool {
 	return nodes.IsEdge(n) && n.DeletionTimestamp == nil &&
-		(n.Spec.PodCIDR == "" && !a.None || slices.ContainsFunc(n.Spec.Taints, isPending))
+		(n.Spec.PodCIDR == "" && !a.NoPodCIDRs || nodes.PodCIDRPending(n))
 }
-
-func isPending(t corev1.Taint) bool { return t.Key == edgev1.TaintPodCIDRPending }
 
 // take picks a block for a node and assumes that it has it, or returns the problem that leaves the
 // node without one.

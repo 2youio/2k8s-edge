@@ -223,7 +223,7 @@ func TestNoPodCIDRs(t *testing.T) {
 	e := newEnvFuncs(t, interceptor.Funcs{List: func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error {
 		return errors.New("a list, for no podCIDR")
 	}}, newSite("berlin", "10.65.0.0/20", 0), bare, sited, had, lost)
-	e.a.None, e.a.DefaultRange = true, netip.Prefix{}
+	e.a.NoPodCIDRs, e.a.DefaultRange = true, netip.Prefix{}
 	e.a.Reserved = func(context.Context) ([]netip.Prefix, error) { return nil, errors.New("no pools") }
 	for name, want := range map[string]string{"bare": "", "sited": "", "had": "10.65.0.0/26", "lost": ""} {
 		got, res := e.allocate(name)

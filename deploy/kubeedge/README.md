@@ -124,9 +124,7 @@ namespaces, and all for the ConfigMap.
 
 ## podCIDRs
 
-With `--pod-cidrs=none` of `2k8s-hub` a converted node needs none, and `renew` is not needed.
-
-If `2k8s-hub` gives podCIDRs, a converted node needs one of its `Site`'s range, or of `--default-pod-cidr`. That
+If `2k8s-hub` gives podCIDRs, which it does not with `--pod-cidrs=none`, a converted node needs one of its `Site`'s range, or of `--default-pod-cidr`. That
 of a KubeEdge node is often from kube-controller-manager, and nobody can change the podCIDR of a Node. `node.sh renew` puts a new
 Node without one in the place of the old, with all else that it had, and `2k8s-hub` gives it one after step 4.
 

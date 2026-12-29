@@ -103,10 +103,7 @@ wait_for 60 reaches_other
 step "an outage: one host restarts, on the other all pods get new sandboxes"
 start_outage
 wait_for 180 offline_web
-containers >"$work/before"
-docker restart "$edge" >/dev/null
-sleep 10 # for cgroup.service
-wait_for 300 started_again calico-node web client ipam-1 ipam-2 ipam-3 ipam-4
+restart_host calico-node web client ipam-1 ipam-2 ipam-3 ipam-4
 on_edge2 new_sandboxes
 wait_for 120 has_pods "$here_pods"
 wait_for 120 on_edge2 has_pods "$there_pods"
@@ -316,8 +313,8 @@ on_edge2 on_edge sh /root/join/join.sh reset
 step "it joins again, without a podCIDR"
 here_range=$(pod_range edge-1)
 [ -n "$here_range" ] || fail "edge-1 has no podCIDR: this tests less"
-no_core_cidrs
 hub_argument --pod-cidrs=none
+no_core_cidrs
 kubectl -n 2k8s-edge rollout status daemonset/2k8s-hub --timeout=180s
 online edge-1
 join_node "$edge-2" edge-2 "$labels"
@@ -333,10 +330,10 @@ if on_edge2 delivered False; then fail "a node that has joined again reports wha
 [ "$(pod_range edge-1)" = "$here_range" ] || fail "edge-1 has another podCIDR than $here_range"
 if kubectl get events -A | grep NoPodCIDR; then fail "an event about a podCIDR that is not needed"; fi
 
-# local_service <node>: a pod reaches a Service whose pod is on its own node, which sees the pod's address, and kubernetes.default.
 kubectl create service clusterip ipam-1 --tcp=80:80
 kubectl patch service ipam-1 -p '{"spec": {"internalTrafficPolicy": "Local"}}'
 service_ip=$(kubectl get service ipam-1 -o 'jsonpath={.spec.clusterIP}')
+# local_service: a pod reaches kubernetes.default, and a Service whose pod is on its own node and sees the first one's address.
 local_service() {
     from=$(given | sed -n 's/ ipam-2-.*//p')
     on_edge crictl exec "$(container ipam-2)" curl -fsS -m 5 -o /dev/null "http://$service_ip/" || return 1
@@ -350,10 +347,7 @@ wait_for 120 on_edge2 local_service
 
 step "its host restarts during an outage"
 start_outage
-on_edge2 containers >"$work/before"
-docker restart "$edge-2" >/dev/null
-sleep 10 # for cgroup.service
-wait_for 300 on_edge2 started_again calico-node kube-proxy ipam-1 ipam-2 ipam-3 ipam-4
+on_edge2 restart_host calico-node kube-proxy ipam-1 ipam-2 ipam-3 ipam-4
 wait_for 120 on_edge2 has_pods "$there_pods"
 wait_for 120 on_edge2 local_service
 end_outage edge-2

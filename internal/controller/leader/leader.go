@@ -167,7 +167,7 @@ func (cfg Config) setup(mgr ctrl.Manager, crds discovery.DiscoveryInterface, kub
 		&site.StatusReconciler{Client: mgr.GetClient(), Tunnels: cfg.Tunnels, Reserved: reserved, NoPodCIDRs: cfg.NoPodCIDRs, Period: sitePeriod},
 		&site.SettingsReconciler{Client: mgr.GetClient()},
 		&podcidr.Allocator{Client: mgr.GetClient(), Recorder: mgr.GetEventRecorder("edge-podcidr"),
-			DefaultRange: cfg.DefaultRange, None: cfg.NoPodCIDRs, Reserved: reserved, Retry: podCIDRRetry},
+			DefaultRange: cfg.DefaultRange, NoPodCIDRs: cfg.NoPodCIDRs, Reserved: reserved, Retry: podCIDRRetry},
 		&autonomy.Reconciler{Nodes: mgr.GetClient(), Pods: pods, MinBackoff: time.Second, MaxBackoff: time.Minute},
 		&kubeletaddress.Reconciler{Client: mgr.GetClient(), Recorder: mgr.GetEventRecorder("edge-kubelet-address"), Port: cfg.KubeletPort},
 		&csr.Reconciler{Client: mgr.GetClient(), CA: ca.Load, APIServer: cfg.APIServer,

@@ -41,6 +41,14 @@ func IsEdge(n *corev1.Node) bool {
 	return n.Labels[edgev1.LabelEdgeAgent] == edgev1.EdgeAgent2k8sEdge
 }
 
+// PodCIDRPending reports whether a node waits for 2k8s-hub to see to its podCIDR.
+func PodCIDRPending(n *corev1.Node) bool {
+	return slices.ContainsFunc(n.Spec.Taints, IsPodCIDRPending)
+}
+
+// IsPodCIDRPending reports whether a taint is that of PodCIDRPending.
+func IsPodCIDRPending(t corev1.Taint) bool { return t.Key == edgev1.TaintPodCIDRPending }
+
 // KubeletAddress returns the address by which the core dials an edge node's kubelet: the first
 // InternalIP. A node writes its addresses itself; the others do not count, so that one that lies
 // can claim the address of one other node at a time. Without one it is the zero Addr.

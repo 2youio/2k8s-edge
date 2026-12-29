@@ -42,15 +42,15 @@ wait_for 360 every_edge has_presets
 wait_for 180 every_edge on_edge sh -c '[ "$(stat -c %Y "/proc/$(systemctl show -P MainPID 2k8s-kube-api)")" -ge "$(stat -c %Y /opt/2k8s-edge/etc/offline-writes.yaml)" ]'
 kubectl -n kube-system delete daemonset/cni-edge
 kubectl apply -f "$work/calico-edge.yaml"
-kubectl -n kube-system rollout status daemonset/calico-edge --timeout=300s
 if [ "$with" = calico-ipam ]; then # the pods' addresses are in no podCIDR
     kubectl -n kube-system get configmap kube-proxy-edge -o json |
-        jq '.data["config.yaml"] |= sub("detectLocalMode: NodeCIDR"; "detectLocalMode: InterfaceNamePrefix\ndetectLocal: {interfaceNamePrefix: cali}")' |
-        kubectl apply -f -
-    kubectl -n kube-system get configmap kube-proxy-edge -o yaml | grep -q 'interfaceNamePrefix: cali' || fail "kube-proxy's config is as it was"
+        jq '.data["config.yaml"] |= sub("detectLocalMode: NodeCIDR"; "detectLocalMode: InterfaceNamePrefix\ndetectLocal: {interfaceNamePrefix: cali}")' >"$work/kube-proxy.json"
+    grep -q 'interfaceNamePrefix: cali' "$work/kube-proxy.json" || fail "kube-proxy's config has no detectLocalMode: NodeCIDR: it has changed"
+    kubectl apply -f "$work/kube-proxy.json"
     kubectl -n kube-system rollout restart daemonset/kube-proxy-edge
     kubectl -n kube-system rollout status daemonset/kube-proxy-edge --timeout=180s
 fi
+kubectl -n kube-system rollout status daemonset/calico-edge --timeout=300s
 kubectl delete pod -l app=test
 
 kubectl apply -f "$work/workload.yaml"
@@ -81,10 +81,7 @@ wait_for 60 in_cluster
 # At its start calico-node creates Tiers, writes the node's interfaces, and lists an API that is not there.
 # The CNI plugin writes to each pod.
 step "the edge's host restarts during the outage"
-containers >"$work/before"
-docker restart "$edge" >/dev/null
-sleep 10 # for cgroup.service
-wait_for 300 started_again calico-node web client ticker in-cluster
+restart_host calico-node web client ticker in-cluster
 wait_for 180 calico_ready
 wait_for 120 offline_web
 wait_for 60 in_cluster
