@@ -358,4 +358,66 @@ wait_for 90 on_edge2 agrees "$there_pods"
 no_address_twice
 events=$(kubectl get events -A) # the hub writes them once a node is a minute old
 case $events in *NoPodCIDR*) fail "an event about a podCIDR that is not needed" ;; esac
+
+step "the hub takes over the pool of a Site"
+kubectl apply -f dist/2k8s-edge-calico.yaml
+pool() { kubectl get "ippool.crd.projectcalico.org/$1" -o "jsonpath={$2}"; }
+site() { kubectl get site "$1" -o "jsonpath={$2}"; }
+kubectl patch ippool.crd.projectcalico.org pods --type merge -p "{\"spec\": {\"nodeSelector\": \"topology.2you.io/site == 'site-1'\"}}"
+kubectl patch site site-1 --type merge -p '{"spec": {"podCIDR": "10.50.0.0/16", "nodeCIDRMaskSize": 25}}'
+kubectl apply -f - <<'END'
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: site-settings, namespace: 2k8s-edge}
+data:
+  sites: |
+    pools: calico
+    podCIDR: 10.50.0.0/15
+    ipPool: {vxlanMode: Always, natOutgoing: true}
+END
+taken_over() { [ "$(site site-1 '.status.ipPool} {.status.podCIDR')" = "pods 10.50.0.0/16" ]; }
+wait_for 60 taken_over
+kubectl wait --for=condition=Ready site/site-1 --timeout=10s
+kubectl patch ippool.crd.projectcalico.org pods --type merge -p '{"spec": {"vxlanMode": "Never"}}'
+put_back() { [ "$(pool pods .spec.vxlanMode)" = Always ]; }
+wait_for 60 put_back
+agrees "$here_pods" || fail "edge-1 has other addresses"
+on_edge2 agrees "$there_pods" || fail "edge-2 has other addresses"
+
+# calico-node starts there while no pool is for the node, and has to see the one that comes.
+step "a node waits for its Site, and gets addresses of the pool that the hub makes"
+kubectl delete node edge-2
+on_edge2 on_edge sh /root/join/join.sh reset
+join_node "$edge-2" edge-2 "$(site_labels site-2)"
+waited() { kubectl get events -A --field-selector reason=SiteNotReady,involvedObject.name=edge-2 -o name | grep -q .; }
+wait_for 120 waited
+! not_pending || fail "edge-2 does not wait for its Site"
+printf 'apiVersion: edge.2you.io/v1alpha1\nkind: Site\nmetadata: {name: site-2}\n' | kubectl apply -f -
+kubectl wait --for=condition=Ready site/site-2 --timeout=30s
+[ "$(pool site-2 .spec.cidr)" = 10.51.16.0/20 ] || fail "site-2 has the range $(pool site-2 .spec.cidr)" # after the pool second
+wait_for 10 not_pending
+rolled_out
+wait_for 300 on_edge2 agrees "$there_pods"
+in_site_2() { on_edge2 given >"$work/site-2" && [ -s "$work/site-2" ] && ! grep -vE '^10[.]51[.](1[6-9]|2[0-9]|3[01])[.]' "$work/site-2"; }
+in_site_2 || fail "a pod on edge-2 has an address of another site"
+no_address_twice
+other_web=$(on_edge2 given | sed -n 's/ ipam-1-.*//p')
+wait_for 60 reaches_other
+start_outage
+on_edge2 restart_host calico-node kube-proxy ipam-1 ipam-2 ipam-3 ipam-4
+wait_for 120 on_edge2 has_pods "$there_pods"
+in_site_2 || fail "a pod on edge-2 has an address of another site since its host has restarted"
+end_outage edge-2
+wait_for 90 on_edge2 agrees "$there_pods"
+
+step "a Site goes after its node, with its pool"
+kubectl delete site site-2 --wait=false
+names_node() { site site-2 '.status.conditions[?(@.type=="Ready")].message' | grep -q edge-2; }
+wait_for 60 names_node
+[ "$(pool site-2 .spec.disabled)" != true ] || fail "the pool is disabled while a node is in the site"
+kubectl delete node edge-2
+wait_for 600 kubectl wait --for=delete site/site-2 --timeout=5s
+! pool site-2 .metadata.name || fail "the pool of site-2 is still there"
+[ "$(pool second .spec.cidr)" = 10.51.0.0/24 ] || fail "the pool of nobody has changed"
+agrees "$here_pods" || fail "edge-1 has other addresses"
 echo "=== passed: Calico's IPAM"

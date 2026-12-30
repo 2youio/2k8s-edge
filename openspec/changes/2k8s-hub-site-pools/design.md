@@ -43,7 +43,12 @@ settings of sites are of the second kind:
 - **No restart.** A flag changes the DaemonSet, and each hub closes its tunnels when it stops. That is a high price for another default size.
 - **Others can read it:** an installer that checks a range before it makes a `Site`, or an admission policy, which can take a ConfigMap as its parameter and not a flag.
 
-The hub reads it strictly: an unknown field is an error in the status, and not ignored. The ConfigMap is not in the release's manifest, so that an upgrade does not overwrite it.
+The hub reads it strictly: an unknown field is an error in the status, and not ignored. It reads it again when it looks at a `Site`, at most every 10 seconds, and looks at each `Site` every
+30 seconds. So it needs no watch, and no right to list ConfigMaps.
+
+The sizes, the range and the reserved ranges are for sites to come. `ipPool` is for all: how the packets of a site travel is a matter of the network and not of the day on which the site was
+made. Only `vxlanMode`, `ipipMode`, `natOutgoing` and `disableBGPExport` can be set there; the other fields are the hub's, or would take the pool from its site.
+ The ConfigMap is not in the release's manifest, so that an upgrade does not overwrite it.
 
 *Rejected:* flags, for the reasons above. A CRD for the settings: one object with five fields, with no status of its own. Fixed ranges in the code: which are free is different in each
 cluster.
@@ -79,9 +84,11 @@ A given `podCIDR` must be in it too, if it is set: kube-proxy's `clusterCIDR` an
 *The record:* the choice goes to `status.podCIDR` and `status.nodeCIDRMaskSize` before the pool is made. If the hub ends in between, the next leader goes on with it. Once the pool is there, the pool with
 the `Site`'s label is the record: an older hub that leads during an upgrade replaces the whole status and drops these fields [v: `site.StatusReconciler`]. The choice is not written into the
 spec, which stays the operator's. The rule that it cannot be changed compares the new spec with the old status. That works: the apiserver copies the old status into the new object before it
-validates it [v: `PrepareForUpdate` in `customresource/strategy.go`, 0.31; ? the same in 0.37].
+validates it [v: `PrepareForUpdate` in `customresource/strategy.go`, 0.31; `TestRangeStays` with an apiserver 1.37].
 
 ### P4 — The site's range is either for the pool or for podCIDRs
+
+`NoFreeBlock` is the one reason that does not hold a node back by itself: the hub counts free blocks at intervals, so it looks for one when the node is there.
 
 With `pools: calico` podCIDRs come from `--default-pod-cidr` only, or there are none. Else `host-local` and Calico could give out one address twice.
 
@@ -125,9 +132,10 @@ In a cluster with KubeEdge nodes the controller of NodeGroups sets the zone alre
 ### P9 — The deletion
 
 Calico gives new addresses from a disabled pool to nobody, and pods keep theirs. So the hub waits for the nodes, disables the pool, waits 10 seconds for a node that joins just then, looks at the
-`IPAMBlock`s, and deletes the pool. A pool that is deleted while its blocks are in use would leave pods without a route that leads out [i].
+`IPAMBlock`s, and deletes the pool when no address in them is given out. A block alone does not count: a node keeps an empty one. A pool that is deleted while its addresses are in use would leave
+pods without a route that leads out [i].
 
-Calico frees the blocks of a deleted node by itself, but not while a pod of it is still listed, as one of a StatefulSet can be. Hence the 15 minutes, after which blocks of nodes that no longer
+Calico frees the blocks of a deleted node by itself, but not while a pod of it is still listed, as one of a StatefulSet can be. Hence the 15 minutes, after which addresses of nodes that no longer
 exist do not count.
 
 The finalizer is set for each `Site`, also without pools: otherwise a `Site` could go while nodes are in it, and they would lose their settings.

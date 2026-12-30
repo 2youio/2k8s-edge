@@ -6,7 +6,8 @@ How a site gets the Calico `IPPool` that its nodes take their addresses from: ma
 
 ### Requirement: Settings for all sites are in one ConfigMap
 `2k8s-hub` SHALL read the settings for all sites from the ConfigMap `2k8s-edge/site-settings`, key `sites`, and SHALL use a change within a minute, without a restart. Without the
-ConfigMap, or with `pools` not set in it, it SHALL make no `IPPool`. A change of a default SHALL NOT change a site that has its pool.
+ConfigMap, or with `pools` not set in it, it SHALL make no `IPPool`. A change of a default size, of the range for all
+sites or of the reserved ranges SHALL NOT change a site that has its pool. A change of a field in `ipPool` SHALL go to the pools that are there, too.
 
 #### Scenario: No ConfigMap
 - **WHEN** a cluster has `Site`s, and no ConfigMap `site-settings`
@@ -15,6 +16,10 @@ ConfigMap, or with `pools` not set in it, it SHALL make no `IPPool`. A change of
 #### Scenario: Other default
 - **WHEN** the default `nodeCIDRMaskSize` is changed from 26 to 25
 - **THEN** a `Site` made after that gets a pool with `blockSize: 25`, and the pools that are there stay as they are
+
+#### Scenario: Other mode
+- **WHEN** `vxlanMode` in `ipPool` is changed from `Always` to `CrossSubnet`
+- **THEN** within a minute the pool of each `Site` has `CrossSubnet`
 
 #### Scenario: Wrong settings
 - **WHEN** the ConfigMap has an unknown field, or a `podCIDR` that is not an IPv4 range
@@ -109,15 +114,15 @@ If a field differs, it SHALL leave the pool as it is, and `IPPoolReady` SHALL na
 - **THEN** the pool stays as it is, and `IPPoolReady` is `False` with the reason `PoolDiffers` and the field `blockSize`
 
 ### Requirement: A Site goes after its nodes
-A deleted `Site` SHALL stay, with its pool, until no node has its label. Then the hub SHALL disable the pool, SHALL delete it once no block of it is in use, and SHALL let the `Site` go.
-Blocks of nodes that are no longer in the cluster SHALL count for 15 minutes after the deletion of the `Site`. The condition `Ready` SHALL be `False` and say what it waits for.
+A deleted `Site` SHALL stay, with its pool, until no node has its label. Then the hub SHALL disable the pool, SHALL delete it once no address of it is in use, and SHALL let the `Site` go.
+Addresses of nodes that are no longer in the cluster SHALL count for 15 minutes after the deletion of the `Site`. The condition `Ready` SHALL be `False` and say what it waits for.
 
 #### Scenario: Site with nodes
 - **WHEN** `Site/berlin` is deleted while two nodes are in it
 - **THEN** its pool stays enabled, their pods go on, new pods get addresses, and the condition names the nodes
 
 #### Scenario: Empty site
-- **WHEN** the last node leaves, and no block of the pool is in use
+- **WHEN** the last node leaves, and no address of the pool is in use
 - **THEN** the pool and the `Site` are gone within a minute
 
 #### Scenario: A node comes back
