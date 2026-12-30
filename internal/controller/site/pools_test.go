@@ -470,6 +470,25 @@ func TestInvalidSettings(t *testing.T) {
 	}
 }
 
+// With pools turned off, a Site keeps the pool that it has: this is no podCIDR range that a pool is in the way of.
+func TestTurnedOffWithAPool(t *testing.T) {
+	k := newCluster(t, siteObj("berlin", edgev1.SiteSpec{PodCIDR: "10.65.0.0/20"}))
+	k.pass("berlin")
+	k.set = ""
+	k.r.Reserved = func(context.Context) ([]netip.Prefix, error) {
+		return []netip.Prefix{netip.MustParsePrefix("10.65.0.0/20")}, nil // of Calico's pools
+	}
+	k.make(siteObj("paris", edgev1.SiteSpec{PodCIDR: "10.65.8.0/24"}))
+	k.pass("berlin", "paris")
+	if s := getSite(t, k.c, "berlin"); ready(s, edgev1.SiteReady) != "True: Ready" || ready(s, edgev1.SiteRangeConflict) != "" ||
+		s.Status.PodCIDRsFree != nil || s.Status.IPPool != "berlin" {
+		t.Errorf("with a pool: %+v", s.Status)
+	}
+	if s := getSite(t, k.c, "paris"); !strings.HasPrefix(ready(s, edgev1.SiteReady), "False: Overlap") {
+		t.Errorf("without one: %+v", s.Status)
+	}
+}
+
 func TestWithoutCalicoOrRights(t *testing.T) {
 	forbidden := func(kind string) error {
 		return apierrors.NewForbidden(schema.GroupResource{Group: calico.Group, Resource: kind}, "", errors.New("no"))

@@ -65,16 +65,17 @@ func (a *Allocator) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resul
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	problem, err := a.siteProblem(ctx, &n, set.Pools)
+	problem, hasPool, err := a.siteProblem(ctx, &n, set.Pools)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 	if problem != "" {
 		return a.wait(&n, "SiteNotReady", problem), nil
 	}
+	pools := set.Pools || hasPool
 	orig := n.DeepCopy()
-	if n.Spec.PodCIDR == "" && !a.none(&n, set.Pools) {
-		cidr, problem, err := a.take(ctx, &n, set.Pools)
+	if n.Spec.PodCIDR == "" && !a.none(&n, pools) {
+		cidr, problem, err := a.take(ctx, &n, pools)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
@@ -101,20 +102,21 @@ func (a *Allocator) wait(n *corev1.Node, reason, problem string) ctrl.Result {
 	return ctrl.Result{RequeueAfter: a.Retry}
 }
 
-// siteProblem says why the node has to wait for its Site, "" if it has not to, or has none.
-func (a *Allocator) siteProblem(ctx context.Context, n *corev1.Node, pools bool) (string, error) {
+// siteProblem says why the node has to wait for its Site, "" if it has not to, or has none, and
+// whether that Site has a pool.
+func (a *Allocator) siteProblem(ctx context.Context, n *corev1.Node, pools bool) (problem string, hasPool bool, err error) {
 	name := n.Labels[edgev1.LabelSite]
 	if name == "" {
-		return "", nil
+		return "", false, nil
 	}
 	var s edgev1.Site
 	if err := a.Client.Get(ctx, client.ObjectKey{Name: name}, &s); apierrors.IsNotFound(err) {
-		return fmt.Sprintf("there is no Site %s: make it, or correct the node's label %s", name, edgev1.LabelSite), nil
+		return fmt.Sprintf("there is no Site %s: make it, or correct the node's label %s", name, edgev1.LabelSite), false, nil
 	} else if err != nil {
-		return "", err
+		return "", false, err
 	}
 	if s.DeletionTimestamp != nil {
-		return fmt.Sprintf("Site %s is being deleted", name), nil
+		return fmt.Sprintf("Site %s is being deleted", name), false, nil
 	}
 	needs := []string{edgev1.SiteReady}
 	if pools { // which may have been turned on since the Site was Ready
@@ -123,14 +125,14 @@ func (a *Allocator) siteProblem(ctx context.Context, n *corev1.Node, pools bool)
 	for _, t := range needs {
 		c := meta.FindStatusCondition(s.Status.Conditions, t)
 		if c == nil {
-			return fmt.Sprintf("Site %s is not Ready yet", name), nil
+			return fmt.Sprintf("Site %s is not Ready yet", name), false, nil
 		}
 		// Whether a block is free, take sees better: this node may have the last one.
 		if c.Status != metav1.ConditionTrue && c.Reason != edgev1.ReasonNoFreeBlock {
-			return fmt.Sprintf("Site %s is not Ready: %s", name, c.Message), nil
+			return fmt.Sprintf("Site %s is not Ready: %s", name, c.Message), false, nil
 		}
 	}
-	return "", nil
+	return "", HasPool(&s), nil
 }
 
 // none reports whether a node gets no podCIDR at all: with pools, only the default range gives them.

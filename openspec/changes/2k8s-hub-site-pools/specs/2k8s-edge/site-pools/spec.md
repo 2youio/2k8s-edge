@@ -13,6 +13,10 @@ sites or of the reserved ranges SHALL NOT change a site that has its pool. A cha
 - **WHEN** a cluster has `Site`s, and no ConfigMap `site-settings`
 - **THEN** the hub writes no `IPPool`, and the ranges of `Site`s are used as before this change
 
+#### Scenario: Pools turned off
+- **WHEN** the ConfigMap is deleted while `Site/berlin` has a pool
+- **THEN** the pool stays, `Site/berlin` stays `Ready`, new nodes can join it, and no podCIDR comes from its range
+
 #### Scenario: Other default
 - **WHEN** the default `nodeCIDRMaskSize` is changed from 26 to 25
 - **THEN** a `Site` made after that gets a pool with `blockSize: 25`, and the pools that are there stay as they are

@@ -94,7 +94,9 @@ validates it [v: `PrepareForUpdate` in `customresource/strategy.go`, 0.31; `Test
 
 With `pools: calico` podCIDRs come from `--default-pod-cidr` only, or there are none. Else `host-local` and Calico could give out one address twice.
 
-So for the hub's own check the pool of a `Site` does not count against that `Site`. All others count as today. When pools are turned on in a cluster that has given podCIDRs from a `Site`'s range, that
+A `Site` keeps its pool when `pools` is taken out of the settings (`status.ipPool`). So its range stays the pool's then, too: no podCIDRs come from it, and it is in no conflict with the pool.
+
+For the hub's own check the pool of a `Site` does not count against that `Site`. All others count as today. When pools are turned on in a cluster that has given podCIDRs from a `Site`'s range, that
 `Site` gets no pool, with the reason `Overlap` and the nodes' names, until these nodes are gone or joined again.
 
 ### P5 — The taint that is there already
@@ -106,7 +108,8 @@ Only `2k8s-hub` takes it off, and nobody puts it back. A `Site` that is no longe
 
 *Rejected:* an admission policy that refuses a Node with an unknown site. The kubelet would repeat its registration, and the reason would be only in the log on the host.
 
-calico-node tolerates the taint, and starts at once. Without a pool for the node it has no tunnel address then [i], and must get one when the pool is there without a restart [v: `calico-ipam.sh`, a node that waits for its `Site`].
+A calico-node that tolerates the taint starts at once. Without a pool for the node it has no tunnel address then [i], and must get one when the pool is there without a restart [v: `calico-ipam.sh`, a node that waits for its `Site`].
+One that does not tolerate it starts when the `Site` is `Ready`; until then the node is `NotReady` [v: on a cluster with such a DaemonSet].
 
 ### P6 — No `Site` from a label
 
@@ -148,11 +151,13 @@ The finalizer is set for each `Site`, also without pools: otherwise a `Site` cou
 - **Someone relies on the `Site`s that the hub made.** → The nodes that are there are not touched, new ones say in an event what to do, and it is in the notes of the release.
 - **More rights for the hub.** → A manifest of their own, and a policy that limits them to pools of `Site`s.
 - **A site at which the chosen range is used by the local network.** The hub cannot see that. → `podCIDR` in the `Site`, and `reservedCIDRs`.
+- **A `Site` that nobody needs gets a pool too**, such as one that an older hub made from a label. → Delete those first; see the migration.
+- **An empty `IPAMBlock` of a node that still runs can outlive its pool**, until Calico collects it. A new site with that range and another block size can then have a block that overlaps it [i]. → Such ranges are chosen last; nobody should give one by hand right after a deletion.
 - **The pool is full, and the `Site` is still `Ready`.** → Not in this change; `calicoctl ipam show` tells.
 
 ## Migration Plan
 
 1. Before the upgrade, or right after it: make the `Site`s that are missing. `kubectl get nodes -L topology.2you.io/site` shows the labels, `kubectl get sites` what is there.
 2. Upgrade the hubs and the CRD. Nothing changes for the nodes. Make `site-settings` only when all hubs are new: an older one drops the choice from the status.
-3. For pools: apply `2k8s-edge-calico.yaml`, then make `site-settings`. To take over the pools made by hand, first set `podCIDR` and `nodeCIDRMaskSize` of each `Site` to those of its pool.
+3. For pools: delete the `Site`s that no node needs, as each gets a pool. Apply `2k8s-edge-calico.yaml`, then make `site-settings`. To take over the pools made by hand, first set `podCIDR` and `nodeCIDRMaskSize` of each `Site` to those of its pool.
 4. **Back:** delete `site-settings`. The pools stay and work. An older hub makes `Site`s again and cannot remove the finalizer: take it off by hand from a `Site` that is to be deleted.

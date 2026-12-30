@@ -408,6 +408,24 @@ func TestPodCIDRsBesidePools(t *testing.T) {
 	}
 }
 
+// A Site that has a pool keeps it when pools are turned off, and gives no podCIDRs from its range.
+func TestPodCIDRsOfASiteWithAPool(t *testing.T) {
+	s := newSite("berlin", "10.65.0.0/20", 0)
+	s.Status.PodCIDR, s.Status.IPPool = "10.65.0.0/20", "berlin"
+	n1, n2 := edgeNode("n1", "berlin"), edgeNode("n2", "berlin")
+	n1.Spec.Taints = []corev1.Taint{{Key: edgev1.TaintPodCIDRPending, Effect: corev1.TaintEffectNoSchedule}}
+	n2.Spec.Taints = n1.Spec.Taints
+	e := newEnv(t, s, n1, n2)
+	e.a.Reserved = func(context.Context) ([]netip.Prefix, error) { return pfxs("10.65.0.0/20"), nil }
+	if got, _ := e.allocate("n1"); got != "10.64.0.0/26" {
+		t.Fatalf("podCIDR %q, want one of the default range", got)
+	}
+	e.a.DefaultRange = netip.Prefix{}
+	if got, res := e.allocate("n2"); got != "" || !res.IsZero() || nodes.PodCIDRPending(e.node("n2")) {
+		t.Fatalf("podCIDR %q, %v: without a default range it needs none", got, res)
+	}
+}
+
 func TestOverlappingRanges(t *testing.T) {
 	e := newEnv(t, newSite("berlin", "10.65.0.0/20", 0), newSite("paris", "10.65.8.0/24", 1),
 		edgeNode("b", "berlin"), edgeNode("p", "paris"))

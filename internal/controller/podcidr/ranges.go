@@ -104,6 +104,12 @@ func SiteRange(s *edgev1.Site) (netip.Prefix, bool) {
 	return ParseIPv4(s.Spec.PodCIDR)
 }
 
+// HasPool reports whether Calico gives out the addresses of a Site's range. A Site keeps its pool
+// when pools are turned off.
+func HasPool(s *edgev1.Site) bool {
+	return s.Status.IPPool != ""
+}
+
 // ParseRange parses a default edge range: IPv4, with room for a node's block.
 func ParseRange(s string) (netip.Prefix, error) {
 	p, ok := ParseIPv4(s)

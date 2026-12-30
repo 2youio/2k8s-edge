@@ -114,7 +114,7 @@ func (r *StatusReconciler) reconcile(ctx context.Context, s *edgev1.Site) (time.
 	default:
 		meta.RemoveStatusCondition(&st.Conditions, edgev1.SiteIPPoolReady)
 	}
-	if err := podcidr.SiteStatus(ctx, r.Client, r.Reserved, r.NoPodCIDRs || set.Pools, s, mine, &st); err != nil {
+	if err := podcidr.SiteStatus(ctx, r.Client, r.Reserved, r.NoPodCIDRs || set.Pools || podcidr.HasPool(s), s, mine, &st); err != nil {
 		return 0, err
 	}
 	for _, c := range st.Conditions {

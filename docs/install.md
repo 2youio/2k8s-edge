@@ -138,7 +138,7 @@ A deleted `Site` stays until none of its nodes is left: `kubectl describe site` 
 ### A Calico IPPool for each site
 
 Only for edge nodes whose addresses come from Calico's own IPAM, see [Calico](../openspec/reference/calico/README.md#with-calico-ipam). `2k8s-hub` can
-make the `IPPool` of each `Site`, and keep, put back and delete it with the `Site`. Turn it on once all hubs have this version:
+make the `IPPool` of each `Site`, and keep, put back and delete it with the `Site`. Turn it on once all hubs have this version, and delete the `Site`s that you do not need first:
 
 ```sh
 kubectl apply -f 2k8s-edge-calico.yaml # the rights for it
@@ -179,7 +179,7 @@ take 25.
 - **podCIDRs** then come only from `--default-pod-cidr`, never from the range of a `Site`; with `--pod-cidrs=none` there are none.
 - **A pool that you have made by hand** is taken over if its `cidr` is the `podCIDR` of the `Site`, and `blockSize`, `nodeSelector` (`topology.2you.io/site == 'site-1'`), the modes and `allowedUses`
   are what the hub would set. Until it is taken over, `podCIDR` and `nodeCIDRMaskSize` of the `Site` can still be put right. It keeps its name, and no pod loses its address. If something differs, the `Site` says what, and the pool stays as it is.
-- **To turn it off** delete the ConfigMap. The pools stay as they are.
+- **To turn it off** delete the ConfigMap. The pools stay as they are, and new nodes can still join their sites. The pool of a site goes with its `Site`, also then.
 
 ## 4. The first edge node
 
