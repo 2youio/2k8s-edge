@@ -2,7 +2,7 @@ schema: spec-driven
 
 context: |
   2k8s-edge makes edge nodes behind NAT ordinary nodes of any conformant Kubernetes cluster, and can
-  take over the nodes of KubeEdge. The plan, its decisions (D1-D17) and its stages (S1-S18) are in
+  take over the nodes of KubeEdge. The plan, its decisions (D1-D17) and its stages (S1-S19) are in
   openspec/reference/2k8s-edge/README.md. One change per stage; main specs state only what is built.
 
   The repository is public: nothing about anyone's own clusters, installers or issue trackers.

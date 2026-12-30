@@ -463,6 +463,7 @@ in-cluster config, are part of what a conformant cluster does.
 | S16 | Writes of a node's own objects kept offline and delivered later, by configured presets; Calico's IPAM is the first | R7 | S7 | [`2k8s-kube-api-local-writes`](../../changes/archive/2026-12-28-2k8s-kube-api-local-writes/) |
 | S17 | Edge nodes without podCIDRs, for a CNI that needs none, as Calico's IPAM | R7, R14 | S8, S16 | [`2k8s-hub-no-pod-cidrs`](../../changes/archive/2026-12-29-2k8s-hub-no-pod-cidrs/) |
 | S18 | The hub has the zones of endpoints corrected when a node changes its site | R8 | S6, S8 | [`2k8s-hub-endpoint-zones`](../../changes/archive/2026-12-29-2k8s-hub-endpoint-zones/) |
+| S19 | A `Site` is made before its nodes; the hub makes its Calico `IPPool`, with a range that is given or chosen, and new nodes wait for it | R7, R8, R13 | S8, S17, S18 | [`2k8s-hub-site-pools`](../../changes/2k8s-hub-site-pools/) |
 
 ### State
 
@@ -482,6 +483,7 @@ all passed.
 | S16 | built, in CI: against a real apiserver at random, and with Calico's IPAM on two edge nodes |
 | S17 | built, in CI: with Calico's IPAM, a node that joins without a podCIDR |
 | S18 | built, in CI: a node that joins a site and one that goes to another, without a restart of pods |
+| S19 | proposed, not started |
 
 The first release candidate is 26.12.0-rc1; there is no final release yet.
 
