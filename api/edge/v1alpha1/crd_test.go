@@ -14,6 +14,7 @@ import (
 	"k8s.io/apiextensions-apiserver/pkg/apiserver/schema/cel"
 	"k8s.io/apiextensions-apiserver/pkg/apiserver/schema/listtype"
 	"k8s.io/apiextensions-apiserver/pkg/apiserver/validation"
+	"k8s.io/apimachinery/pkg/util/json"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"sigs.k8s.io/yaml"
 )
@@ -83,8 +84,12 @@ func (v *crdValidator) validate(t *testing.T, objYAML, oldYAML string) field.Err
 
 func parse(t *testing.T, s string) map[string]interface{} {
 	t.Helper()
+	b, err := yaml.YAMLToJSON([]byte(s))
+	if err != nil {
+		t.Fatal(err)
+	}
 	var m map[string]interface{}
-	if err := yaml.Unmarshal([]byte(s), &m); err != nil {
+	if err := json.Unmarshal(b, &m); err != nil { // with integers, as the apiserver has them
 		t.Fatal(err)
 	}
 	return m
@@ -127,6 +132,9 @@ func site(name, spec string) string {
 	return "apiVersion: edge.2you.io/v1alpha1\nkind: Site\nmetadata:\n  name: " + name + "\nspec:\n" + spec
 }
 
+// A status that says which range the site has, below the spec.
+const chosen = "status: {nodes: 0, readyNodes: 0, connectedTunnels: 0, podCIDR: 10.64.32.0/20, nodeCIDRMaskSize: 26}\n"
+
 func TestSiteSchema(t *testing.T) {
 	v := loadCRD(t, "edge.2you.io_sites.yaml")
 	long := strings.Repeat("a", 64)
@@ -148,6 +156,16 @@ func TestSiteSchema(t *testing.T) {
 		{"remove podCIDR", site("berlin", "  autonomySeconds: 1\n"), site("berlin", "  podCIDR: 10.65.0.0/20\n"), "cannot be changed"},
 		{"change mask", site("berlin", "  podCIDR: 10.65.0.0/20\n  nodeCIDRMaskSize: 24\n"), site("berlin", "  podCIDR: 10.65.0.0/20\n"), "nodeCIDRMaskSize cannot be changed"},
 		{"change autonomy", site("berlin", "  podCIDR: 10.65.0.0/20\n  autonomySeconds: 5\n"), site("berlin", "  podCIDR: 10.65.0.0/20\n"), ""},
+		{"range size", site("berlin", "  podCIDRMaskSize: 18\n"), "", ""},
+		{"range size out of range", site("berlin", "  podCIDRMaskSize: 31\n"), "", "podCIDRMaskSize"},
+		{"another range than the chosen one", site("berlin", "  podCIDR: 10.70.0.0/20\n") + chosen, site("berlin", "  {}\n") + chosen, "has the range 10.64.32.0/20"},
+		{"the chosen range written down", site("berlin", "  podCIDR: 10.64.32.0/20\n") + chosen, site("berlin", "  {}\n") + chosen, ""},
+		{"another block size than that of the pool", site("berlin", "  nodeCIDRMaskSize: 25\n") + chosen, site("berlin", "  {}\n") + chosen, "has blocks of status.nodeCIDRMaskSize"},
+		{"the block size written down", site("berlin", "  nodeCIDRMaskSize: 26\n") + chosen, site("berlin", "  {}\n") + chosen, ""},
+		{"other settings of a site with a range", site("berlin", "  autonomySeconds: 5\n") + chosen, site("berlin", "  {}\n") + chosen, ""},
+		// The status may differ from the spec, as when a pool was made again by hand: the rest can still be changed.
+		{"other settings of a site that differs", site("berlin", "  autonomySeconds: 5\n  podCIDR: 10.70.0.0/20\n") + chosen,
+			site("berlin", "  podCIDR: 10.70.0.0/20\n") + chosen, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) { expect(t, v.validate(t, tc.obj, tc.old), tc.want) })
 	}

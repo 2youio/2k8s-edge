@@ -16,6 +16,21 @@ const (
 	NodeSettingsName = "node-settings"
 )
 
+// ConfigMap in Namespace with the settings of all Sites, which 2k8s-hub reads.
+const (
+	SiteSettingsName = "site-settings"
+	SiteSettingsKey  = "sites"
+)
+
+// FinalizerSite keeps a Site until its nodes and its IPPool are gone.
+const FinalizerSite = "edge.2you.io/site"
+
+// LabelPoolSite on a Calico IPPool names the Site whose pool it is.
+const LabelPoolSite = "edge.2you.io/site"
+
+// AnnotationPoolDisabled on such an IPPool is when 2k8s-hub disabled it to delete it with its Site.
+const AnnotationPoolDisabled = "edge.2you.io/disabled-at"
+
 // Labels, annotations and conditions shared by 2k8s-hub and the node agent.
 const (
 	// LabelSite names a node's site; a Site of the same name holds its settings.
@@ -37,6 +52,8 @@ const (
 	AnnotationSettings = "edge.2you.io/settings"
 	// AnnotationNodeGroup is the KubeEdge NodeGroup that the node's site was last in step with.
 	AnnotationNodeGroup = "edge.2you.io/nodegroup"
+	// AnnotationZone is the zone that 2k8s-hub gave the node for its site.
+	AnnotationZone = "edge.2you.io/zone"
 
 	// Site values copied onto nodes; a node label of the same name overrides them.
 	AnnotationAutonomySeconds = "edge.2you.io/autonomy-seconds"

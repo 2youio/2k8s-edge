@@ -15,11 +15,14 @@ spec:
   scope: Cluster
   versions:
   - additionalPrinterColumns:
+    - jsonPath: .status.conditions[?(@.type=="Ready")].reason
+      name: State
+      type: string
     - jsonPath: .status.nodes
       name: Nodes
       type: integer
     - jsonPath: .status.readyNodes
-      name: Ready
+      name: Ready nodes
       type: integer
     - jsonPath: .status.connectedTunnels
       name: Tunnels
@@ -30,14 +33,18 @@ spec:
     - jsonPath: .spec.podCIDR
       name: PodCIDR
       type: string
+    - jsonPath: .status.podCIDR
+      name: Pool range
+      type: string
     - jsonPath: .metadata.creationTimestamp
       name: Age
       type: date
     name: v1alpha1
     schema:
       openAPIV3Schema:
-        description: Site is one value of the node label topology.2you.io/site, with
-          its settings and status.
+        description: |-
+          Site is a site of edge nodes: those with its name in the label topology.2you.io/site. Make it before
+          they join.
         properties:
           apiVersion:
             description: |-
@@ -68,16 +75,18 @@ spec:
                 minimum: 0
                 type: integer
               nodeCIDRMaskSize:
-                description: NodeCIDRMaskSize is the prefix length of each node's
-                  podCIDR; 26 when unset.
+                description: |-
+                  NodeCIDRMaskSize is the prefix length of what a node gets of the range at a time: its podCIDR, or
+                  the blockSize of the site's IPPool. When unset, 26, and for a pool that of the ConfigMap site-settings.
                 format: int32
                 maximum: 30
                 minimum: 8
                 type: integer
               podCIDR:
                 description: |-
-                  PodCIDR is the IPv4 range the site's nodes get their podCIDRs from. It is not used if
-                  2k8s-hub runs with --pod-cidrs=none.
+                  PodCIDR is the IPv4 range of the site's pods. If 2k8s-hub makes Calico IPPools, it is that of the
+                  site's pool, and 2k8s-hub chooses a free one when it is unset. Else the site's nodes get their
+                  podCIDRs from it, unless 2k8s-hub runs with --pod-cidrs=none.
                 maxLength: 18
                 type: string
                 x-kubernetes-validations:
@@ -85,6 +94,14 @@ spec:
                   rule: isCIDR(self) && cidr(self).ip().family() == 4
                 - message: podCIDR must have no host bits set
                   rule: '!isCIDR(self) || cidr(self) == cidr(self).masked()'
+              podCIDRMaskSize:
+                description: |-
+                  PodCIDRMaskSize is the prefix length of the range that 2k8s-hub chooses when podCIDR is unset;
+                  that of the ConfigMap site-settings when unset, or 20.
+                format: int32
+                maximum: 30
+                minimum: 8
+                type: integer
               siteLocal:
                 description: SiteLocal turns filtering of endpoints to the site's
                   nodes on or off. Without it, it is on.
@@ -166,6 +183,14 @@ spec:
                 description: ConnectedTunnels counts those nodes whose tunnel is up.
                 format: int32
                 type: integer
+              ipPool:
+                description: IPPool is the name of the site's Calico IPPool.
+                type: string
+              nodeCIDRMaskSize:
+                description: NodeCIDRMaskSize is the blockSize of the site's IPPool.
+                  It does not change.
+                format: int32
+                type: integer
               nodes:
                 description: Nodes counts the nodes labelled with the site.
                 format: int32
@@ -173,6 +198,11 @@ spec:
               observedGeneration:
                 format: int64
                 type: integer
+              podCIDR:
+                description: PodCIDR is the range of the site's IPPool, given or chosen.
+                  It does not change.
+                maxLength: 18
+                type: string
               podCIDRAllocations:
                 description: PodCIDRAllocations lists the podCIDRs given to the site's
                   nodes.
@@ -213,6 +243,18 @@ spec:
         - message: 'a Site is named as a topology.2you.io/site label value: at most
             63 characters'
           rule: self.metadata.name.size() <= 63
+        - messageExpression: '''the site has the range '' + oldSelf.status.podCIDR
+            + '', which cannot be changed'''
+          rule: '!has(oldSelf.status) || !has(oldSelf.status.podCIDR) || !has(self.spec)
+            || !has(self.spec.podCIDR) || self.spec.podCIDR == oldSelf.status.podCIDR
+            || (has(oldSelf.spec) && has(oldSelf.spec.podCIDR) && self.spec.podCIDR
+            == oldSelf.spec.podCIDR)'
+        - message: the site's IPPool has blocks of status.nodeCIDRMaskSize, which
+            cannot be changed
+          rule: '!has(oldSelf.status) || !has(oldSelf.status.nodeCIDRMaskSize) ||
+            !has(self.spec) || !has(self.spec.nodeCIDRMaskSize) || self.spec.nodeCIDRMaskSize
+            == oldSelf.status.nodeCIDRMaskSize || (has(oldSelf.spec) && has(oldSelf.spec.nodeCIDRMaskSize)
+            && self.spec.nodeCIDRMaskSize == oldSelf.spec.nodeCIDRMaskSize)'
     served: true
     storage: true
     subresources:
