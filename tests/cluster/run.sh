@@ -923,8 +923,10 @@ fi
 kubectl delete -f $here/workload.yaml -f $here/from-core.yaml --wait=false
 on_edge sh /root/join/join.sh reset
 kubectl delete site site-1 --wait=false
-sleep 5
-kubectl get site site-1 -o 'jsonpath={.status.conditions[?(@.type=="Ready")].message}' | grep -q edge-1 || fail "a Site with a node is gone, or does not name the node"
+if [ -n "$labels" ]; then # edge-1 is in it
+    names_node() { kubectl get site site-1 -o 'jsonpath={.status.conditions[?(@.type=="Ready")].message}' | grep edge-1; }
+    wait_for 30 names_node
+fi
 kubectl delete node edge-1
 kubectl delete sites --all --timeout=60s
 kubectl delete --ignore-not-found -f dist/2k8s-edge-daemonsets.yaml --wait=false
