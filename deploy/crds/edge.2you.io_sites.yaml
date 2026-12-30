@@ -111,12 +111,6 @@ spec:
             - message: nodeCIDRMaskSize must not be shorter than the podCIDR prefix
               rule: '!has(self.podCIDR) || cidr(self.podCIDR).prefixLength() <= (has(self.nodeCIDRMaskSize)
                 ? self.nodeCIDRMaskSize : 26)'
-            - message: podCIDR cannot be changed once set
-              rule: '!has(oldSelf.podCIDR) || (has(self.podCIDR) && self.podCIDR ==
-                oldSelf.podCIDR)'
-            - message: nodeCIDRMaskSize cannot be changed once podCIDR is set
-              rule: '!has(oldSelf.podCIDR) || (has(self.nodeCIDRMaskSize) == has(oldSelf.nodeCIDRMaskSize)
-                && (!has(self.nodeCIDRMaskSize) || self.nodeCIDRMaskSize == oldSelf.nodeCIDRMaskSize))'
           status:
             description: SiteStatus is the state of a site as 2k8s-hub sees it.
             properties:
@@ -175,6 +169,7 @@ spec:
                   - status
                   - type
                   type: object
+                maxItems: 16
                 type: array
                 x-kubernetes-list-map-keys:
                 - type
@@ -243,6 +238,20 @@ spec:
         - message: 'a Site is named as a topology.2you.io/site label value: at most
             63 characters'
           rule: self.metadata.name.size() <= 63
+        - message: podCIDR cannot be changed once set, unless the site waits for its
+            IPPool
+          rule: '!has(oldSelf.spec) || !has(oldSelf.spec.podCIDR) || (has(oldSelf.status)
+            && !has(oldSelf.status.podCIDR) && has(oldSelf.status.conditions) && oldSelf.status.conditions.exists(c,
+            c.type == ''IPPoolReady'' && c.status == ''False'')) || (has(self.spec)
+            && has(self.spec.podCIDR) && self.spec.podCIDR == oldSelf.spec.podCIDR)'
+        - message: nodeCIDRMaskSize cannot be changed once podCIDR is set, unless
+            the site waits for its IPPool
+          rule: '!has(oldSelf.spec) || !has(oldSelf.spec.podCIDR) || (has(oldSelf.status)
+            && !has(oldSelf.status.podCIDR) && has(oldSelf.status.conditions) && oldSelf.status.conditions.exists(c,
+            c.type == ''IPPoolReady'' && c.status == ''False'')) || (has(self.spec)
+            && has(self.spec.nodeCIDRMaskSize) == has(oldSelf.spec.nodeCIDRMaskSize)
+            && (!has(self.spec.nodeCIDRMaskSize) || self.spec.nodeCIDRMaskSize ==
+            oldSelf.spec.nodeCIDRMaskSize))'
         - messageExpression: '''the site has the range '' + oldSelf.status.podCIDR
             + '', which cannot be changed'''
           rule: '!has(oldSelf.status) || !has(oldSelf.status.podCIDR) || !has(self.spec)

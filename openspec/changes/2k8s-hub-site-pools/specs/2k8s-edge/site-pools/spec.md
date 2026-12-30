@@ -91,7 +91,7 @@ or that is outside of the range for sites, if the settings have one. `IPPoolRead
 
 ### Requirement: The range and the block size stay
 Once a `Site` has a range in its status, the apiserver SHALL refuse a change of its `podCIDR` to another range, and each change of its `nodeCIDRMaskSize` that differs from
-the one in the status.
+the one in the status. While `IPPoolReady` is `False` and the status has no range, it SHALL accept a change of both: nodes in the site keep the `Site` from being made again.
 
 #### Scenario: Other range
 - **WHEN** an operator sets `podCIDR: 10.70.0.0/20` in a `Site` for which the hub has chosen `10.64.32.0/20`
@@ -100,6 +100,10 @@ the one in the status.
 #### Scenario: The choice written down
 - **WHEN** the operator sets `podCIDR: 10.64.32.0/20` in that `Site`
 - **THEN** it is accepted, and nothing changes
+
+#### Scenario: Wrong block size put right
+- **WHEN** a `Site` with a node and `podCIDR: 10.80.0.0/19` has the reason `PoolDiffers`, because the pool with that range has `blockSize: 25`, and the operator sets `nodeCIDRMaskSize: 25`
+- **THEN** it is accepted, and the hub takes the pool over
 
 ### Requirement: A pool made by hand is taken over
 If an `IPPool` has exactly the `podCIDR` of a `Site`, the hub SHALL take it over, whatever its name, when its other fields are what the hub would set. It SHALL only add its label.

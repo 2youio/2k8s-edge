@@ -51,8 +51,6 @@ const (
 
 // SiteSpec holds the settings of a site. Node labels override them per node.
 // +kubebuilder:validation:XValidation:rule="!has(self.podCIDR) || cidr(self.podCIDR).prefixLength() <= (has(self.nodeCIDRMaskSize) ? self.nodeCIDRMaskSize : 26)",message="nodeCIDRMaskSize must not be shorter than the podCIDR prefix"
-// +kubebuilder:validation:XValidation:rule="!has(oldSelf.podCIDR) || (has(self.podCIDR) && self.podCIDR == oldSelf.podCIDR)",message="podCIDR cannot be changed once set"
-// +kubebuilder:validation:XValidation:rule="!has(oldSelf.podCIDR) || (has(self.nodeCIDRMaskSize) == has(oldSelf.nodeCIDRMaskSize) && (!has(self.nodeCIDRMaskSize) || self.nodeCIDRMaskSize == oldSelf.nodeCIDRMaskSize))",message="nodeCIDRMaskSize cannot be changed once podCIDR is set"
 type SiteSpec struct {
 	// AutonomySeconds is how long pods on the site's nodes tolerate a lost tunnel. Without it
 	// there is no limit.
@@ -124,6 +122,7 @@ type SiteStatus struct {
 	// PodCIDRsFree counts the free node blocks left in the site's range.
 	// +optional
 	PodCIDRsFree *int64 `json:"podCIDRsFree,omitempty"`
+	// +kubebuilder:validation:MaxItems=16
 	// +listType=map
 	// +listMapKey=type
 	// +optional
@@ -146,6 +145,8 @@ type SiteStatus struct {
 // +kubebuilder:printcolumn:name="Pool range",type=string,JSONPath=`.status.podCIDR`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 // +kubebuilder:validation:XValidation:rule="self.metadata.name.size() <= 63",message="a Site is named as a topology.2you.io/site label value: at most 63 characters"
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.spec) || !has(oldSelf.spec.podCIDR) || (has(oldSelf.status) && !has(oldSelf.status.podCIDR) && has(oldSelf.status.conditions) && oldSelf.status.conditions.exists(c, c.type == 'IPPoolReady' && c.status == 'False')) || (has(self.spec) && has(self.spec.podCIDR) && self.spec.podCIDR == oldSelf.spec.podCIDR)",message="podCIDR cannot be changed once set, unless the site waits for its IPPool"
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.spec) || !has(oldSelf.spec.podCIDR) || (has(oldSelf.status) && !has(oldSelf.status.podCIDR) && has(oldSelf.status.conditions) && oldSelf.status.conditions.exists(c, c.type == 'IPPoolReady' && c.status == 'False')) || (has(self.spec) && has(self.spec.nodeCIDRMaskSize) == has(oldSelf.spec.nodeCIDRMaskSize) && (!has(self.spec.nodeCIDRMaskSize) || self.spec.nodeCIDRMaskSize == oldSelf.spec.nodeCIDRMaskSize))",message="nodeCIDRMaskSize cannot be changed once podCIDR is set, unless the site waits for its IPPool"
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.status) || !has(oldSelf.status.podCIDR) || !has(self.spec) || !has(self.spec.podCIDR) || self.spec.podCIDR == oldSelf.status.podCIDR || (has(oldSelf.spec) && has(oldSelf.spec.podCIDR) && self.spec.podCIDR == oldSelf.spec.podCIDR)",messageExpression="'the site has the range ' + oldSelf.status.podCIDR + ', which cannot be changed'"
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.status) || !has(oldSelf.status.nodeCIDRMaskSize) || !has(self.spec) || !has(self.spec.nodeCIDRMaskSize) || self.spec.nodeCIDRMaskSize == oldSelf.status.nodeCIDRMaskSize || (has(oldSelf.spec) && has(oldSelf.spec.nodeCIDRMaskSize) && self.spec.nodeCIDRMaskSize == oldSelf.spec.nodeCIDRMaskSize)",message="the site's IPPool has blocks of status.nodeCIDRMaskSize, which cannot be changed"
 type Site struct {

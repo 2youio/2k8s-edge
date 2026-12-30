@@ -68,7 +68,9 @@ What the sizes mean for a site, to be said in the docs:
 Offline a node cannot claim another block [v: `reference/calico`]. So with 26 a node that is offline has 64 addresses, its tunnel address included, for as many pods of the pod network; with the
 kubelet's default of 110 pods, 25 is the safe choice. Neither can be changed once the pool is there, so the owner chooses the default for the cluster before the first site.
 
-`podCIDRMaskSize` is new, and is used only when the hub chooses the range. Calico takes 20 to 32 for `blockSize` [v: its docs], the CRD 8 to 30. The hub checks that, not the CRD: with
+`podCIDRMaskSize` is new, and is used only when the hub chooses the range. Without pools both stay as before once `podCIDR` is set, as nodes may have podCIDRs of it. While a `Site` waits for its pool nothing has been given out, so both can be put right then.
+
+Calico takes 20 to 32 for `blockSize` [v: its docs], the CRD 8 to 30. The hub checks that, not the CRD: with
 `host-local` the other values are right.
 
 ### P3 — The hub chooses only inside a range that it was given

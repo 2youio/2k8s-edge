@@ -178,7 +178,7 @@ take 25.
 - **No range overlaps another**: not those of other `IPPool`s and `Site`s, `--default-pod-cidr`, or the podCIDRs and addresses of nodes. Else the `Site` is not `Ready` and names what is in the way.
 - **podCIDRs** then come only from `--default-pod-cidr`, never from the range of a `Site`; with `--pod-cidrs=none` there are none.
 - **A pool that you have made by hand** is taken over if its `cidr` is the `podCIDR` of the `Site`, and `blockSize`, `nodeSelector` (`topology.2you.io/site == 'site-1'`), the modes and `allowedUses`
-  are what the hub would set. It keeps its name, and no pod loses its address. If something differs, the `Site` says what, and the pool stays as it is.
+  are what the hub would set. Until it is taken over, `podCIDR` and `nodeCIDRMaskSize` of the `Site` can still be put right. It keeps its name, and no pod loses its address. If something differs, the `Site` says what, and the pool stays as it is.
 - **To turn it off** delete the ConfigMap. The pools stay as they are.
 
 ## 4. The first edge node
