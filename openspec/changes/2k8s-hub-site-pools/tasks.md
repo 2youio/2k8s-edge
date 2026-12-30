@@ -40,5 +40,5 @@
 
 - [x] 6.1 `tests/cluster/run.sh --with calico-ipam` with `pools: calico`: a site with a chosen range and one that takes over a pool; the pods have addresses of their site's pool; a restart of a
   host offline; the deletion of a `Site` after its node
-- [ ] 6.2 The plain test, `--sites`, `--with calico` and `--with kubeedge` pass
+- [x] 6.2 The plain test, `--sites`, `--with calico` and `--with kubeedge` pass
 - [x] 6.3 `openspec/reference/2k8s-edge/README.md`: D6 and D10 say who sets the zone, who makes a `Site`, and where the settings of all sites are; the state of S19
