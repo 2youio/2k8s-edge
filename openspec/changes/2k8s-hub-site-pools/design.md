@@ -104,7 +104,7 @@ Only `2k8s-hub` takes it off, and nobody puts it back. A `Site` that is no longe
 
 *Rejected:* an admission policy that refuses a Node with an unknown site. The kubelet would repeat its registration, and the reason would be only in the log on the host.
 
-calico-node tolerates the taint, and starts at once. Without a pool for the node it has no tunnel address then [i], and must get one when the pool is there without a restart [?: task 1.2].
+calico-node tolerates the taint, and starts at once. Without a pool for the node it has no tunnel address then [i], and must get one when the pool is there without a restart [v: `calico-ipam.sh`, a node that waits for its `Site`].
 
 ### P6 — No `Site` from a label
 

@@ -3,9 +3,9 @@
 ## 1. Before starting
 
 - [x] 1.1 envtest with the version in `go.mod`: a rule at the root of the CRD compares the new `spec` with the old `status`. If not, P3 needs an admission policy instead
-- [ ] 1.2 kind, `--with calico-ipam`: calico-node starts on a node that no pool selects, and then the pool is made. Seen: the node gets its tunnel address, and a pod starts, without a restart of
+- [x] 1.2 kind, `--with calico-ipam`: calico-node starts on a node that no pool selects, and then the pool is made. Seen: the node gets its tunnel address, and a pod starts, without a restart of
   calico-node. If not, `docs/install.md` must say how the DaemonSet waits
-- [ ] 1.3 The same cluster: an `IPPool` written through `crd.projectcalico.org/v1`, with the fields of P8 only, is used by calico-node and the CNI plugin
+- [x] 1.3 The same cluster: an `IPPool` written through `crd.projectcalico.org/v1`, with the fields of P8 only, is used by calico-node and the CNI plugin
 
 ## 2. The CRD
 
@@ -38,7 +38,7 @@
 
 ## 6. The whole
 
-- [ ] 6.1 `tests/cluster/run.sh --with calico-ipam` with `pools: calico`: a site with a chosen range and one that takes over a pool; the pods have addresses of their site's pool; a restart of a
+- [x] 6.1 `tests/cluster/run.sh --with calico-ipam` with `pools: calico`: a site with a chosen range and one that takes over a pool; the pods have addresses of their site's pool; a restart of a
   host offline; the deletion of a `Site` after its node
 - [ ] 6.2 The plain test, `--sites`, `--with calico` and `--with kubeedge` pass
 - [x] 6.3 `openspec/reference/2k8s-edge/README.md`: D6 and D10 say who sets the zone, who makes a `Site`, and where the settings of all sites are; the state of S19
