@@ -92,15 +92,22 @@ Service web, with a pod on every node
   [the next section](#how-long-a-node-can-stay-disconnected).
 - **On the core** nothing is filtered: clients there see the endpoints of all sites.
 
-A node is in a site by two labels with the same value, best set when it joins:
+A site is made first, as a `Site` object. It holds the site's settings, such as its range of pod addresses, and shows whether nodes can
+join and how many are connected. A node is in the site by a label, best set when it joins:
 
 ```sh
-kubectl label node a1 a2 topology.2you.io/site=a topology.kubernetes.io/zone=a
+kubectl apply -f - <<END
+apiVersion: edge.2you.io/v1alpha1
+kind: Site
+metadata: {name: a}
+END
+kubectl wait --for=condition=Ready site/a
+kubectl label node a1 a2 topology.2you.io/site=a
 ```
 
-After a change `2k8s-hub` has the endpoints' zones corrected, usually within a minute. Restart the pods only of a KubeEdge node. The filter needs
-only the labels. A `Site` object of the same name holds the site's settings, such as its range of pod addresses, and shows how many of its
-nodes are connected. Make one before new nodes join the site: `2k8s-hub` gives a node with a site no range of pod addresses until it exists.
+A new node whose `Site` is missing or not `Ready` starts no pods until it is; an event on the node says so. `2k8s-hub` gives each node the zone
+of its site, and after a change has the zones of the endpoints corrected, usually within a minute. Restart the pods only of a KubeEdge node.
+With Calico's IPAM `2k8s-hub` can also [make an `IPPool` for each site](docs/install.md#a-calico-ippool-for-each-site).
 
 | Setting | Effect |
 |---|---|

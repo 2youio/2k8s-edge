@@ -30,7 +30,7 @@ calico-node and the CNI plugin do more with the API when they start than when th
 | # | Calico | 2k8s-edge | Spec or doc | State |
 |---|---|---|---|---|
 | 10 | its clients read custom resources, which exist as JSON only | the cache serves them as any other | [`kube-api-cache`: JSON and protobuf](../../specs/2k8s-edge/kube-api-cache/spec.md) | built |
-| 11 | enabled `IPPool`s are Calico's to give addresses from | `2k8s-hub` gives no podCIDRs from a `Site` range that overlaps one, and says so. A disabled pool may cover the range, for Calico to route it | [`node-lifecycle`: Pod CIDRs come from the node's site](../../specs/2k8s-edge/node-lifecycle/spec.md) | built |
+| 11 | enabled `IPPool`s are Calico's to give addresses from | `2k8s-hub` gives no podCIDRs from a `Site` range that overlaps one, and says so. A disabled pool may cover the range, for Calico to route it. Or `2k8s-hub` makes [a pool for each `Site`](../../../docs/install.md#a-calico-ippool-for-each-site) | [`node-lifecycle`: Pod CIDRs come from the node's site](../../specs/2k8s-edge/node-lifecycle/spec.md) | built |
 | 12 | pods with addresses outside of the podCIDR, as from a pool, use `kubernetes.default` | the node knows them by its routes | [`pod-access`: Pods reach the API as kubernetes.default](../../specs/2k8s-edge/pod-access/spec.md) | built |
 | 13 | the same pods are called by the apiserver, as webhooks are | not reached through the hub, which knows edge pods by podCIDR | [`pod-access`: The apiserver reaches pods on edge nodes](../../specs/2k8s-edge/pod-access/spec.md) | not possible |
 | 14 | Calico on core nodes | does not mind edge nodes that it does not run on. 2k8s-edge makes no routes between pods of core and edge | [`docs/requirements.md`](../../../docs/requirements.md) | |
@@ -40,7 +40,7 @@ calico-node and the CNI plugin do more with the API when they start than when th
 | | `host-local` on the podCIDR | `calico-ipam` |
 |---|---|---|
 | New sandboxes offline | yes | with the preset `calico-ipam` |
-| Addresses from | the `Site`'s range, or kube-controller-manager's | Calico's pools, which can be per site by `nodeSelector` |
+| Addresses from | the `Site`'s range, or kube-controller-manager's | Calico's pools, one for each `Site` if `2k8s-hub` makes them |
 | Addresses per node | the podCIDR | those of its blocks; none is claimed offline. `blockSize: 25` recommended |
 | Needs of the rest of the cluster | nothing | `strictAffinity`, and either `maxBlocksPerHost: 1` or `leakGracePeriod: 720h` |
 | The apiserver reaches edge pods (`pod-ranges`) | yes | no |
@@ -89,7 +89,7 @@ Needs a version of `2k8s-kube-api` with `localWrites` and `refreshLists` on all 
    and with the default block size, 26, that is 64 addresses for a node: more pods wait in `ContainerCreating`. So only where all pools have blocks for all pods of a node.
 
 3. **A pool with `blockSize: 25`:** 128 addresses, for the kubelet's default of 110 pods and the node's tunnel address; the default, 26, has 64. Set it when the pool is made.
-   A pool can be for one site, and a site can have several:
+   For sites `2k8s-hub` can [make the pools](../../../docs/install.md#a-calico-ippool-for-each-site): then set `nodeCIDRMaskSize: 25` in `site-settings`. By hand, a pool can be for one site, and a site can have several:
 
    ```yaml
    apiVersion: crd.projectcalico.org/v1

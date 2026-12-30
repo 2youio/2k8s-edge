@@ -107,7 +107,7 @@ hub_argument() {
     kubectl -n 2k8s-edge patch daemonset 2k8s-hub --type=json \
         -p '[{"op": "add", "path": "/spec/template/spec/containers/0/args/-", "value": "'"$1"'"}]'
 }
-site_labels() { echo "topology.2you.io/site=$1,topology.kubernetes.io/zone=$1"; }
+site_labels() { echo "topology.2you.io/site=$1"; } # the hub adds the zone
 case $distribution in
 kind)
     core=$name-control-plane
@@ -793,7 +793,18 @@ if [ -n "$sites" ]; then
     join_node "$edge-2" edge-2 "$(site_labels site-2)" package
     join_node "$edge-3" edge-3 ''
     wait_for 90 site_status site-1 1
-    wait_for 90 site_status site-2 1 # made by the hub
+    in_zone() { [ "$(kubectl get node "$1" -o 'jsonpath={.metadata.labels.topology\.kubernetes\.io/zone}')" = "$2" ]; }
+    in_zone edge-1 site-1 || fail "the hub has not set the zone of edge-1"
+    waits() { kubectl get node edge-2 -o 'jsonpath={.spec.taints[*].key}' | grep -q pod-cidr-pending; }
+    waited() { kubectl get events -A --field-selector reason=SiteNotReady,involvedObject.name=edge-2 -o name | grep -q .; }
+    wait_for 120 waited
+    waits || fail "edge-2 does not wait for its Site"
+    ! kubectl get site site-2 || fail "the hub has made a Site for a label"
+    printf 'apiVersion: edge.2you.io/v1alpha1\nkind: Site\nmetadata: {name: site-2}\n' | kubectl apply -f -
+    kubectl wait --for=condition=Ready site/site-2 --timeout=30s
+    begun() { ! waits && in_zone edge-2 site-2; }
+    wait_for 10 begun
+    wait_for 90 site_status site-2 1
     kubectl apply -f $here/sites.yaml
     kubectl rollout status daemonset/everywhere --timeout=180s
     # shows <container> <nodes>: these have the endpoints that the node's API shows.
@@ -817,7 +828,7 @@ if [ -n "$sites" ]; then
 
     step "two nodes in one site"
     uids=$(pod_uids everywhere)
-    to_site() { kubectl label --overwrite node edge-3 "topology.2you.io/site=$1" "topology.kubernetes.io/zone=$1"; }
+    to_site() { kubectl label --overwrite node edge-3 "topology.2you.io/site=$1"; }
     to_site site-1
     # The hub has Kubernetes correct the zones of the endpoints.
     wait_for 60 shows "$edge" "edge-1 edge-3"
@@ -911,7 +922,11 @@ if [ -n "$sites" ]; then
 fi
 kubectl delete -f $here/workload.yaml -f $here/from-core.yaml --wait=false
 on_edge sh /root/join/join.sh reset
+kubectl delete site site-1 --wait=false
+sleep 5
+kubectl get site site-1 -o 'jsonpath={.status.conditions[?(@.type=="Ready")].message}' | grep -q edge-1 || fail "a Site with a node is gone, or does not name the node"
 kubectl delete node edge-1
+kubectl delete sites --all --timeout=60s
 kubectl delete --ignore-not-found -f dist/2k8s-edge-daemonsets.yaml --wait=false
 kubectl delete --ignore-not-found -f dist/2k8s-edge.yaml --timeout=180s
 netns=container:$core

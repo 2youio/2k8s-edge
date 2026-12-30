@@ -155,6 +155,10 @@ If a KubeEdge node changes its zone, restart its pods: `2k8s-hub` has the zones 
 
 Do not convert a node whose zone is not that of its site yet: its pods would see the wrong endpoints.
 
+**Make the `Site` first.** A converted node waits for it as a new one does, with the taint `edge.2you.io/pod-cidr-pending`: `2k8s-hub` makes no `Site` for a
+`NodeGroup` or a label. If the hub [makes the pools of sites](../../docs/install.md#a-calico-ippool-for-each-site), give the `Site` the `podCIDR` and the `nodeCIDRMaskSize`
+of the pool that the KubeEdge nodes of the site use: the hub takes that one over, and `kubectl wait --for=condition=Ready site/<name>` says when.
+
 ## When KubeEdge can go
 
 When no node runs it, and none may have to go back:

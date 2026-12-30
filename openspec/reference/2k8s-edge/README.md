@@ -159,7 +159,7 @@ delete missed while offline leaves nothing behind.
 stays when its `zone` is this node's site, or it is on this node, or it has neither zone nor node: such
 a one is written by hand, often for something outside the cluster. A node in no site sees all endpoints,
 as in plain Kubernetes; `edge.2you.io/site-local` turns the filter on or off for a node whatever its site. In a site's nodes
-the zone label equals the site label `topology.2you.io/site`: whoever joins the node sets both. The EndpointSlice controller
+the zone label equals the site label `topology.2you.io/site`: whoever joins the node sets the site, and `2k8s-hub` the zone (S19). The EndpointSlice controller
 copies a node's zone into its endpoints [v: its source, Kubernetes v1.34], so no edge watches other Nodes (D8). It does so only when it processes the Service: when a
 2k8s-edge node changes its zone, `2k8s-hub` touches the Services concerned (S18). Endpoints objects have no
 zone: there only the node's own addresses stay, and those with no node. The cache holds unfiltered objects, so a relabelled node takes effect without a
@@ -252,10 +252,11 @@ or ConfigMap already carries.
 
 | Need | Where it lives | Why |
 |---|---|---|
-| Site settings and status | **CRD `Site`** (`edge.2you.io/v1alpha1`, cluster-scoped), named as the site label (S8) | autonomy, site-local and the pod CIDR range per site; a per-site summary (nodes, Ready, tunnels) without listing 10 000 Nodes |
+| Site settings and status | **CRD `Site`** (`edge.2you.io/v1alpha1`, cluster-scoped), named as the site label (S8), and made by an operator before its nodes (S19) | autonomy, site-local and the pod CIDR range per site; a per-site summary (nodes, Ready, tunnels) without listing 10 000 Nodes |
 | The versions of a node | annotation `edge.2you.io/target-version` on the Node, written by a script for one node (S8) | the node agent does the work and reports on the Node. A CRD `EdgeNodeUpgrade` with groups and progress was built and given up, 2026-12-23: whoever has many nodes has a rolling upgrade already (D12) |
 | Site membership | node label `topology.2you.io/site`, with the same value in `topology.kubernetes.io/zone` | the EndpointSlice controller and CNIs read node labels; a CRD would need a controller to copy it there anyway |
 | Per-node overrides (autonomy, site-local, cluster DNS, node address) | node labels | one value per node, next to the node |
+| The settings of all sites: whether each has a Calico `IPPool`, the range for all, default sizes | ConfigMap `2k8s-edge/site-settings` | a change needs no restart of the hubs, and others can read it |
 | Kubelet settings | ConfigMap `2k8s-edge/kubelet-config` | a `KubeletConfiguration` has its own schema; a CRD would wrap it |
 | Sums of the binaries | ConfigMap `2k8s-edge/edge-artifacts` | written by whoever releases to the cluster (D15) |
 | Tunnel registry | hubs' memory | per-tunnel objects are the writes D8 rules out |
@@ -483,7 +484,7 @@ all passed.
 | S16 | built, in CI: against a real apiserver at random, and with Calico's IPAM on two edge nodes |
 | S17 | built, in CI: with Calico's IPAM, a node that joins without a podCIDR |
 | S18 | built, in CI: a node that joins a site and one that goes to another, without a restart of pods |
-| S19 | proposed, not started |
+| S19 | built, not tested on a cluster |
 
 The first release candidate is 26.12.0-rc1; there is no final release yet.
 

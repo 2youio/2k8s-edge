@@ -116,16 +116,70 @@ kind: Site
 metadata: {name: site-1}
 spec: {}
 END
+kubectl wait --for=condition=Ready site/site-1
 ```
 
-A node has its site in two labels with the same value, `topology.2you.io/site` and
-`topology.kubernetes.io/zone`. Best set them when it joins. Kubernetes writes the zone into the endpoints
+Make the `Site` before its nodes join. A new node with a site keeps the taint `edge.2you.io/pod-cidr-pending`, and so starts no pods of the pod
+network, until its `Site` is there and `Ready`; after a minute the event `SiteNotReady` on the node says what is missing. If a `Site`
+is not `Ready`, `kubectl get sites` shows the reason and `kubectl describe site site-1` the whole message. Nodes that have started once
+are not held up again.
+
+A node has its site in the label `topology.2you.io/site`, best set when it joins. `2k8s-hub` gives it a zone of the same name,
+`topology.kubernetes.io/zone`, whatever zone it had. Kubernetes writes the zone into the endpoints
 of a pod when it starts, and does not correct it soon if it changes. `2k8s-hub` has it do so, by the annotation
 `edge.2you.io/zones-refreshed` on the Services; if that does not help for 10 minutes, the node gets the event `EndpointZonesOutdated`.
 It does not do this for KubeEdge nodes: after a change, restart the pods of such a node. No core node may have a zone with the name of a site.
 
 A Service with the label `service.2you.io/site-local: "false"` keeps all its endpoints. `kubernetes.default` leads
 to the node's own `2k8s-kube-api` in any case, see [requirements.md](requirements.md#pods-that-use-the-api).
+
+A deleted `Site` stays until none of its nodes is left: `kubectl describe site` names them.
+
+### A Calico IPPool for each site
+
+Only for edge nodes whose addresses come from Calico's own IPAM, see [Calico](../openspec/reference/calico/README.md#with-calico-ipam). `2k8s-hub` can
+make the `IPPool` of each `Site`, and keep, put back and delete it with the `Site`. Turn it on once all hubs have this version:
+
+```sh
+kubectl apply -f 2k8s-edge-calico.yaml # the rights for it
+kubectl apply -f - <<END
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: site-settings, namespace: 2k8s-edge}
+data:
+  sites: |
+    pools: calico
+    podCIDR: 10.64.0.0/10
+    reservedCIDRs: [10.64.0.0/20]
+    ipPool: {vxlanMode: Always, natOutgoing: true}
+END
+```
+
+| Field | Meaning | If not set |
+|---|---|---|
+| `pools` | `calico`: make an `IPPool` for each `Site` | none is made |
+| `podCIDR` | the ranges of all sites are in this one. Choose one that no site uses for something else: the hub cannot see the networks there | each `Site` needs its own `podCIDR` |
+| `reservedCIDRs` | parts of it that no site gets | none |
+| `podCIDRMaskSize` | the size of the range that the hub chooses for a `Site` without `podCIDR` | 20 |
+| `nodeCIDRMaskSize` | the `blockSize` of the pools, 20 to 30: what a node takes of the range at a time | 26 |
+| `ipPool` | further fields of each pool: `vxlanMode`, `ipipMode`, `natOutgoing`, `disableBGPExport`. A change goes to the pools that are there, too, and can cut off their nodes for a time | `Never` for the modes; the others are left alone |
+
+The hub uses a change within a minute. A `Site` can have its own `podCIDR`, `podCIDRMaskSize` and `nodeCIDRMaskSize`. Its range and its block size cannot be
+changed once it has its pool, so choose the block size before the first site:
+
+| `nodeCIDRMaskSize` | Addresses in a block | Blocks in a /20 |
+|---|---|---|
+| 26 | 64 | 64 |
+| 25 | 128 | 32 |
+
+A node that is offline cannot take another block. So with 26 it has 64 addresses then, its tunnel address included; for the kubelet's default of 110 pods
+take 25.
+
+- **No range overlaps another**: not those of other `IPPool`s and `Site`s, `--default-pod-cidr`, or the podCIDRs and addresses of nodes. Else the `Site` is not `Ready` and names what is in the way.
+- **podCIDRs** then come only from `--default-pod-cidr`, never from the range of a `Site`; with `--pod-cidrs=none` there are none.
+- **A pool that you have made by hand** is taken over if its `cidr` is the `podCIDR` of the `Site`, and `blockSize`, `nodeSelector` (`topology.2you.io/site == 'site-1'`), the modes and `allowedUses`
+  are what the hub would set. It keeps its name, and no pod loses its address. If something differs, the `Site` says what, and the pool stays as it is.
+- **To turn it off** delete the ConfigMap. The pools stay as they are.
 
 ## 4. The first edge node
 
@@ -165,10 +219,10 @@ Copy these files, `node/` of the archive and the two binaries to the host, and t
     KUBELET=kubelet KUBE_API=2k8s-kube-api TOKEN_FILE=token
 ```
 
-For a node in a site add `NODE_LABELS=topology.2you.io/site=site-1,topology.kubernetes.io/zone=site-1`.
+For a node in a site add `NODE_LABELS=topology.2you.io/site=site-1`. The [`Site`](#3-sites-if-you-need-them) must be there.
 
 [deploy/node/README.md](../deploy/node/README.md) has all values. The node is `Ready` once it has the
-CNI config and, unless the hubs run with `--pod-cidrs=none`, a podCIDR; it has the taint `node-role.kubernetes.io/edge:NoSchedule`, which its pods must tolerate.
+CNI config, its `Site`, if it is in one, and, unless the hubs run with `--pod-cidrs=none`, a podCIDR; it has the taint `node-role.kubernetes.io/edge:NoSchedule`, which its pods must tolerate.
 No two edge nodes may have the same `InternalIP`, see [requirements.md](requirements.md#two-nodes-with-one-address).
 
 ## Removal
@@ -176,11 +230,13 @@ No two edge nodes may have the same `InternalIP`, see [requirements.md](requirem
 A node: `join.sh reset` on the host, then `kubectl delete node <name>`. Then delete
 `/etc/cni/net.d/10-2k8s-edge.conflist` on the host and reboot it: the CNI's network interfaces and rules go with that.
 
-2k8s-edge, after the last node:
+2k8s-edge, after the last node. First the `Site`s, while there is a hub: it lets them go, with their pools.
 
 ```sh
+kubectl delete sites --all
 kubectl delete --ignore-not-found -f 2k8s-edge-daemonsets.yaml -f 2k8s-edge.yaml
 ```
 
-This deletes the CRD with all `Site`s, and the hubs' CAs. The redirect is gone with the hub's
+Add `-f 2k8s-edge-calico.yaml` if you have applied it.
+This deletes the CRD, and the hubs' CAs. Without a hub a `Site` stays: take the finalizer `edge.2you.io/site` off it. The redirect is gone with the hub's
 pods. Remove the affinity from the cluster's DaemonSets or leave it: it matches no node.
