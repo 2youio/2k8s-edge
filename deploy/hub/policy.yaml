@@ -29,8 +29,8 @@ spec:
   policyName: 2k8s-hub-pod-images
   validationActions: [Deny]
 ---
-# 2k8s-hub may make ConfigMaps, for its CAs: not those that tell nodes what to run and whom to trust, should
-# one be missing.
+# 2k8s-hub may make ConfigMaps, for its CAs: not those that tell nodes what to run and whom to trust, nor its
+# own settings, should one be missing.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -47,10 +47,10 @@ spec:
     - name: from-2k8s-hub
       expression: request.userInfo.username == 'system:serviceaccount:2k8s-edge:2k8s-hub'
   validations:
-    - message: 2k8s-hub may not say what nodes run and trust
+    - message: 2k8s-hub may not say what nodes run and trust, nor what it does itself
       expression: >-
         !(object.metadata.namespace == '2k8s-edge'
-        && object.metadata.name in ['node-settings', 'kubelet-config', 'edge-artifacts', 'kube-root-ca.crt'])
+        && object.metadata.name in ['node-settings', 'kubelet-config', 'edge-artifacts', 'site-settings', 'kube-root-ca.crt'])
         && !(object.metadata.namespace == 'kube-system' && object.metadata.name == 'extension-apiserver-authentication')
 ---
 apiVersion: admissionregistration.k8s.io/v1

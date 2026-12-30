@@ -1,0 +1,48 @@
+# 2k8s-hub may write IPPools, for Sites: not those of anybody else. It takes one over by the label edge.2you.io/site,
+# and changes nothing else of it then.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: 2k8s-hub-ippools
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [crd.projectcalico.org]
+        apiVersions: ["*"]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [ippools]
+  matchConditions:
+    - name: from-2k8s-hub
+      expression: request.userInfo.username == 'system:serviceaccount:2k8s-edge:2k8s-hub'
+  variables:
+    - name: new
+      expression: "object == null ? {} : object.metadata.?labels.orValue({})"
+    - name: old
+      expression: "oldObject == null ? {} : oldObject.metadata.?labels.orValue({})"
+  validations:
+    - message: 2k8s-hub may make only IPPools with the label edge.2you.io/site
+      reason: Forbidden
+      expression: request.operation != 'CREATE' || 'edge.2you.io/site' in variables.new
+    - message: 2k8s-hub may delete only IPPools with the label edge.2you.io/site
+      reason: Forbidden
+      expression: request.operation != 'DELETE' || 'edge.2you.io/site' in variables.old
+    - message: 2k8s-hub may change only IPPools with the label edge.2you.io/site, and give it to others if it changes nothing else
+      reason: Forbidden
+      expression: >-
+        request.operation != 'UPDATE'
+        || ('edge.2you.io/site' in variables.new
+        && ('edge.2you.io/site' in variables.old
+        ? variables.new['edge.2you.io/site'] == variables.old['edge.2you.io/site']
+        : object.spec == oldObject.spec
+        && object.metadata.?annotations == oldObject.metadata.?annotations
+        && variables.new.all(k, k == 'edge.2you.io/site' || (k in variables.old && variables.old[k] == variables.new[k]))
+        && variables.old.all(k, k in variables.new)))
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: 2k8s-hub-ippools
+spec:
+  policyName: 2k8s-hub-ippools
+  validationActions: [Deny]

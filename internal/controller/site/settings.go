@@ -3,6 +3,7 @@ package site
 import (
 	"context"
 	"maps"
+	"slices"
 	"strconv"
 
 	corev1 "k8s.io/api/core/v1"
@@ -20,9 +21,12 @@ import (
 )
 
 // SettingsReconciler copies a Site's autonomy and site-local onto its 2k8s-edge nodes as
-// annotations. Node labels of the same names override them: see nodes.AutonomySeconds.
+// annotations, and gives them the zone of their site: see nodes.SetZone. Node labels of the same names
+// override the settings: see nodes.AutonomySeconds.
 type SettingsReconciler struct {
 	Client client.Client
+	// KubeEdge says that nodegroup.Reconciler runs, which sets the zones while there are KubeEdge nodes.
+	KubeEdge bool
 }
 
 // Reconcile implements reconcile.Reconciler for Nodes.
@@ -50,10 +54,26 @@ func (r *SettingsReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	orig := n.DeepCopy()
 	nodes.SetAnnotation(&n, edgev1.AnnotationAutonomySeconds, autonomy)
 	nodes.SetAnnotation(&n, edgev1.AnnotationSiteLocal, siteLocal)
-	if maps.Equal(orig.Annotations, n.Annotations) {
+	others, err := r.othersSetZones(ctx)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if !others {
+		nodes.SetZone(&n)
+	}
+	if maps.Equal(orig.Annotations, n.Annotations) && maps.Equal(orig.Labels, n.Labels) {
 		return ctrl.Result{}, nil
 	}
 	return ctrl.Result{}, r.Client.Patch(ctx, &n, client.MergeFrom(orig))
+}
+
+func (r *SettingsReconciler) othersSetZones(ctx context.Context) (bool, error) {
+	if !r.KubeEdge {
+		return false, nil
+	}
+	var list corev1.NodeList // only read
+	err := r.Client.List(ctx, &list, client.UnsafeDisableDeepCopy)
+	return slices.ContainsFunc(list.Items, func(n corev1.Node) bool { return nodes.IsKubeEdge(&n) }), err
 }
 
 // SetupWithManager registers the controller; a Site wakes all its nodes, hence the
@@ -68,15 +88,15 @@ func (r *SettingsReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Complete(r)
 }
 
-// settingsChanged passes node updates that change its site or the copied values.
+// settingsChanged passes node updates that change its site, its zone or the copied values.
 func settingsChanged(e event.UpdateEvent) bool {
 	o, n := e.ObjectOld, e.ObjectNew
-	for _, k := range []string{edgev1.LabelSite, edgev1.LabelEdgeAgent} {
+	for _, k := range []string{edgev1.LabelSite, edgev1.LabelEdgeAgent, corev1.LabelTopologyZone} {
 		if o.GetLabels()[k] != n.GetLabels()[k] {
 			return true
 		}
 	}
-	for _, k := range []string{edgev1.AnnotationAutonomySeconds, edgev1.AnnotationSiteLocal} {
+	for _, k := range []string{edgev1.AnnotationAutonomySeconds, edgev1.AnnotationSiteLocal, edgev1.AnnotationZone} {
 		if o.GetAnnotations()[k] != n.GetAnnotations()[k] {
 			return true
 		}

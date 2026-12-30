@@ -96,6 +96,7 @@ var resources = []resource{
 	{gvr("authorization.k8s.io", "v1", "selfsubjectaccessreviews"), "SelfSubjectAccessReview", false},
 	{CSRs, "CertificateSigningRequest", false},
 	{gvr("crd.projectcalico.org", "v1", "ippools"), "IPPool", false},
+	{gvr("crd.projectcalico.org", "v1", "ipamblocks"), "IPAMBlock", false},
 	{nodegroup.Resource, "NodeGroup", false},
 	{gvr("reliablesyncs.kubeedge.io", "v1alpha1", "clusterobjectsyncs"), "ClusterObjectSync", false},
 	{edgev1.SchemeGroupVersion.WithResource("sites"), "Site", false},
@@ -286,7 +287,8 @@ func (s *Server) store(res schema.GroupVersionResource, u *unstructured.Unstruct
 		typ = watch.Modified
 		u.SetUID(old.GetUID())
 		u.SetCreationTimestamp(old.GetCreationTimestamp())
-		if u.SetGeneration(old.GetGeneration()); !equality.Semantic.DeepEqual(old.Object["spec"], u.Object["spec"]) {
+		if u.SetGeneration(old.GetGeneration()); !equality.Semantic.DeepEqual(old.Object["spec"], u.Object["spec"]) ||
+			u.GetDeletionTimestamp() != nil && old.GetDeletionTimestamp() == nil {
 			u.SetGeneration(old.GetGeneration() + 1)
 		}
 	} else {
@@ -464,7 +466,16 @@ func (s *Server) answer(r *http.Request, res resource, req Request) (any, error)
 		if err := s.admit(res, req, nil, old); err != nil {
 			return nil, err
 		}
-		s.remove(res.GroupVersionResource, key)
+		if len(old.GetFinalizers()) == 0 {
+			s.remove(res.GroupVersionResource, key)
+			return old, nil
+		}
+		if old.GetDeletionTimestamp() == nil {
+			u := old.DeepCopy()
+			u.SetDeletionTimestamp(new(metav1.Now()))
+			s.store(res.GroupVersionResource, u)
+			return u, nil
+		}
 		return old, nil
 	case "patch":
 		u, err := patched(old, types.PatchType(r.Header.Get("Content-Type")), body)
@@ -556,6 +567,9 @@ func (s *Server) replace(res resource, old, u *unstructured.Unstructured, req Re
 		return nil, err
 	}
 	s.store(res.GroupVersionResource, next)
+	if next.GetDeletionTimestamp() != nil && len(next.GetFinalizers()) == 0 {
+		s.remove(res.GroupVersionResource, next.GetNamespace()+"/"+next.GetName())
+	}
 	return next, nil
 }
 

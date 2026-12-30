@@ -183,6 +183,25 @@ func SetLabel(n *corev1.Node, key, value string) {
 	metav1.SetMetaDataLabel(&n.ObjectMeta, key, value)
 }
 
+// SetZone gives a node of a site the zone of the same name, by which endpoints are filtered, and takes it
+// off again when the node has left the site. A zone that somebody else gave a node in no site stays.
+func SetZone(n *corev1.Node) {
+	site, ours := n.Labels[edgev1.LabelSite], n.Annotations[edgev1.AnnotationZone]
+	switch zone := n.Labels[corev1.LabelTopologyZone]; {
+	case site != "" && zone != site:
+		SetLabel(n, corev1.LabelTopologyZone, site)
+		ours = site
+	case site != "" && ours != "":
+		ours = site
+	case site == "":
+		if ours != "" && zone == ours {
+			SetLabel(n, corev1.LabelTopologyZone, "")
+		}
+		ours = ""
+	}
+	SetAnnotation(n, edgev1.AnnotationZone, ours)
+}
+
 // Patch writes the change of an object since from, unless someone else changed it meanwhile:
 // a merge patch replaces whole lists, such as taints.
 func Patch(ctx context.Context, c client.Client, to, from client.Object) error {
@@ -193,7 +212,10 @@ func Patch(ctx context.Context, c client.Client, to, from client.Object) error {
 func SetAnnotation(o client.Object, key, value string) {
 	a := o.GetAnnotations()
 	if value == "" {
-		delete(a, key)
+		if _, ok := a[key]; ok {
+			delete(a, key)
+			o.SetAnnotations(a) // an unstructured object has given a copy
+		}
 		return
 	}
 	if a == nil {

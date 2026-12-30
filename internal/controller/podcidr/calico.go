@@ -59,7 +59,7 @@ func listPools(ctx context.Context, r client.Reader) ([]netip.Prefix, error) {
 			continue
 		}
 		cidr, _, _ := unstructured.NestedString(p.Object, "spec", "cidr")
-		if pfx, ok := parseIPv4(cidr); ok {
+		if pfx, ok := ParseIPv4(cidr); ok {
 			out = append(out, pfx)
 		}
 	}

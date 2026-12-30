@@ -37,7 +37,7 @@ func TestWrite(t *testing.T) {
 	for _, f := range files {
 		names = append(names, f.Name())
 	}
-	if want := []string{"2k8s-edge-daemonsets.yaml", "2k8s-edge-deploy-1.2.3.tar.gz", "2k8s-edge-kubeedge.yaml", "2k8s-edge.yaml"}; !slices.Equal(names, want) {
+	if want := []string{"2k8s-edge-calico.yaml", "2k8s-edge-daemonsets.yaml", "2k8s-edge-deploy-1.2.3.tar.gz", "2k8s-edge-kubeedge.yaml", "2k8s-edge.yaml"}; !slices.Equal(names, want) {
 		t.Fatalf("%v, want %v", names, want)
 	}
 	core, _ := os.ReadFile(filepath.Join(dir, "2k8s-edge.yaml"))
@@ -48,7 +48,7 @@ func TestWrite(t *testing.T) {
 	for _, name := range names {
 		if strings.HasSuffix(name, ".yaml") {
 			var exist []string
-			if name == "2k8s-edge-kubeedge.yaml" { // on top of the other; to delete it must not delete the Namespace
+			if name == "2k8s-edge-kubeedge.yaml" || name == "2k8s-edge-calico.yaml" { // on top of the other; to delete it must not delete the Namespace
 				exist = append(exist, "2k8s-edge")
 			}
 			checkApplies(t, filepath.Join(dir, name), exist...)
@@ -135,7 +135,7 @@ func checkEdge(t *testing.T, path string) {
 // Distributions are named in the docs, not in what every cluster gets, but for one label.
 func TestNoDistribution(t *testing.T) {
 	distro := regexp.MustCompile(`(?i)microk8s|/var/snap|16443|rancher|k3s`)
-	for _, dir := range []string{"../../cmd", "../../internal", deploy + "/hub", deploy + "/node", deploy + "/edge", deploy + "/kubeedge"} {
+	for _, dir := range []string{"../../cmd", "../../internal", deploy + "/hub", deploy + "/node", deploy + "/edge", deploy + "/kubeedge", deploy + "/calico"} {
 		if err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
 			if err != nil || d.IsDir() || strings.HasSuffix(p, "_test.go") || strings.HasSuffix(p, ".md") {
 				return err

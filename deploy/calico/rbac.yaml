@@ -1,0 +1,31 @@
+# What 2k8s-hub may do beside deploy/hub/rbac.yaml to keep the IPPools of Sites. policy.yaml keeps it off all
+# others. cmd/2k8s-hub's TestRBACWithCalico fails on a missing or an unused rule.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: 2k8s-hub-calico
+rules:
+  - apiGroups: [crd.projectcalico.org]
+    resources: [ippools]
+    verbs: [create, patch, delete]
+  # Which addresses are in use.
+  - apiGroups: [crd.projectcalico.org]
+    resources: [ipamblocks]
+    verbs: [list]
+  # The range that was chosen last, which no cache may have yet.
+  - apiGroups: [edge.2you.io]
+    resources: [sites]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: 2k8s-hub-calico
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: 2k8s-hub-calico
+subjects:
+  - kind: ServiceAccount
+    name: 2k8s-hub
+    namespace: 2k8s-edge

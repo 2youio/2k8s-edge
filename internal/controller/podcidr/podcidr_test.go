@@ -3,6 +3,7 @@ package podcidr
 import (
 	"context"
 	"errors"
+	"math/rand/v2"
 	"net/netip"
 	"slices"
 	"strings"
@@ -25,6 +26,7 @@ import (
 
 	edgev1 "github.com/2youio/2k8s-edge/api/edge/v1alpha1"
 	"github.com/2youio/2k8s-edge/internal/controller/nodes"
+	"github.com/2youio/2k8s-edge/internal/controller/sitesettings"
 )
 
 var epoch = time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -69,6 +71,34 @@ func TestNextAndFree(t *testing.T) {
 	}
 }
 
+// Next finds what a look at each block in turn finds.
+func TestNextIsTheFirstFree(t *testing.T) {
+	rnd := rand.New(rand.NewPCG(1, 2))
+	rng := pfx("10.64.0.0/18")
+	for i := range 2000 {
+		mask := 18 + rnd.IntN(9)
+		var used []netip.Prefix
+		for range rnd.IntN(40) {
+			addr := netip.AddrFrom4([4]byte{10, 64, byte(rnd.IntN(80)), byte(rnd.IntN(256))})
+			p := netip.PrefixFrom(addr, 19+rnd.IntN(14))
+			if rnd.IntN(2) == 0 {
+				p = p.Masked()
+			}
+			used = append(used, p)
+		}
+		var want netip.Prefix
+		blocked := taken(rng, mask, used)
+		for a, end := bounds(rng); a < end && !want.IsValid(); a += 1 << (32 - mask) {
+			if !blocked[a] {
+				want = netip.PrefixFrom(fromUint(uint32(a)), mask)
+			}
+		}
+		if got, ok := Next(rng, mask, used); got != want || ok != want.IsValid() {
+			t.Fatalf("%d: /%d beside %v: %v, want %v", i, mask, used, got, want)
+		}
+	}
+}
+
 func edgeNode(name, site string) *corev1.Node {
 	n := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name, UID: types.UID(name),
 		Labels: map[string]string{edgev1.LabelEdgeAgent: edgev1.EdgeAgent2k8sEdge}}}
@@ -78,9 +108,16 @@ func edgeNode(name, site string) *corev1.Node {
 	return n
 }
 
+// newSite returns a Site that is Ready.
 func newSite(name, cidr string, age int) *edgev1.Site {
-	return &edgev1.Site{ObjectMeta: metav1.ObjectMeta{Name: name, CreationTimestamp: metav1.NewTime(epoch.Add(time.Duration(age) * time.Hour))},
+	s := &edgev1.Site{ObjectMeta: metav1.ObjectMeta{Name: name, CreationTimestamp: metav1.NewTime(epoch.Add(time.Duration(age) * time.Hour))},
 		Spec: edgev1.SiteSpec{PodCIDR: cidr}}
+	setReady(s, edgev1.SiteReady, metav1.ConditionTrue, "Ready", "")
+	return s
+}
+
+func setReady(s *edgev1.Site, condition string, status metav1.ConditionStatus, reason, message string) {
+	meta.SetStatusCondition(&s.Status.Conditions, metav1.Condition{Type: condition, Status: status, Reason: reason, Message: message})
 }
 
 type env struct {
@@ -99,7 +136,7 @@ func newEnvFuncs(t *testing.T, f interceptor.Funcs, objs ...client.Object) *env 
 	rec := events.NewFakeRecorder(100)
 	none := func(context.Context) ([]netip.Prefix, error) { return nil, nil }
 	return &env{t: t, c: c, rec: rec, a: &Allocator{Client: c, Recorder: rec, DefaultRange: pfx("10.64.0.0/16"),
-		Reserved: none, Retry: time.Minute}}
+		Reserved: none, Settings: func(context.Context) (sitesettings.Settings, error) { return sitesettings.Settings{}, nil }, Retry: time.Minute}}
 }
 
 func (e *env) allocate(name string) (string, ctrl.Result) {
@@ -225,7 +262,13 @@ func TestNoPodCIDRs(t *testing.T) {
 	}}, newSite("berlin", "10.65.0.0/20", 0), bare, sited, had, lost)
 	e.a.NoPodCIDRs, e.a.DefaultRange = true, netip.Prefix{}
 	e.a.Reserved = func(context.Context) ([]netip.Prefix, error) { return nil, errors.New("no pools") }
-	for name, want := range map[string]string{"bare": "", "sited": "", "had": "10.65.0.0/26", "lost": ""} {
+	if _, res := e.allocate("lost"); res.RequeueAfter == 0 || len(e.node("lost").Spec.Taints) != 2 {
+		t.Error("a node without its Site does not wait")
+	}
+	if got := <-e.rec.Events; !strings.Contains(got, "SiteNotReady") {
+		t.Errorf("event %q", got)
+	}
+	for name, want := range map[string]string{"bare": "", "sited": "", "had": "10.65.0.0/26"} {
 		got, res := e.allocate(name)
 		if taints := e.node(name).Spec.Taints; got != want || !res.IsZero() || len(taints) != 1 || taints[0].Key != "keep" {
 			t.Errorf("%s: podCIDR %q, %v, taints %v", name, got, res, taints)
@@ -250,10 +293,118 @@ func TestParseRange(t *testing.T) {
 	}
 }
 
-func TestSiteNotCreatedYet(t *testing.T) {
-	e := newEnv(t, edgeNode("n1", "berlin"))
-	if got, res := e.allocate("n1"); got != "" || res.RequeueAfter == 0 {
-		t.Fatalf("podCIDR %q, %v: must wait for the Site", got, res)
+func TestNodeWaitsForItsSite(t *testing.T) {
+	n := edgeNode("n1", "berlin")
+	n.Spec.Taints = []corev1.Taint{{Key: edgev1.TaintPodCIDRPending, Effect: corev1.TaintEffectNoSchedule}}
+	n.CreationTimestamp = metav1.Now()
+	e := newEnv(t, n)
+	e.a.NoPodCIDRs, e.a.DefaultRange = true, netip.Prefix{}
+	pools := false
+	e.a.Settings = func(context.Context) (sitesettings.Settings, error) { return sitesettings.Settings{Pools: pools}, nil }
+	waits := func(want string) {
+		t.Helper()
+		_, res := e.allocate("n1")
+		if res.RequeueAfter == 0 || res.RequeueAfter > time.Minute || !nodes.PodCIDRPending(e.node("n1")) {
+			t.Fatalf("%v, %+v: must wait", res, e.node("n1").Spec.Taints)
+		}
+		select {
+		case got := <-e.rec.Events:
+			if want == "" || !strings.Contains(got, "SiteNotReady") || !strings.Contains(got, want) {
+				t.Fatalf("event %q, want %q", got, want)
+			}
+		default:
+			if want != "" {
+				t.Fatalf("no event, want %q", want)
+			}
+		}
+	}
+	waits("") // young
+	n = e.node("n1")
+	n.CreationTimestamp = metav1.NewTime(time.Now().Add(-time.Hour))
+	if err := e.c.Update(t.Context(), n); err != nil {
+		t.Fatal(err)
+	}
+	waits("there is no Site berlin")
+	s := &edgev1.Site{ObjectMeta: metav1.ObjectMeta{Name: "berlin", Finalizers: []string{edgev1.FinalizerSite}}}
+	if err := e.c.Create(t.Context(), s); err != nil {
+		t.Fatal(err)
+	}
+	waits("not Ready yet")
+	set := func(condition string, status metav1.ConditionStatus, reason, message string) {
+		t.Helper()
+		setReady(s, condition, status, reason, message)
+		if err := e.c.Update(t.Context(), s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set(edgev1.SiteReady, metav1.ConditionFalse, edgev1.ReasonNoRange, "set podCIDR")
+	waits("Site berlin is not Ready: set podCIDR")
+	// Pools were turned on after the hub had last seen the Site.
+	set(edgev1.SiteReady, metav1.ConditionTrue, "Ready", "")
+	pools = true
+	waits("not Ready yet")
+	set(edgev1.SiteIPPoolReady, metav1.ConditionTrue, "Ready", "")
+	if err := e.c.Delete(t.Context(), s); err != nil {
+		t.Fatal(err)
+	}
+	waits("is being deleted")
+	if got := e.a.waiting(t.Context(), s); len(got) != 1 || got[0].Name != "n1" {
+		t.Fatalf("the Site wakes %v", got)
+	}
+
+	if err := e.c.Get(t.Context(), client.ObjectKeyFromObject(s), s); err != nil {
+		t.Fatal(err)
+	}
+	s.Finalizers = nil
+	if err := e.c.Update(t.Context(), s); err != nil {
+		t.Fatal(err)
+	}
+	s = newSite("berlin", "", 0)
+	setReady(s, edgev1.SiteIPPoolReady, metav1.ConditionTrue, "Ready", "")
+	if err := e.c.Create(t.Context(), s); err != nil {
+		t.Fatal(err)
+	}
+	if _, res := e.allocate("n1"); !res.IsZero() || nodes.PodCIDRPending(e.node("n1")) || e.node("n1").Labels[corev1.LabelTopologyZone] != "berlin" {
+		t.Fatalf("%v, %+v: must begin, with its zone", res, e.node("n1"))
+	}
+	if got := e.a.waiting(t.Context(), s); len(got) != 0 {
+		t.Fatalf("the Site wakes %v", got)
+	}
+}
+
+// The last block of a range is this node's: a range without a free one is no reason to wait.
+func TestNodeWithTheLastBlock(t *testing.T) {
+	n := edgeNode("n1", "berlin")
+	n.Spec.Taints = []corev1.Taint{{Key: edgev1.TaintPodCIDRPending, Effect: corev1.TaintEffectNoSchedule}}
+	SetNodeCIDR(n, pfx("10.65.0.0/26"))
+	s := newSite("berlin", "10.65.0.0/26", 0)
+	setReady(s, edgev1.SiteReady, metav1.ConditionFalse, edgev1.ReasonNoFreeBlock, "0 free")
+	e := newEnv(t, s, n)
+	if e.allocate("n1"); nodes.PodCIDRPending(e.node("n1")) {
+		t.Fatal("waits")
+	}
+}
+
+// With pools a Site's range is for its pool.
+func TestPodCIDRsBesidePools(t *testing.T) {
+	s := newSite("berlin", "10.65.0.0/20", 0)
+	s.Status.PodCIDR = "10.65.0.0/20"
+	chosen := newSite("paris", "", 1)
+	chosen.Status.PodCIDR = "10.64.0.0/20"
+	for _, s := range []*edgev1.Site{s, chosen} {
+		setReady(s, edgev1.SiteIPPoolReady, metav1.ConditionTrue, "Ready", "")
+	}
+	n1, n2 := edgeNode("n1", "berlin"), edgeNode("n2", "berlin")
+	n1.Spec.Taints = []corev1.Taint{{Key: edgev1.TaintPodCIDRPending, Effect: corev1.TaintEffectNoSchedule}}
+	n2.Spec.Taints = n1.Spec.Taints
+	e := newEnv(t, s, chosen, n1, n2)
+	e.a.Settings = func(context.Context) (sitesettings.Settings, error) { return sitesettings.Settings{Pools: true}, nil }
+	if got, _ := e.allocate("n1"); got != "10.64.16.0/26" {
+		t.Fatalf("podCIDR %q, want one of the default range that no Site has", got)
+	}
+	e.a.DefaultRange = netip.Prefix{}
+	if got, res := e.allocate("n2"); got != "" || !res.IsZero() || nodes.PodCIDRPending(e.node("n2")) {
+		t.Fatalf("podCIDR %q, %v: without a default range it needs none", got, res)
 	}
 }
 

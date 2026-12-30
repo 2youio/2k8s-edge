@@ -8,19 +8,28 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	edgev1 "github.com/2youio/2k8s-edge/api/edge/v1alpha1"
 	"github.com/2youio/2k8s-edge/internal/controller/nodes"
+	"github.com/2youio/2k8s-edge/internal/controller/sitesettings"
 )
 
-// Allocator sets spec.podCIDR of new 2k8s-edge nodes. It must run on one hub at a time
-// (leader election), one node at a time: two could give one block to two nodes.
+// Allocator lets new 2k8s-edge nodes begin: once the Site of a node is Ready, it sets spec.podCIDR and the
+// zone, and takes off the taint. It must run on one hub at a time (leader election), one node at a time:
+// two could give one block to two nodes.
 type Allocator struct {
 	Client   client.Client
 	Recorder events.EventRecorder
@@ -30,15 +39,17 @@ type Allocator struct {
 	// NoPodCIDRs gives no node one: new ones only lose the taint.
 	NoPodCIDRs bool
 	Reserved   Reserved
-	// Retry is the requeue interval of a node left without a podCIDR.
+	// Settings are those of all Sites: with pools, no podCIDR comes from a Site's range.
+	Settings func(context.Context) (sitesettings.Settings, error)
+	// Retry is the requeue interval of a node that has to wait.
 	Retry time.Duration
 
 	// assumed holds blocks given to nodes that the cache may not show yet.
 	assumed nodes.Assumed[netip.Prefix]
 }
 
-// eventGrace is how old a node without a podCIDR gets before an event says so: its Site may be
-// made meanwhile, or kube-controller-manager may give it one.
+// eventGrace is how old a node that waits gets before an event says so: its Site may be made
+// meanwhile, or kube-controller-manager may give it a podCIDR.
 const eventGrace = time.Minute
 
 // Reconcile implements reconcile.Reconciler for Nodes.
@@ -50,24 +61,81 @@ func (a *Allocator) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resul
 	if !a.wants(&n) {
 		return ctrl.Result{}, nil
 	}
+	set, err := a.Settings(ctx)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	problem, err := a.siteProblem(ctx, &n, set.Pools)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if problem != "" {
+		return a.wait(&n, "SiteNotReady", problem), nil
+	}
 	orig := n.DeepCopy()
-	if n.Spec.PodCIDR == "" && !a.NoPodCIDRs {
-		cidr, problem, err := a.take(ctx, &n)
+	if n.Spec.PodCIDR == "" && !a.none(&n, set.Pools) {
+		cidr, problem, err := a.take(ctx, &n, set.Pools)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
-		if young := eventGrace - time.Since(n.CreationTimestamp.Time); problem != "" && young > 0 {
-			return ctrl.Result{RequeueAfter: young}, nil
-		}
 		if problem != "" {
-			a.Recorder.Eventf(&n, nil, corev1.EventTypeWarning, "NoPodCIDR", "Allocate", "%s", problem)
-			return ctrl.Result{RequeueAfter: a.Retry}, nil
+			return a.wait(&n, "NoPodCIDR", problem), nil
 		}
 		SetNodeCIDR(&n, cidr)
 	}
+	nodes.SetZone(&n) // before the first pod, so that its endpoints have it
 	n.Spec.Taints = slices.DeleteFunc(n.Spec.Taints, nodes.IsPodCIDRPending)
+	if equality.Semantic.DeepEqual(orig, &n) {
+		return ctrl.Result{}, nil
+	}
 	// On an error the block stays assumed: the write may have reached the apiserver.
 	return ctrl.Result{}, a.Client.Patch(ctx, &n, client.MergeFromWithOptions(orig, client.MergeFromWithOptimisticLock{}))
+}
+
+// wait has a node wait, with an event once it is old enough.
+func (a *Allocator) wait(n *corev1.Node, reason, problem string) ctrl.Result {
+	if young := eventGrace - time.Since(n.CreationTimestamp.Time); young > 0 {
+		return ctrl.Result{RequeueAfter: young}
+	}
+	a.Recorder.Eventf(n, nil, corev1.EventTypeWarning, reason, "Allocate", "%s", problem)
+	return ctrl.Result{RequeueAfter: a.Retry}
+}
+
+// siteProblem says why the node has to wait for its Site, "" if it has not to, or has none.
+func (a *Allocator) siteProblem(ctx context.Context, n *corev1.Node, pools bool) (string, error) {
+	name := n.Labels[edgev1.LabelSite]
+	if name == "" {
+		return "", nil
+	}
+	var s edgev1.Site
+	if err := a.Client.Get(ctx, client.ObjectKey{Name: name}, &s); apierrors.IsNotFound(err) {
+		return fmt.Sprintf("there is no Site %s: make it, or correct the node's label %s", name, edgev1.LabelSite), nil
+	} else if err != nil {
+		return "", err
+	}
+	if s.DeletionTimestamp != nil {
+		return fmt.Sprintf("Site %s is being deleted", name), nil
+	}
+	needs := []string{edgev1.SiteReady}
+	if pools { // which may have been turned on since the Site was Ready
+		needs = append(needs, edgev1.SiteIPPoolReady)
+	}
+	for _, t := range needs {
+		c := meta.FindStatusCondition(s.Status.Conditions, t)
+		if c == nil {
+			return fmt.Sprintf("Site %s is not Ready yet", name), nil
+		}
+		// Whether a block is free, take sees better: this node may have the last one.
+		if c.Status != metav1.ConditionTrue && c.Reason != edgev1.ReasonNoFreeBlock {
+			return fmt.Sprintf("Site %s is not Ready: %s", name, c.Message), nil
+		}
+	}
+	return "", nil
+}
+
+// none reports whether a node gets no podCIDR at all: with pools, only the default range gives them.
+func (a *Allocator) none(n *corev1.Node, pools bool) bool {
+	return a.NoPodCIDRs || pools && n.Labels[edgev1.LabelSite] != "" && !a.DefaultRange.IsValid()
 }
 
 // wants reports whether the allocator has something to do for a node.
@@ -78,11 +146,11 @@ func (a *Allocator) wants(n *corev1.Node) bool {
 
 // take picks a block for a node and assumes that it has it, or returns the problem that leaves the
 // node without one.
-func (a *Allocator) take(ctx context.Context, n *corev1.Node) (netip.Prefix, string, error) {
+func (a *Allocator) take(ctx context.Context, n *corev1.Node, pools bool) (netip.Prefix, string, error) {
 	if cidr, ok := a.assumed.Get(n); ok {
 		return cidr, "", nil
 	}
-	cidr, problem, err := a.pick(ctx, n)
+	cidr, problem, err := a.pick(ctx, n, pools)
 	if err == nil && problem == "" {
 		a.assumed.Put(n, cidr)
 	}
@@ -90,8 +158,8 @@ func (a *Allocator) take(ctx context.Context, n *corev1.Node) (netip.Prefix, str
 }
 
 // pick returns a free block for a node, or the problem that leaves it without one.
-func (a *Allocator) pick(ctx context.Context, n *corev1.Node) (netip.Prefix, string, error) {
-	r, problem, err := a.rangeOf(ctx, n)
+func (a *Allocator) pick(ctx context.Context, n *corev1.Node, pools bool) (netip.Prefix, string, error) {
+	r, problem, err := a.rangeOf(ctx, n, pools)
 	if err != nil || problem != "" {
 		return netip.Prefix{}, problem, err
 	}
@@ -121,7 +189,7 @@ type nodeRange struct {
 }
 
 // rangeOf returns the range for a node, or the problem that leaves it without one.
-func (a *Allocator) rangeOf(ctx context.Context, n *corev1.Node) (nodeRange, string, error) {
+func (a *Allocator) rangeOf(ctx context.Context, n *corev1.Node, pools bool) (nodeRange, string, error) {
 	var sites edgev1.SiteList
 	if err := a.Client.List(ctx, &sites, client.UnsafeDisableDeepCopy); err != nil {
 		return nodeRange{}, "", err
@@ -130,7 +198,7 @@ func (a *Allocator) rangeOf(ctx context.Context, n *corev1.Node) (nodeRange, str
 	if err != nil {
 		return nodeRange{}, "", err
 	}
-	if site := n.Labels[edgev1.LabelSite]; site != "" {
+	if site := n.Labels[edgev1.LabelSite]; site != "" && !pools {
 		i := slices.IndexFunc(sites.Items, func(s edgev1.Site) bool { return s.Name == site })
 		if i < 0 {
 			return nodeRange{}, fmt.Sprintf("Site %s does not exist yet", site), nil
@@ -148,11 +216,42 @@ func (a *Allocator) rangeOf(ctx context.Context, n *corev1.Node) (nodeRange, str
 	}
 	others := slices.Clone(reserved)
 	for i := range sites.Items {
-		if r, ok := SiteRange(&sites.Items[i]); ok {
-			others = append(others, r)
+		for _, cidr := range []string{sites.Items[i].Spec.PodCIDR, sites.Items[i].Status.PodCIDR} {
+			if r, ok := ParseIPv4(cidr); ok {
+				others = append(others, r)
+			}
 		}
 	}
 	return nodeRange{Prefix: a.DefaultRange, mask: int(edgev1.DefaultNodeCIDRMaskSize), name: "the default edge range", others: others}, "", nil
+}
+
+// waiting returns the nodes of a Site that wait.
+func (a *Allocator) waiting(ctx context.Context, o client.Object) []reconcile.Request {
+	var list corev1.NodeList // only read
+	if err := a.Client.List(ctx, &list, nodes.EdgeSelector, client.MatchingLabels{edgev1.LabelSite: o.GetName()},
+		client.UnsafeDisableDeepCopy); err != nil {
+		return nil
+	}
+	var out []reconcile.Request
+	for i := range list.Items {
+		if a.wants(&list.Items[i]) {
+			out = append(out, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&list.Items[i])})
+		}
+	}
+	return out
+}
+
+// readyChanged passes updates of a Site that change what siteProblem goes by.
+func readyChanged(e event.UpdateEvent) bool {
+	of := func(o client.Object) (out [2]metav1.ConditionStatus) {
+		for i, t := range []string{edgev1.SiteReady, edgev1.SiteIPPoolReady} {
+			if c := meta.FindStatusCondition(o.(*edgev1.Site).Status.Conditions, t); c != nil {
+				out[i] = c.Status
+			}
+		}
+		return out
+	}
+	return of(e.ObjectOld) != of(e.ObjectNew)
 }
 
 // SetupWithManager registers the allocator, one node at a time.
@@ -162,6 +261,7 @@ func (a *Allocator) SetupWithManager(mgr ctrl.Manager) error {
 		For(&corev1.Node{}, builder.WithPredicates(predicate.NewPredicateFuncs(func(o client.Object) bool {
 			return a.wants(o.(*corev1.Node))
 		}))).
+		Watches(&edgev1.Site{}, handler.EnqueueRequestsFromMapFunc(a.waiting), builder.WithPredicates(predicate.Funcs{UpdateFunc: readyChanged})).
 		WithOptions(controller.Options{MaxConcurrentReconciles: 1}).
 		Complete(a)
 }

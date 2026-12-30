@@ -33,7 +33,7 @@ func TestPodPolicy(t *testing.T) {
 
 func TestNodeInputPolicy(t *testing.T) {
 	refusal := policy.Load(t, "2k8s-hub-node-inputs")
-	for name, refused := range map[string]bool{edgev1.NodeSettingsName: true, edgev1.ArtifactsName: true, edgev1.KubeletConfigName: true, "kube-root-ca.crt": true,
+	for name, refused := range map[string]bool{edgev1.NodeSettingsName: true, edgev1.ArtifactsName: true, edgev1.KubeletConfigName: true, edgev1.SiteSettingsName: true, "kube-root-ca.crt": true,
 		"2k8s-hub-ca": false, "2k8s-kube-api-ca": false} {
 		cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: edgev1.Namespace, Name: name}}
 		if got := refusal(policy.HubUser, cm); (got != "") != refused {

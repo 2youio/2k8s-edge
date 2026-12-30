@@ -39,6 +39,7 @@ import (
 	"github.com/2youio/2k8s-edge/internal/controller/nodes"
 	"github.com/2youio/2k8s-edge/internal/controller/podcidr"
 	"github.com/2youio/2k8s-edge/internal/controller/site"
+	"github.com/2youio/2k8s-edge/internal/controller/sitesettings"
 	"github.com/2youio/2k8s-edge/internal/pki"
 	"github.com/2youio/2k8s-edge/internal/tunnel"
 )
@@ -167,11 +168,14 @@ func (cfg Config) setup(mgr ctrl.Manager, crds discovery.DiscoveryInterface, kub
 		return err
 	}
 	reserved := podcidr.CalicoPools(mgr.GetAPIReader(), clock.RealClock{})
+	settings := &sitesettings.Reader{Client: mgr.GetAPIReader(), Clock: clock.RealClock{}}
+	pools := &site.Pools{Client: mgr.GetClient(), Live: mgr.GetAPIReader(), Clock: clock.RealClock{}, DefaultRange: cfg.DefaultRange}
 	reconcilers := []interface{ SetupWithManager(ctrl.Manager) error }{
-		&site.StatusReconciler{Client: mgr.GetClient(), Tunnels: cfg.Tunnels, Reserved: reserved, NoPodCIDRs: cfg.NoPodCIDRs, Period: sitePeriod},
-		&site.SettingsReconciler{Client: mgr.GetClient()},
+		&site.StatusReconciler{Client: mgr.GetClient(), Tunnels: cfg.Tunnels, Reserved: reserved, Settings: settings.Get, Pools: pools,
+			NoPodCIDRs: cfg.NoPodCIDRs, Period: sitePeriod},
+		&site.SettingsReconciler{Client: mgr.GetClient(), KubeEdge: kubeEdge},
 		&podcidr.Allocator{Client: mgr.GetClient(), Recorder: mgr.GetEventRecorder("edge-podcidr"),
-			DefaultRange: cfg.DefaultRange, NoPodCIDRs: cfg.NoPodCIDRs, Reserved: reserved, Retry: podCIDRRetry},
+			DefaultRange: cfg.DefaultRange, NoPodCIDRs: cfg.NoPodCIDRs, Reserved: reserved, Settings: settings.Get, Retry: podCIDRRetry},
 		&autonomy.Reconciler{Nodes: mgr.GetClient(), Pods: pods, MinBackoff: time.Second, MaxBackoff: time.Minute},
 		&kubeletaddress.Reconciler{Client: mgr.GetClient(), Recorder: mgr.GetEventRecorder("edge-kubelet-address"), Port: cfg.KubeletPort},
 		&csr.Reconciler{Client: mgr.GetClient(), CA: ca.Load, APIServer: cfg.APIServer,

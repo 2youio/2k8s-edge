@@ -92,7 +92,7 @@ func TestRunsWithoutPodCIDRs(t *testing.T) {
 		api.Get(apitest.Nodes, "", "edge-1", &got)
 		return len(got.Spec.Taints) == 0 && api.Get(edgev1.SchemeGroupVersion.WithResource("sites"), "", "berlin", &s) && s.Status.ConnectedTunnels == 1
 	})
-	if cidr := podCIDR(api, "edge-1"); cidr != "" || len(s.Status.PodCIDRAllocations) != 0 || len(s.Status.Conditions) != 0 {
+	if cidr := podCIDR(api, "edge-1"); cidr != "" || len(s.Status.PodCIDRAllocations) != 0 || len(s.Status.Conditions) != 1 || s.Status.Conditions[0].Type != edgev1.SiteReady {
 		t.Fatalf("podCIDR %q, status %+v", cidr, s.Status)
 	}
 }

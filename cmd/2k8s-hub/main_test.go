@@ -28,6 +28,8 @@ import (
 	discoveryv1 "k8s.io/api/discovery/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	certutil "k8s.io/client-go/util/cert"
 	"k8s.io/utils/ptr"
 
@@ -273,7 +275,8 @@ func TestRBAC(t *testing.T) {
 	}
 
 	n := edgeNode("edge-1")
-	n.Labels[edgev1.LabelSite] = "berlin" // the hub makes the Site
+	n.Labels[edgev1.LabelSite] = "berlin"
+	c.api.Put(&edgev1.Site{ObjectMeta: metav1.ObjectMeta{Name: "berlin"}})
 	n.Status.Conditions = []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}
 	c.api.Put(n)
 	c.api.Put(&edgev1.Site{ObjectMeta: metav1.ObjectMeta{Name: "paris"}, Spec: edgev1.SiteSpec{PodCIDR: "10.65.0.0/24"}})
@@ -367,6 +370,66 @@ func TestRBACWithKubeEdge(t *testing.T) {
 	tunneltest.Eventually(t, did("create"))
 	kubeEdge("edge-2") // joins the group of the first
 	tunneltest.Eventually(t, did("patch"))
+	if unused := grants.Unused(); len(unused) > 0 {
+		t.Errorf("granted and not used:\n%s", strings.Join(unused, "\n"))
+	}
+}
+
+// TestRBACWithCalico has the hub make, take over, put back and delete IPPools, allowed no more than
+// deploy/calico/rbac.yaml grants beside the hub's own rights, and by the policies.
+func TestRBACWithCalico(t *testing.T) {
+	c := newCore(t)
+	c.args = append(c.args, "-pod-cidrs", "none")
+	sa := rbacv1.Subject{Kind: rbacv1.ServiceAccountKind, Namespace: "2k8s-edge", Name: "2k8s-hub"}
+	own := apitest.LoadGrants(t, "../../deploy/hub/rbac.yaml", sa)
+	grants := apitest.LoadGrants(t, "../../deploy/calico/rbac.yaml", sa)
+	c.api.Authorize = func(r apitest.Request) bool {
+		ok := grants.Allow(r) || own.Allow(r)
+		if !ok {
+			t.Errorf("not granted: %s", r)
+		}
+		return ok
+	}
+	pools := schema.GroupVersionResource{Group: "crd.projectcalico.org", Version: "v1", Resource: "ippools"}
+	sites := edgev1.SchemeGroupVersion.WithResource("sites")
+	hand := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "crd.projectcalico.org/v1", "kind": "IPPool", "metadata": map[string]any{"name": "by-hand"},
+		"spec": map[string]any{"cidr": "10.65.0.0/20", "blockSize": int64(26), "nodeSelector": "topology.2you.io/site == 'paris'", "vxlanMode": "Always"}}}
+	c.api.Put(hand)
+	c.api.Put(&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "2k8s-edge", Name: edgev1.SiteSettingsName},
+		Data: map[string]string{edgev1.SiteSettingsKey: "{pools: calico, podCIDR: 10.64.0.0/10, ipPool: {vxlanMode: Always}}"}})
+	c.api.Put(&edgev1.Site{ObjectMeta: metav1.ObjectMeta{Name: "berlin"}})
+	c.api.Put(&edgev1.Site{ObjectMeta: metav1.ObjectMeta{Name: "paris"}, Spec: edgev1.SiteSpec{PodCIDR: "10.65.0.0/20"}})
+	n := edgeNode("edge-1")
+	n.Labels[edgev1.LabelSite] = "berlin"
+	n.Spec.Taints = []corev1.Taint{{Key: edgev1.TaintPodCIDRPending, Effect: corev1.TaintEffectNoSchedule}}
+	c.api.Put(n)
+	c.start()
+	pool := func(name string) map[string]any {
+		u := map[string]any{}
+		c.api.Get(pools, "", name, &u)
+		return u
+	}
+	tunneltest.Eventually(t, func() bool {
+		n := c.node("edge-1")
+		return pool("berlin")["spec"] != nil && len(n.Spec.Taints) == 0 && n.Labels[corev1.LabelTopologyZone] == "berlin"
+	})
+	if cidr, _, _ := unstructured.NestedString(pool("berlin"), "spec", "cidr"); cidr != "10.64.0.0/20" {
+		t.Errorf("range %s", cidr)
+	}
+	tunneltest.Eventually(t, func() bool {
+		label, _, _ := unstructured.NestedString(pool("by-hand"), "metadata", "labels", edgev1.LabelPoolSite)
+		return label == "paris"
+	})
+
+	// The label of the node goes, and then the Site with its pool.
+	apitest.Edit(c.api, apitest.Nodes, "", "edge-1", func(n *corev1.Node) { delete(n.Labels, edgev1.LabelSite) })
+	apitest.Edit(c.api, sites, "", "berlin", func(s *edgev1.Site) { s.DeletionTimestamp = new(metav1.Now()) })
+	tunneltest.EventuallyWithin(t, 40*time.Second, func() bool {
+		return !c.api.Get(sites, "", "berlin", &edgev1.Site{}) && len(pool("berlin")) == 0
+	})
+	if len(pool("by-hand")) == 0 {
+		t.Error("another pool went, too")
+	}
 	if unused := grants.Unused(); len(unused) > 0 {
 		t.Errorf("granted and not used:\n%s", strings.Join(unused, "\n"))
 	}

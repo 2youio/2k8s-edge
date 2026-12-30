@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"net/netip"
+	"slices"
 
 	corev1 "k8s.io/api/core/v1"
 
@@ -18,13 +19,21 @@ func Next(rng netip.Prefix, mask int, used []netip.Prefix) (netip.Prefix, bool) 
 	if !fits(rng, mask) {
 		return netip.Prefix{}, false
 	}
-	t := taken(rng, mask, used)
-	for a, end := bounds(rng); a < end; a += 1 << (32 - mask) {
-		if !t[a] {
-			return netip.PrefixFrom(fromUint(uint32(a)), mask), true
+	used = slices.DeleteFunc(slices.Clone(used), func(u netip.Prefix) bool { return !u.Overlaps(rng) })
+	slices.SortFunc(used, func(a, b netip.Prefix) int { return a.Masked().Addr().Compare(b.Masked().Addr()) })
+	size := uint64(1) << (32 - mask)
+	at, end := bounds(rng)
+	for _, u := range used {
+		first, last := bounds(u)
+		if first >= at+size {
+			break
 		}
+		at = max(at, (last+size-1)/size*size)
 	}
-	return netip.Prefix{}, false
+	if at >= end {
+		return netip.Prefix{}, false
+	}
+	return netip.PrefixFrom(fromUint(uint32(at)), mask), true
 }
 
 // Free counts the blocks of mask bits in rng that overlap no used prefix.
@@ -83,7 +92,7 @@ func Used(list []corev1.Node) []netip.Prefix {
 // NodeCIDR returns a node's IPv4 podCIDR.
 func NodeCIDR(n *corev1.Node) (netip.Prefix, bool) {
 	for _, s := range append([]string{n.Spec.PodCIDR}, n.Spec.PodCIDRs...) {
-		if p, ok := parseIPv4(s); ok {
+		if p, ok := ParseIPv4(s); ok {
 			return p, true
 		}
 	}
@@ -92,19 +101,20 @@ func NodeCIDR(n *corev1.Node) (netip.Prefix, bool) {
 
 // SiteRange returns a Site's IPv4 range, when it has a valid one.
 func SiteRange(s *edgev1.Site) (netip.Prefix, bool) {
-	return parseIPv4(s.Spec.PodCIDR)
+	return ParseIPv4(s.Spec.PodCIDR)
 }
 
 // ParseRange parses a default edge range: IPv4, with room for a node's block.
 func ParseRange(s string) (netip.Prefix, error) {
-	p, ok := parseIPv4(s)
+	p, ok := ParseIPv4(s)
 	if !ok || !fits(p, int(edgev1.DefaultNodeCIDRMaskSize)) {
 		return netip.Prefix{}, fmt.Errorf("%q is not an IPv4 range of /%d or more", s, edgev1.DefaultNodeCIDRMaskSize)
 	}
 	return p, nil
 }
 
-func parseIPv4(s string) (netip.Prefix, bool) {
+// ParseIPv4 parses an IPv4 range; bits of a host in it are dropped.
+func ParseIPv4(s string) (netip.Prefix, bool) {
 	p, err := netip.ParsePrefix(s)
 	if err != nil || !p.Addr().Is4() {
 		return netip.Prefix{}, false

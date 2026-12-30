@@ -53,7 +53,7 @@ rules:
     verbs: [patch]
   - apiGroups: [edge.2you.io]
     resources: [sites]
-    verbs: [list, watch, create]
+    verbs: [list, watch, patch]
   - apiGroups: [edge.2you.io]
     resources: [sites/status]
     verbs: [patch]
@@ -101,6 +101,11 @@ rules:
     resources: [secrets, configmaps]
     resourceNames: [2k8s-hub-ca, 2k8s-kube-api-ca]
     verbs: [get, update]
+  # The settings of all Sites.
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [site-settings]
+    verbs: [get]
   # Core events, each a new one: of leader election, and about what the cluster lacks.
   - apiGroups: [""]
     resources: [events]
