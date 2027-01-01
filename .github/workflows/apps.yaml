@@ -1,0 +1,91 @@
+# Other projects' apps and their tests on two edge nodes of one site, also through an outage: weekly, and by hand.
+name: apps
+on:
+  schedule:
+    - cron: '23 1 * * 6'
+  workflow_dispatch:
+    inputs:
+      apps:
+        description: Apps of tests/apps/corpus, a JSON list; all that fit on these runners if empty
+        default: ''
+      kubernetes:
+        description: Kubernetes version
+        default: '1.37'
+
+permissions:
+  contents: read
+
+jobs:
+  list:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      apps: ${{ steps.list.outputs.apps }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: .go-version
+      - id: list
+        env:
+          APPS: ${{ inputs.apps }}
+        run: |
+          if [ -z "$APPS" ]; then APPS=$(go run ./tests/apps list -machine ci -json); fi
+          echo "apps=$APPS" >>"$GITHUB_OUTPUT"
+
+  app:
+    needs: list
+    name: ${{ matrix.app }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        app: ${{ fromJSON(needs.list.outputs.apps) }}
+    env:
+      APP: ${{ matrix.app }}
+      KUBERNETES: ${{ inputs.kubernetes || '1.37' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: .go-version
+      - name: Install kind
+        run: |
+          curl -fsSL --proto '=https' --retry 5 -o kind https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64
+          echo 'aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d  kind' | sha256sum -c
+          sudo install kind /usr/local/bin/kind
+          rm kind
+      - run: tests/cluster/run.sh --keep --with conformance kind "$KUBERNETES"
+        timeout-minutes: 30
+        env:
+          LOGS: ${{ runner.temp }}/logs
+      - name: The app
+        timeout-minutes: 200
+        shell: bash # with pipefail
+        run: |
+          go run ./tests/apps run -kubeconfig dist/kubeconfig -context kind-2k8s-edge-test \
+            -confirm-test-cluster kind-2k8s-edge-test -link tests/cluster/link.sh \
+            -results "$RUNNER_TEMP/logs/apps" "$APP" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Logs of the nodes
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/logs"
+          cd "$RUNNER_TEMP/logs"
+          for host in 2k8s-edge-test-edge 2k8s-edge-test-edge-2; do
+            docker exec "$host" journalctl --no-pager >"$host-journal.txt" || :
+          done
+          docker exec 2k8s-edge-test-control-plane sh -c 'tail -n +1 /var/log/pods/2k8s-edge_*/*/*.log' >hub.txt || :
+          df -h >df.txt
+      - name: Keep the results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.app }}
+          path: ${{ runner.temp }}/logs
+          retention-days: 30

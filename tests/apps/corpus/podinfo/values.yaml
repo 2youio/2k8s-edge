@@ -1,0 +1,8 @@
+image:
+  tag: 7.1.0@sha256:74e709ee61beea900601e7ac55e3c5fc3e864ba11b853c4264aa4cbb6087429e
+dataVolume:
+  persistentVolumeClaim:
+    claimName: podinfo-data
+# The image's user has no right to write to a new volume.
+podSecurityContext:
+  fsGroup: 101

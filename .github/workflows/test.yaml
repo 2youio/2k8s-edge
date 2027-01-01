@@ -42,7 +42,7 @@ jobs:
           tar -xJf shellcheck.tar.xz --strip-components=1 shellcheck-v0.11.0/shellcheck
           sudo install shellcheck /usr/local/bin/shellcheck
           rm shellcheck shellcheck.tar.xz
-      - run: shellcheck hack/*.sh deploy/node/*.sh deploy/kubeedge/*.sh deploy/scripts/*.sh deploy/packages/2k8s-edge-node tests/cluster/*.sh tests/packages/*.sh
+      - run: shellcheck hack/*.sh deploy/node/*.sh deploy/kubeedge/*.sh deploy/scripts/*.sh deploy/packages/2k8s-edge-node tests/cluster/*.sh tests/packages/*.sh tests/apps/scripts/*.sh tests/apps/corpus/*/*.sh
       - run: hack/publish_test.sh
       - name: Build the release's files and the image
         run: |

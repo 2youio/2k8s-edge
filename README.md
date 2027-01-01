@@ -207,9 +207,11 @@ everything that runs on them, and keep doing so without the core.
 | `docs/requirements.md` | what 2k8s-edge needs of a cluster, its CNI and an edge node |
 | `docs/install.md` | install on a cluster, the first edge node, removal |
 | `docs/conformance.md` | results of the Kubernetes conformance tests on edge nodes |
+| `docs/apps.md` | results of other projects' apps and their tests on edge nodes, online and through an outage |
 | `docs/releases.md` | releases, and what a cluster needs of them |
 | `hack/` | code generation and release builds |
 | `tests/cluster/` | a test on a new cluster in Docker |
+| `tests/apps/` | runs other projects' apps and their tests on edge nodes |
 
 ## Build and test
 

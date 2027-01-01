@@ -1,0 +1,11 @@
+# Broken on purpose: its data is in a tmpfs of the host, and gone when the host restarts.
+name: forgets
+version: 7.1.0
+source: {repo: https://github.com/stefanprodan/podinfo, commit: 22cc9488154ed7ab702cb3977d833e484edc4f81}
+machine: ci
+install:
+  - manifest: server.yaml
+smoke: smoke.sh
+outage:
+  serves: [deploy/podinfo]
+  change: change.sh

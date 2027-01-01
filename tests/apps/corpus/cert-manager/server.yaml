@@ -1,0 +1,56 @@
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: self-signed
+spec:
+  selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: server
+spec:
+  secretName: server
+  dnsNames: [server.cert-manager]
+  issuerRef:
+    name: self-signed
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: server
+spec:
+  selector:
+    app: server
+  ports:
+    - port: 443
+      targetPort: 9899
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: server
+spec:
+  selector:
+    matchLabels:
+      app: server
+  template:
+    metadata:
+      labels:
+        app: server
+    spec:
+      containers:
+        - name: server
+          image: ghcr.io/stefanprodan/podinfo:7.1.0@sha256:74e709ee61beea900601e7ac55e3c5fc3e864ba11b853c4264aa4cbb6087429e
+          command: [./podinfo, --port=9898, --secure-port=9899, --cert-path=/cert]
+          readinessProbe:
+            httpGet:
+              port: 9898
+              path: /readyz
+          volumeMounts:
+            - name: cert
+              mountPath: /cert
+      volumes:
+        - name: cert
+          secret:
+            secretName: server

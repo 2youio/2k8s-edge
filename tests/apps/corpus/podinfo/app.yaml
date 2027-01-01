@@ -1,0 +1,21 @@
+# A web server that keeps what it is sent in a directory: the smallest app with data.
+name: podinfo
+version: 7.1.0
+source: {repo: https://github.com/stefanprodan/podinfo, commit: 22cc9488154ed7ab702cb3977d833e484edc4f81}
+machine: ci
+needs: [volumes]
+install:
+  - manifest: volume.yaml
+  - chart: oci://ghcr.io/stefanprodan/charts/podinfo
+    version: 7.1.0
+    sha256: e913ef422df6b76bc8085724aea305f2c1e097dab3a130ac8cb8bb43c988ba83
+    values: values.yaml
+suite: # the chart's tests
+  image: docker.io/alpine/k8s:1.37.4@sha256:cab28545efcaa712d0493994d01040683f625ee4db65aa43c37d8e666a65a887
+  run: suite.sh
+  limit: 10m
+smoke: smoke.sh
+outage:
+  serves: [deploy/podinfo]
+  change: change.sh
+  allHosts: true

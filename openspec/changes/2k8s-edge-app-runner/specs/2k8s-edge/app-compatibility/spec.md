@@ -22,7 +22,8 @@ file. It SHALL run on a test cluster only, which the caller confirms.
 
 ### Requirement: An app is taken through an outage
 For an app whose file names parts that must serve offline, the runner SHALL cut the link, kill a container, restart the node's services and restart each host in turn. After each step those parts
-SHALL answer a client in the site, with the data written before, within 5 minutes. Controllers need not work before the reconnect.
+SHALL answer a client in the site, with the data written before, within 5 minutes. Controllers need not work before the reconnect. A client on another node than the pods that serve need have no
+answer once those pods' host has restarted, as it cannot know their new addresses: the report SHALL name such clients.
 
 #### Scenario: Host restarts
 - **WHEN** a host restarts during the outage

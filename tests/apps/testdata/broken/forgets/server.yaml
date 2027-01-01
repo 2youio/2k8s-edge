@@ -1,0 +1,43 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: podinfo
+spec:
+  selector:
+    app: podinfo
+  ports:
+    - port: 9898
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: podinfo
+spec:
+  selector:
+    matchLabels:
+      app: podinfo
+  template:
+    metadata:
+      labels:
+        app: podinfo
+    spec:
+      nodeSelector:
+        kubernetes.io/hostname: edge-1
+      containers:
+        - name: podinfo
+          image: ghcr.io/stefanprodan/podinfo:7.1.0@sha256:74e709ee61beea900601e7ac55e3c5fc3e864ba11b853c4264aa4cbb6087429e
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            runAsUser: 0
+          readinessProbe:
+            httpGet:
+              port: 9898
+              path: /readyz
+          volumeMounts:
+            - name: data
+              mountPath: /data
+      volumes:
+        - name: data
+          hostPath:
+            path: /run/2k8s-edge-apps-forgets
+            type: DirectoryOrCreate

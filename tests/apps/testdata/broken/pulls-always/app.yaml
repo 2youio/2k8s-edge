@@ -1,0 +1,11 @@
+# Broken on purpose: with imagePullPolicy Always it does not start again offline.
+name: pulls-always
+version: 7.1.0
+source: {repo: https://github.com/stefanprodan/podinfo, commit: 22cc9488154ed7ab702cb3977d833e484edc4f81}
+machine: ci
+install:
+  - manifest: server.yaml
+smoke: smoke.sh
+outage:
+  serves: [deploy/podinfo]
+  change: change.sh

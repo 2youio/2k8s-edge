@@ -207,8 +207,7 @@ Smoke and outage, all in S23 but for those of S22. Where the chart or manifest c
 
 ### Other edge projects
 
-The autonomy tests of KubeEdge (`tests/e2e`) and OpenYurt (`test/e2e/autonomy`) [v: the directories]. They go by their own components, so they cannot run here unchanged [i]. S20 reads them for
-cases that T3 lacks.
+The autonomy tests of OpenYurt (`test/e2e/autonomy`) [v: the directory]. They go by its own components, so they cannot run here unchanged [i]. S20 has read them for cases that T3 lacked.
 
 ### Left out
 

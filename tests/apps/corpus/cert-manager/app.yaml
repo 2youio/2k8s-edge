@@ -1,0 +1,30 @@
+# An operator with a webhook, and a server with a certificate of its making: the certificate must do offline.
+name: cert-manager
+version: v1.22.0
+source: {repo: https://github.com/cert-manager/cert-manager, commit: 33474b711d73750e9b912e0a4f5daf22cb9aff4d}
+machine: ci
+namespaces: ['e2e-tests-*', 'e2e-vault*', 'rbac-test-*']
+objects: ['rbac-test-*', 'certificaterequest-approver-*', issuers.*.example.io]
+install:
+  - chart: oci://quay.io/jetstack/charts/cert-manager
+    version: v1.22.0
+    sha256: 32282a777ad6a5719960dc9792877520bfa209dd5344e27f642860f28bd19301
+    values: values.yaml
+  - script: server.sh
+suite:
+  image: go
+  run: suite.sh
+  limit: 90m
+  skip:
+    - {tests: ACME|DNS01|HTTP01, reason: 'they need a server of ACME, an Ingress controller and DNS records, which the project''s own cluster has'}
+    - {tests: Gateway|Ingress, reason: they need the Gateway API and an Ingress controller}
+    - {tests: Venafi, reason: it needs an account}
+    - {tests: External, reason: it needs the sample issuer}
+client:
+  secrets: [server]
+smoke: smoke.sh
+outage:
+  serves: [deploy/server]
+  recovers: [deploy/cert-manager, deploy/cert-manager-webhook, deploy/cert-manager-cainjector]
+  change: change.sh
+  allHosts: true
