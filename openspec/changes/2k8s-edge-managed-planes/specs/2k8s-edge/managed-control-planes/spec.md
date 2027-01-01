@@ -17,7 +17,7 @@ address. On EKS the range SHALL be in RFC 1918 or 100.64.0.0/10.
 
 #### Scenario: Hub lost on EKS
 - **WHEN** the hub whose prefix routes a node's private address stops
-- **THEN** within 2 minutes the prefix routes to a live hub, and exec on that node works again
+- **THEN** within 3 minutes the prefix routes to a live hub, and exec on that node works again
 
 #### Scenario: Repeated real addresses
 - **WHEN** two edge nodes in different sites have the same real address

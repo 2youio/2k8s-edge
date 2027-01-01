@@ -74,7 +74,7 @@ wait_for 60 calico_ready
 wait_for 60 in_cluster
 
 step "an outage"
-docker pause "$gateway" >/dev/null
+cut_link
 wait_for 180 offline_web
 wait_for 60 in_cluster
 

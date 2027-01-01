@@ -209,8 +209,8 @@ for host in $cores; do
     [ "$host" = "$down" ] || left="$left $host"
 done
 cores=$left
-back_within 120 "$edge" "$since"
-[ "$other" != "$down" ] || back_within 120 "$edge-2" "$since"
+back_within 180 "$edge" "$since"
+[ "$other" != "$down" ] || back_within 180 "$edge-2" "$since"
 wait_for 60 has_tunnels edge-2
 wait_for 120 exec_from_each
 for host in $cores; do

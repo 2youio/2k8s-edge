@@ -241,8 +241,9 @@ Above the edge layer: upstream Kubernetes documents 5000 nodes per cluster as it
 `2k8s-hub` runs on every control plane node; all are active; a load balancer's health check can follow each hub's
 readiness. Hubs find each other through the EndpointSlices of a headless Service and keep the
 tunnel registry among themselves (D8); a stream for a node held elsewhere goes through the peer
-that holds it. Losing a hub costs its edges one reconnect (at most 40 s); a rolling upgrade hands
-tunnels over spread across 60 s. Only the controllers (S8, S7, S9) have a leader: another hub takes them over.
+that holds it. Losing a hub costs its edges one reconnect (at most 40 s, and up to 90 s more if its
+host is gone without a word); a rolling upgrade hands tunnels over spread across 60 s. Only the
+controllers (S8, S7, S9) have a leader: another hub takes them over.
 
 ### D10 — CRDs when needed: `Site`
 

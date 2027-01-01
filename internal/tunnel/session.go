@@ -15,6 +15,9 @@ var yamuxConfig = func() *yamux.Config {
 	c := yamux.DefaultConfig()
 	// Keeps NAT mappings and those of load balancers open, which end idle ones after 350 s or less (T5).
 	c.KeepAliveInterval = 30 * time.Second
+	// Also of a ping's answer, which on a slow link waits behind bulk data. A dead link is noticed in up to 90 s.
+	c.ConnectionWriteTimeout = 60 * time.Second
+	c.StreamOpenTimeout = 0 // else a stream that waits as long ends the whole session
 	c.LogOutput = io.Discard
 	return c
 }()

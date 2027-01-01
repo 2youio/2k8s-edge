@@ -168,6 +168,13 @@ online() {
     wait_for 180 kubectl wait --for=condition=EdgeConnected "node/$1" --timeout=5s
     wait_for 180 kubectl wait --for=condition=Ready "node/$1" --timeout=5s
 }
+# cut_link: what is sent vanishes, as on a broken link, and the node of edge-1 has noticed it.
+cut_link() {
+    docker pause "$gateway" >/dev/null
+    wait_for 120 tunnel_down # the ping's interval and its timeout are 90 s
+}
+tunnel_down() { on_edge curl -sk -m 5 "https://127.0.0.1:10550/healthz?verbose" | grep 'tunnel down'; }
+
 # ipam <network> Gateway|Subnet
 ipam() { docker network inspect -f "{{(index .IPAM.Config 0).$2}}" "$1"; }
 
@@ -733,7 +740,7 @@ on_edge cat /root/api-ca.crt >"$work/api-ca.crt"
 CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -o "$work/apidiff" ./tests/apidiff
 docker cp -q "$work/apidiff" "$edge:/root/apidiff"
 api_diff
-docker pause "$gateway" >/dev/null # what is sent vanishes, as on a broken link
+cut_link
 wait_for 180 read_config
 wait_for 60 read_node
 wait_for 60 told_missing

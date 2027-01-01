@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -287,4 +288,27 @@ func TestRetryResetsAfterStableConnection(t *testing.T) {
 			t.Fatalf("delays %v", delays)
 		}
 	})
+}
+
+// slowConn is one on which the first data takes longer than yamux's own timeout of 10 s.
+type slowConn struct {
+	net.Conn
+	once sync.Once
+}
+
+func (c *slowConn) Read(b []byte) (int, error) {
+	n, err := c.Conn.Read(b)
+	c.once.Do(func() { time.Sleep(11 * time.Second) })
+	return n, err
+}
+
+// On a slow link a ping's answer waits behind the data of bulk transfers.
+func TestPingBehindBulk(t *testing.T) {
+	t.Parallel()
+	a, b := net.Pipe()
+	client, server := ClientSession(&slowConn{Conn: a}), ServerSession(b)
+	t.Cleanup(func() { client.Close(); server.Close() })
+	if d, err := client.Ping(); err != nil || d < 10*time.Second {
+		t.Fatalf("%v, %v", d, err)
+	}
 }

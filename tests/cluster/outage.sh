@@ -60,7 +60,7 @@ expired() { ! openssl x509 -in "$work/node.crt" -noout -checkend 0; }
 ! expired || fail "the certificate has expired already"
 
 step "a token that the node sees first during an outage"
-docker pause "$gateway" >/dev/null
+cut_link
 # status <token>: what the node's API answers to a read with it.
 status() {
     # shellcheck disable=SC2016 # expanded on the edge
@@ -96,7 +96,7 @@ kubectl delete deployment/leaves --cascade=foreground --timeout=120s # the next 
 step "the kubelet's certificate expires during an outage"
 node_uid() { kubectl get node edge-1 -o 'jsonpath={.metadata.uid}'; }
 node_was=$(node_uid)
-docker pause "$gateway" >/dev/null
+cut_link
 wait_for 60 accepts "$new"
 cat "$work/node.crt" "$work/node.key" | docker exec -i "$edge" sh -c 'cd /var/lib/kubelet/pki && umask 077 &&
     cat >kubelet-client-expires-soon.pem && ln -sfn kubelet-client-expires-soon.pem kubelet-client-current.pem'

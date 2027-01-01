@@ -48,8 +48,9 @@ new_sandboxes() {
 rolled_out() { for n in 1 2 3 4; do kubectl rollout status "daemonset/ipam-$n" --timeout=180s; done; }
 # start_outage waits until the nodes have noticed it.
 start_outage() {
-    docker pause "$gateway" >/dev/null
-    sleep 45
+    cut_link
+    wait_for 60 on_edge2 tunnel_down
+    sleep 5 # until then a request waits for another tunnel
 }
 # end_outage <node> waits until the node is back.
 end_outage() {

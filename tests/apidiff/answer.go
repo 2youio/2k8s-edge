@@ -41,8 +41,8 @@ type answer struct {
 }
 
 // requestTimeout is longer than a request takes that comes just after the link broke: the tunnel's keepalive
-// finds that out in up to 40 s, and then the request waits 30 s for another tunnel.
-const requestTimeout = 90 * time.Second
+// finds that out in up to 90 s, and then the request waits 30 s for another tunnel.
+const requestTimeout = 150 * time.Second
 
 func (s *server) ask(ctx context.Context, r request, authorization string) (*answer, error) {
 	ctx, cancel := context.WithTimeout(ctx, requestTimeout)

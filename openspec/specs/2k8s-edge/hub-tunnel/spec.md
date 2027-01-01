@@ -25,6 +25,18 @@ listener, or only through an HTTP proxy named by `HTTPS_PROXY`, SHALL connect.
 - **WHEN** the edge firewall drops every inbound connection except established ones
 - **THEN** the tunnel and every stream of it work
 
+### Requirement: Bulk transfers do not break the tunnel
+On a slow link the tunnel's keepalive waits behind the data of other streams. Each side SHALL give it 60 s, and SHALL
+end a tunnel whose other side does not answer, within 90 s.
+
+#### Scenario: Transfers fill a slow link
+- **WHEN** four transfers go up through the tunnel on a link of 256 kbit/s
+- **THEN** the tunnel stays up
+
+#### Scenario: Link gone without a word
+- **WHEN** the link drops every packet
+- **THEN** the edge node takes its tunnel for down within 90 s
+
 ### Requirement: The tunnel is authenticated as the node
 2k8s-hub SHALL accept a tunnel only with a client certificate of the cluster's client CA whose subject is
 `system:node:<name>` in group `system:nodes`, or with a bootstrap token of group
@@ -78,7 +90,7 @@ tries, and every other edge SHALL keep its tunnel.
 
 #### Scenario: Core node lost
 - **WHEN** one of three core nodes is stopped
-- **THEN** every edge has a tunnel again within 2 minutes, through the other two
+- **THEN** every edge has a tunnel again within 3 minutes, through the other two
 
 #### Scenario: Two claims
 - **WHEN** an edge reconnects to hub B before hub A has noticed its old tunnel is dead
