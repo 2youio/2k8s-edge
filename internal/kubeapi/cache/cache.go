@@ -305,6 +305,8 @@ func impersonating(h http.Header) bool {
 
 type clientKey struct{}
 
+type deleteKey struct{}
+
 type roundTripperFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripperFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
@@ -398,6 +400,14 @@ func (c *Cache) passthrough(w http.ResponseWriter, r *http.Request, cl *client) 
 // forward sends r upstream; f is nil if it is no write of what localWrites keep.
 func (c *Cache) forward(w http.ResponseWriter, r *http.Request, cl *client, f *flight) {
 	ctx := context.WithValue(r.Context(), clientKey{}, cl)
+	if r.Method == http.MethodDelete {
+		d, err := c.peekDelete(w, r, cl)
+		if err != nil {
+			writeStatus(w, r, err)
+			return
+		}
+		ctx = context.WithValue(ctx, deleteKey{}, d)
+	}
 	if f != nil {
 		ctx = context.WithValue(ctx, flightKey{}, f)
 	}

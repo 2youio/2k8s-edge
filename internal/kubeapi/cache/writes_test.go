@@ -409,14 +409,14 @@ func TestMarkMissingKeepsSets(t *testing.T) {
 	e := newEnv(t)
 	for i := range maxMissing {
 		sel := selector{Get: true, Version: "v1", Resource: "configmaps", Namespace: "ns", Name: fmt.Sprint(i)}
-		if err := e.store.markMissing(userA, sel, time.Now()); err != nil {
+		if err := e.store.markMissing(userA, sel, 0, false, time.Now()); err != nil {
 			t.Fatal(err)
 		}
 	}
 	tok := e.token("kube-system:a")
 	e.expect(http.StatusOK, tok, "/api/v1/namespaces/default/pods")
 	list := selector{Version: "v1", Resource: "pods", Namespace: "default"}
-	if err := e.store.markMissing(userA, list, time.Now()); err != nil {
+	if err := e.store.markMissing(userA, list, 0, false, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if m, err := e.store.meta(userA, list.key()); err != nil || !m.stored() {

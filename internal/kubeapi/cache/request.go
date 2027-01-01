@@ -84,23 +84,26 @@ type selector struct {
 	Fields      string `json:"fields,omitempty"`
 }
 
+// keySep separates the parts of a selector's key.
+const keySep = "\x1f"
+
 func (s selector) key() string {
 	kind := "l"
 	if s.Get {
 		kind = "g"
 	}
 	return strings.Join([]string{kind, s.Group, s.Version, s.Resource, s.Namespace, s.Name,
-		s.Subresource, s.Labels, s.Fields}, "\x1f")
+		s.Subresource, s.Labels, s.Fields}, keySep)
 }
 
 // getPrefix starts the keys of all gets in s's namespace of its resource.
 func (s selector) getPrefix() string {
-	return strings.Join([]string{"g", s.Group, s.Version, s.Resource, s.Namespace, ""}, "\x1f")
+	return strings.Join([]string{"g", s.Group, s.Version, s.Resource, s.Namespace, ""}, keySep)
 }
 
 // listPrefix starts the keys of all lists of s's resource.
 func (s selector) listPrefix() string {
-	return strings.Join([]string{"l", s.Group, s.Version, s.Resource, ""}, "\x1f")
+	return strings.Join([]string{"l", s.Group, s.Version, s.Resource, ""}, keySep)
 }
 
 func (s selector) gvr() schema.GroupVersionResource {

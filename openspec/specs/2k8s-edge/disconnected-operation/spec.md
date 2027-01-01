@@ -109,7 +109,8 @@ first seen offline. A token whose `exp` has passed SHALL get `401`.
 When the apiserver has answered a client's get with a `404` that names the object, `2k8s-kube-api` SHALL
 answer the client's identity the same while the tunnel is down, also after a restart of its own, but not once a
 get, list or watch of that identity has shown the object or a write of it may have created it. The same holds for the apiserver's `404` to a list, which says that it does not
-serve the API. It SHALL keep the 100 such answers per identity used last.
+serve the API. It SHALL keep the 100 such answers per identity used last,
+and that of the last 500 objects the identity has deleted while a stored list of its own still has them.
 
 #### Scenario: calico-node after a reboot during an outage
 - **WHEN** calico-node, which reads the ConfigMaps `kubeadm-config` and `full-cluster-state` whenever it starts, has got `404` for one or both online, and its node reboots during an outage
@@ -118,6 +119,10 @@ serve the API. It SHALL keep the 100 such answers per identity used last.
 #### Scenario: The object is created later
 - **WHEN** the object is created after the `404`, the client gets it, or it comes in one of the client's lists or watches, and then the tunnel goes down
 - **THEN** a get does not answer `404`
+
+#### Scenario: The object is still in a stored list
+- **WHEN** a client has listed objects without watching them, then gets `404` for one of them, or deletes it, and the tunnel goes down
+- **THEN** a get of that object is answered with `404`, or with the object if the delete has only begun, as with finalizers; a list may still have it
 
 #### Scenario: Asked for long ago
 - **WHEN** a client that got an object or a `404` runs on for longer than unused entries are kept, and its node then reboots during an outage

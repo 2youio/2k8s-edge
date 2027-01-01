@@ -2,6 +2,7 @@ package cache
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"io"
 	"maps"
@@ -22,6 +23,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/uuid"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
+	"sigs.k8s.io/yaml"
 
 	"github.com/2youio/2k8s-edge/internal/kubeapi/offlinewrites"
 )
@@ -100,6 +102,50 @@ func peekName(w http.ResponseWriter, r *http.Request) (body []byte, name string,
 	}
 	return body, name, nil
 }
+
+// deletes is what is known of a delete before it is sent.
+type deletes struct {
+	dryRun bool   // as its body says
+	since  uint64 // as selMeta.Since, if the answer is that there is no such object
+}
+
+// peekDelete leaves the body of the delete r to be read again. A body for another server it does not read.
+func (c *Cache) peekDelete(w http.ResponseWriter, r *http.Request, cl *client) (d deletes, err error) {
+	sel, sub, ok := objectPath(r.URL.Path)
+	if !ok || sub != "" {
+		return d, nil
+	}
+	body, err := readBody(w, r, maxWrite)
+	if err != nil {
+		return d, err
+	}
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	var options metav1.DeleteOptions
+	if bytes.HasPrefix(body, protoMagic) {
+		if obj, err := decode(body); err == nil {
+			if o, ok := obj.(*metav1.DeleteOptions); ok {
+				options = *o
+			}
+		}
+	} else if json.Unmarshal(body, &options) != nil {
+		_ = yaml.Unmarshal(body, &options) // what cannot be read the apiserver refuses
+	}
+	d.dryRun = len(options.DryRun) > 0
+	if sel.Name != "" {
+		if d.since, _, err = c.cfg.Store.storedCopy(string(cl.id), sel); err != nil {
+			c.cfg.Logf("cache: %s of %s: %v", sel.path(), cl.id, err) // the delete is good without
+		}
+	}
+	return d, nil
+}
+
+func deleteOf(r *http.Request) deletes {
+	d, _ := r.Context().Value(deleteKey{}).(deletes)
+	return d
+}
+
+// isDryRun reports whether the write r has changed nothing.
+func isDryRun(r *http.Request) bool { return deleteOf(r).dryRun || r.URL.Query().Has("dryRun") }
 
 func (c *Cache) keepWrite(w http.ResponseWriter, cl *client, lw *localWrite) (runtime.Object, error) {
 	if err := c.vouch(cl); err != nil {

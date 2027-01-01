@@ -170,6 +170,10 @@ type selMeta struct {
 	// Missing is of a get that found no object, or of a list of an API that is not served: there
 	// is no set, but this can be told offline.
 	Missing bool `json:"missing,omitempty"`
+	// Since is of a get that found no object: copies with a resourceVersion up to this are older.
+	Since uint64 `json:"since,omitempty"`
+	// Deleted is of a mark made by a delete, not by a get: it matters only as long as there are such copies.
+	Deleted bool `json:"deleted,omitempty"`
 }
 
 // stored reports whether m is of a stored set: those always have a kind.
@@ -524,22 +528,29 @@ func (s *Store) meta(id, key string) (selMeta, error) {
 func (s *Store) metas(id string) ([]selMeta, error) {
 	var out []selMeta
 	err := s.view(func(tx *bolt.Tx) error {
-		return each(tx, id, func(_ *bolt.Bucket, m selMeta) { out = append(out, m) })
+		each(tx, id, func(_ *bolt.Bucket, m selMeta) { out = append(out, m) })
+		return nil
 	})
 	return out, err
 }
 
-// each calls fn with id's stored selections.
-func each(tx *bolt.Tx, id string, fn func(*bolt.Bucket, selMeta)) error {
+// each calls fn with id's stored selections, or those whose keys start with one of prefixes.
+func each(tx *bolt.Tx, id string, fn func(*bolt.Bucket, selMeta), prefixes ...string) {
 	idb := tx.Bucket(bucketIDs).Bucket([]byte(id))
 	if idb == nil {
-		return nil
+		return
 	}
-	return idb.ForEachBucket(func(k []byte) error {
-		b := idb.Bucket(k)
-		fn(b, readMeta(b))
-		return nil
-	})
+	if len(prefixes) == 0 {
+		prefixes = []string{""}
+	}
+	cur := idb.Cursor()
+	for _, p := range prefixes {
+		prefix := []byte(p)
+		for k, _ := cur.Seek(prefix); k != nil && bytes.HasPrefix(k, prefix); k, _ = cur.Next() {
+			b := idb.Bucket(k)
+			fn(b, readMeta(b))
+		}
+	}
 }
 
 // errSetGone is of a set dropped since the caller learned of it.
@@ -677,10 +688,10 @@ func (s *Store) replace(id, key string, m selMeta, objs []storedObject, base uin
 	return out, nil
 }
 
-// dropLater drops all identities' selections of gvr later than rv.
+// dropLater drops all identities' selections of gvr later than rv, and marks made later.
 func dropLater(tx *bolt.Tx, gvr schema.GroupVersionResource, rv uint64) ([]storedSelection, error) {
 	return dropWhere(tx, func(_ *bolt.Bucket, m selMeta) bool {
-		return m.Selector.gvr() == gvr && m.RV > rv
+		return m.Selector.gvr() == gvr && max(m.RV, m.Since) > rv
 	})
 }
 
@@ -698,21 +709,26 @@ func dropWhere(tx *bolt.Tx, cond func(*bolt.Bucket, selMeta) bool) ([]storedSele
 	return dropped, nil
 }
 
-// applyChange applies ch to ob, the objects of id's selection sel. One in a list is not missing.
+// applyChange applies ch to ob, the objects of id's selection sel. One that is stored is not missing, unless
+// it is an old copy.
 func applyChange(tx *bolt.Tx, id string, sel selector, ob *bolt.Bucket, ch change) error {
 	if ch.Type == watch.Deleted {
 		return ob.Delete([]byte(ch.Obj.Key))
 	}
-	if err := ob.Put([]byte(ch.Obj.Key), ch.Obj.Data); err != nil || sel.Get {
+	if err := ob.Put([]byte(ch.Obj.Key), ch.Obj.Data); err != nil || (sel.Get && sel.Subresource == "") {
 		return err
 	}
 	get := selector{Get: true, Group: sel.Group, Version: sel.Version, Resource: sel.Resource}
 	get.Namespace, get.Name, _ = strings.Cut(ch.Obj.Key, "/")
 	key := get.key()
-	if b := selBucket(tx, id, key); b != nil && readMeta(b).Missing {
-		return dropBucket(tx, id, key)
+	b := selBucket(tx, id, key)
+	if b == nil {
+		return nil
 	}
-	return nil
+	if m := readMeta(b); !m.Missing || m.hides(ch.Obj.Data) {
+		return nil
+	}
+	return dropBucket(tx, id, key)
 }
 
 // apply stores the selection's new meta and the changes that lead to it, none
@@ -734,14 +750,20 @@ func (s *Store) apply(id, key string, m selMeta, changes ...change) error {
 	})
 }
 
-// maxMissing bounds the reads kept per identity that found nothing.
-const maxMissing = 100
+// Bounds per identity of the marks kept: of reads, and of deletes. They are apart so that a client that deletes many
+// objects does not lose what it asks for when it starts.
+const (
+	maxMissing = 100
+	maxGone    = 500
+)
 
-// markMissing keeps that sel found no object, or no such API, instead of what is stored for it. Beyond
-// maxMissing the one longest unused goes. A list's set stays: what the client has been shown is worth more.
-func (s *Store) markMissing(id string, sel selector, now time.Time) error {
+// markMissing keeps that sel found no object, or no such API, instead of what is stored for it; see selMeta.Since.
+// Beyond the limit the mark longest unused goes. A list's set stays: what the client has been shown is worth more.
+func (s *Store) markMissing(id string, sel selector, since uint64, deleted bool, now time.Time) error {
 	key := sel.key()
-	known := func(m selMeta) bool { return m.Missing || (!sel.Get && m.stored()) }
+	known := func(m selMeta) bool {
+		return (m.Missing && m.Since >= since && (deleted || !m.Deleted)) || (!sel.Get && m.stored())
+	}
 	if have, err := s.meta(id, key); err != nil || known(have) {
 		return err
 	}
@@ -749,8 +771,17 @@ func (s *Store) markMissing(id string, sel selector, now time.Time) error {
 		if b := selBucket(tx, id, key); b != nil && known(readMeta(b)) {
 			return nil
 		}
-		if err := makeRoom(tx, id); err != nil {
-			return err
+		var have selMeta
+		if b := selBucket(tx, id, key); b != nil {
+			have = readMeta(b)
+		}
+		if have.Missing { // what either has told holds
+			since, deleted = max(since, have.Since), deleted && have.Deleted
+		}
+		if !have.Missing || have.Deleted != deleted {
+			if err := makeRoom(tx, id, deleted); err != nil {
+				return err
+			}
 		}
 		b, ob, err := createSelBucket(tx, id, key)
 		if err != nil {
@@ -764,17 +795,20 @@ func (s *Store) markMissing(id string, sel selector, now time.Time) error {
 		if err := ob.Delete([]byte(objectKey(sel.Namespace, sel.Name))); err != nil {
 			return err
 		}
-		return writeMeta(b, selMeta{Selector: sel, Missing: true})
+		return writeMeta(b, selMeta{Selector: sel, Missing: true, Since: since, Deleted: deleted})
 	})
 }
 
-// makeRoom drops id's mark longest unused if there are maxMissing.
-func makeRoom(tx *bolt.Tx, id string) error {
-	marks := 0
+// makeRoom drops id's mark longest unused if there are as many as may be of those by deletes, or by reads.
+func makeRoom(tx *bolt.Tx, id string, deleted bool) error {
+	marks, limit := 0, maxMissing
+	if deleted {
+		limit = maxGone
+	}
 	var oldest string
 	var used time.Time
-	err := each(tx, id, func(b *bolt.Bucket, m selMeta) {
-		if !m.Missing {
+	each(tx, id, func(b *bolt.Bucket, m selMeta) {
+		if !m.Missing || m.Deleted != deleted {
 			return
 		}
 		if u := readUsed(b); marks == 0 || u.Before(used) {
@@ -782,8 +816,8 @@ func makeRoom(tx *bolt.Tx, id string) error {
 		}
 		marks++
 	})
-	if err != nil || marks < maxMissing {
-		return err
+	if marks < limit {
+		return nil
 	}
 	return dropBucket(tx, id, oldest)
 }
@@ -791,24 +825,48 @@ func makeRoom(tx *bolt.Tx, id string) error {
 // missingMarks are the keys of id's marks that a write to sel may make wrong: that of the get sel,
 // or with no name all of its resource and namespace, and those of lists of its resource.
 func missingMarks(tx *bolt.Tx, id string, sel selector) (keys []string) {
-	idb := tx.Bucket(bucketIDs).Bucket([]byte(id))
-	if idb == nil {
-		return nil
-	}
 	get := sel.key()
 	if sel.Name == "" {
 		get = sel.getPrefix()
 	}
-	cur := idb.Cursor()
-	for _, p := range []string{get, sel.listPrefix()} {
-		prefix := []byte(p)
-		for k, _ := cur.Seek(prefix); bytes.HasPrefix(k, prefix); k, _ = cur.Next() {
-			if readMeta(idb.Bucket(k)).Missing {
-				keys = append(keys, string(k))
-			}
+	each(tx, id, func(_ *bolt.Bucket, m selMeta) {
+		if m.Missing {
+			keys = append(keys, m.Selector.key())
 		}
-	}
+	}, get, sel.listPrefix())
 	return keys
+}
+
+// storedCopy is the object of the get sel in the newest other set of id that has it, and the resourceVersion of that
+// set, 0 if there is none.
+func (s *Store) storedCopy(id string, sel selector) (rv uint64, data []byte, err error) {
+	objKey, own := []byte(objectKey(sel.Namespace, sel.Name)), sel.key()
+	err = s.view(func(tx *bolt.Tx) error {
+		each(tx, id, func(b *bolt.Bucket, m selMeta) {
+			if m.RV <= rv || m.Selector.key() == own {
+				return
+			}
+			if d := b.Bucket(bucketObjects).Get(objKey); d != nil {
+				rv, data = m.RV, d
+			}
+		}, sel.getPrefix()+sel.Name+keySep, sel.listPrefix())
+		data = bytes.Clone(data)
+		return nil
+	})
+	return rv, data, err
+}
+
+// hides reports whether the object data is older than the answer that m is of.
+func (m selMeta) hides(data []byte) bool {
+	if !m.Missing {
+		return false
+	}
+	obj, err := decode(data)
+	if err != nil {
+		return false
+	}
+	rv, err := objectRV(obj)
+	return err == nil && rv <= m.Since
 }
 
 // hasMissing reports whether id has any missingMarks of sel.
@@ -838,6 +896,46 @@ func (s *Store) dropMissing(id string, sel selector) error {
 // drop removes a selection, as when its object is gone.
 func (s *Store) drop(id, key string) error {
 	_, err := s.dropIf(id, key, func(*bolt.Bucket) bool { return true })
+	return err
+}
+
+// dropMissingLists drops id's marks that the API of sel is not served.
+func (s *Store) dropMissingLists(id string, sel selector) error {
+	return s.dropOf(id, func(_ *bolt.Bucket, m selMeta) bool { return m.Missing }, sel.listPrefix())
+}
+
+// dropOf removes id's selections that cond holds for, of those whose keys start with one of prefixes. It writes only
+// when there are any.
+func (s *Store) dropOf(id string, cond func(*bolt.Bucket, selMeta) bool, prefixes ...string) error {
+	find := func(tx *bolt.Tx) (keys []string) {
+		each(tx, id, func(b *bolt.Bucket, m selMeta) {
+			if cond(b, m) {
+				keys = append(keys, m.Selector.key())
+			}
+		}, prefixes...)
+		return keys
+	}
+	found := false
+	err := s.view(func(tx *bolt.Tx) error {
+		found = len(find(tx)) > 0
+		return nil
+	})
+	if err != nil || !found {
+		return err
+	}
+	return s.update(func(tx *bolt.Tx) error {
+		for _, k := range find(tx) {
+			if err := dropBucket(tx, id, k); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// dropMark drops id's mark that there is no object of the get sel.
+func (s *Store) dropMark(id string, sel selector) error {
+	_, err := s.dropIf(id, sel.key(), func(b *bolt.Bucket) bool { return readMeta(b).Missing })
 	return err
 }
 
@@ -922,8 +1020,8 @@ type storedSelection struct {
 	id  Identity
 	sel selector
 	rv  uint64 // the set is current at
-	// missing is selMeta.Missing.
-	missing bool
+	// missing and deleted are selMeta's.
+	missing, deleted bool
 }
 
 // unused lists the selections of all identities not used since cutoff.
@@ -944,7 +1042,7 @@ func selections(tx *bolt.Tx, keep func(*bolt.Bucket, selMeta) bool) ([]storedSel
 		return idb.ForEachBucket(func(k []byte) error {
 			b := idb.Bucket(k)
 			if m := readMeta(b); keep(b, m) {
-				out = append(out, storedSelection{Identity(id), m.Selector, m.RV, m.Missing})
+				out = append(out, storedSelection{Identity(id), m.Selector, m.RV, m.Missing, m.Deleted})
 			}
 			return nil
 		})
@@ -952,20 +1050,13 @@ func selections(tx *bolt.Tx, keep func(*bolt.Bucket, selMeta) bool) ([]storedSel
 	return out, err
 }
 
-// dropGets drops what every identity has stored of gets of sel's object.
-func (s *Store) dropGets(sel selector) error {
-	key := sel.key()
-	var ids []string
-	err := s.view(func(tx *bolt.Tx) error {
+// identities are those that have anything stored.
+func (s *Store) identities() (ids []string, err error) {
+	err = s.view(func(tx *bolt.Tx) error {
 		return tx.Bucket(bucketIDs).ForEachBucket(func(id []byte) error {
-			if selBucket(tx, string(id), key) != nil {
-				ids = append(ids, string(id))
-			}
+			ids = append(ids, string(id))
 			return nil
 		})
 	})
-	for _, id := range ids {
-		err = errors.Join(err, s.drop(id, key))
-	}
-	return err
+	return ids, err
 }

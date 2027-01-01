@@ -498,6 +498,23 @@ func (f *fakeAPI) writeCustom(w http.ResponseWriter, r *http.Request, fp fakePat
 			panic(err)
 		}
 	}
+	if r.Method == http.MethodDelete && fp.name == "" {
+		f.mu.Lock()
+		all := slices.Collect(maps.Values(f.objs[fp.res]))
+		f.mu.Unlock()
+		sel, err := labels.Parse(r.URL.Query().Get("labelSelector"))
+		if err != nil {
+			panic(err)
+		}
+		for _, obj := range all {
+			if dry, _, _ := unstructured.NestedStringSlice(now.Object, "dryRun"); len(dry) == 0 &&
+				sel.Matches(labels.Set(obj.(*unstructured.Unstructured).GetLabels())) {
+				f.remove(obj)
+			}
+		}
+		f.write(w, r, http.StatusOK, &metav1.Status{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Status"}, Status: metav1.StatusSuccess})
+		return
+	}
 	name := fp.name
 	if name == "" {
 		name = now.GetName()
@@ -519,7 +536,16 @@ func (f *fakeAPI) writeCustom(w http.ResponseWriter, r *http.Request, fp fakePat
 			f.status(w, r, apierrors.NewConflict(gr, name, errors.New("precondition")))
 			return
 		}
-		f.remove(have)
+		if len(have.GetFinalizers()) > 0 {
+			now := metav1.Now()
+			have = have.DeepCopy()
+			have.SetDeletionTimestamp(&now)
+			f.write(w, r, http.StatusOK, f.put(have))
+			return
+		}
+		if dry, _, _ := unstructured.NestedStringSlice(now.Object, "dryRun"); len(dry) == 0 {
+			f.remove(have)
+		}
 		f.write(w, r, http.StatusOK, &metav1.Status{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Status"}, Status: metav1.StatusSuccess,
 			Details: &metav1.StatusDetails{Name: name, Group: gr.Group, Kind: gr.Resource, UID: have.GetUID()}})
 		return

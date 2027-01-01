@@ -16,6 +16,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/workqueue"
 	"k8s.io/utils/ptr"
@@ -135,6 +136,9 @@ func (l *localWrites) step(ctx context.Context, cl *client, k *kept, core *unstr
 	rule := l.rules[k.Resource]
 	switch {
 	case core == nil:
+		if err := l.noteGone(k, k.CoreUID, true); err != nil {
+			return false, err
+		}
 		switch {
 		case k.Object == nil, !k.Dirty && rule.Owned.CreatedHere:
 			return true, l.settle(k, nil)
@@ -143,6 +147,11 @@ func (l *localWrites) step(ctx context.Context, cl *client, k *kept, core *unstr
 		}
 		return true, l.giveUp(k, "it is gone on the core", nil)
 	case core.GetUID() != k.CoreUID:
+		if k.CoreUID != "" && (k.Object == nil || k.created()) { // deleted here
+			if err := l.noteGone(k, k.CoreUID, true); err != nil {
+				return false, err
+			}
+		}
 		switch {
 		case k.Sent != "":
 			return false, l.adopt(k, core)
@@ -157,8 +166,12 @@ func (l *localWrites) step(ctx context.Context, cl *client, k *kept, core *unstr
 	case !l.owns(rule, core):
 		return true, l.giveUp(k, "it is no longer this node's on the core", core)
 	case k.Object == nil || k.created(): // what the core has goes first
-		_, err := l.send(ctx, cl, http.MethodDelete, k.selector(), &metav1.DeleteOptions{
+		answer, err := l.sent(ctx, cl, http.MethodDelete, k.selector(), &metav1.DeleteOptions{
 			TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "DeleteOptions"}, Preconditions: &metav1.Preconditions{UID: ptr.To(core.GetUID()), ResourceVersion: ptr.To(core.GetResourceVersion())}})
+		if err == nil {
+			_, gone := deletion(answer)
+			err = l.noteGone(k, core.GetUID(), gone)
+		}
 		if err == nil && k.Object == nil {
 			return true, l.settle(k, nil)
 		}
@@ -260,11 +273,33 @@ func (k *kept) replaces(core *unstructured.Unstructured, sent types.UID) {
 	}
 }
 
+// noteGone notes for all identities that the core's object of k with uid is deleted, and maybe gone.
+func (l *localWrites) noteGone(k *kept, uid types.UID, gone bool) error {
+	return l.forAll(func(id string) error {
+		_, err := l.c.noteGone(id, k.selector(), uid, gone)
+		return err
+	})
+}
+
+// dropMarks is for all identities that the core has an object of k's name.
+func (l *localWrites) dropMarks(k *kept) error {
+	return l.forAll(func(id string) error { return l.c.cfg.Store.dropMark(id, k.selector()) })
+}
+
+// forAll calls do with each identity that has anything stored.
+func (l *localWrites) forAll(do func(id string) error) error {
+	ids, err := l.c.cfg.Store.identities()
+	for _, id := range ids {
+		err = errors.Join(err, do(id))
+	}
+	return err
+}
+
 // settle notes that the core has k now, as core, or not at all if that is nil. If k was written
 // meanwhile, that is to be delivered yet.
 func (l *localWrites) settle(k *kept, core *unstructured.Unstructured) error {
-	if core == nil {
-		if err := l.c.cfg.Store.dropGets(k.selector()); err != nil {
+	if core != nil {
+		if err := l.dropMarks(k); err != nil {
 			return err
 		}
 	}
@@ -291,6 +326,11 @@ func (l *localWrites) settle(k *kept, core *unstructured.Unstructured) error {
 
 // giveUp sets the present version of k aside, and goes on with the core's if that is the node's.
 func (l *localWrites) giveUp(k *kept, why string, core *unstructured.Unstructured) error {
+	if core != nil {
+		if err := l.dropMarks(k); err != nil {
+			return err
+		}
+	}
 	return l.change(k, func(now kept, _ bool) error {
 		rule := l.rules[k.Resource]
 		if err := l.setAside(&now, SetAside{Why: why, IfLost: rule.IfLost}); err != nil {
@@ -322,9 +362,21 @@ func sameContent(a, b *unstructured.Unstructured) bool {
 	return equality.Semantic.DeepEqual(bare(a).Object, bare(b).Object)
 }
 
-// send sends a request of sel's object with cl's credentials, and returns the object in the answer. A deletion's
-// answer is not looked at.
+// send is sent for an answer that is the object.
 func (l *localWrites) send(ctx context.Context, cl *client, method string, sel selector, body any) (*unstructured.Unstructured, error) {
+	obj, err := l.sent(ctx, cl, method, sel, body)
+	if err != nil {
+		return nil, err
+	}
+	u, ok := obj.(*unstructured.Unstructured)
+	if !ok || u.GetUID() == "" {
+		return nil, errors.New("the apiserver's answer is not the object")
+	}
+	return u, nil
+}
+
+// sent sends a request of sel's object with cl's credentials, and returns the answer.
+func (l *localWrites) sent(ctx context.Context, cl *client, method string, sel selector, body any) (runtime.Object, error) {
 	h := http.Header{"Accept": {mediaJSON}}
 	var r io.Reader
 	if body != nil {
@@ -346,21 +398,9 @@ func (l *localWrites) send(ctx context.Context, cl *client, method string, sel s
 	if resp.StatusCode/100 != 2 {
 		return nil, l.c.answeredError(cl, resp)
 	}
-	if method == http.MethodDelete {
-		_, err := io.Copy(io.Discard, resp.Body)
-		return nil, err
-	}
 	data, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return nil, errOffline{err}
 	}
-	obj, err := decode(data)
-	if err != nil {
-		return nil, err
-	}
-	u, ok := obj.(*unstructured.Unstructured)
-	if !ok || u.GetUID() == "" {
-		return nil, errors.New("the apiserver's answer is not the object")
-	}
-	return u, nil
+	return decode(data)
 }

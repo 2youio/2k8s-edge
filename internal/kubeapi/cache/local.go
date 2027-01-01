@@ -18,7 +18,6 @@ import (
 	bolt "go.etcd.io/bbolt"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -703,7 +702,7 @@ func (k *kept) hold(u *unstructured.Unstructured) {
 // what it wrote is known here.
 func (l *localWrites) answered(resp *http.Response, f *flight) error {
 	forbidden := resp.StatusCode == http.StatusForbidden
-	if !forbidden && resp.StatusCode/100 != 2 || resp.Request.URL.Query().Has("dryRun") {
+	if !forbidden && resp.StatusCode/100 != 2 || isDryRun(resp.Request) {
 		return nil
 	}
 	var obj runtime.Object
@@ -738,6 +737,8 @@ func (l *localWrites) answered(resp *http.Response, f *flight) error {
 		return apierrors.NewConflict(key.GroupResource, key.name, errors.New("it was written meanwhile, while the apiserver was out of reach"))
 	}
 	deleted := resp.Request.Method == http.MethodDelete
+	uid, gone := deletion(obj)
+	gone = gone && deleted
 	switch {
 	case deleted && key.name == "":
 		for other, k := range l.kept {
@@ -745,8 +746,8 @@ func (l *localWrites) answered(resp *http.Response, f *flight) error {
 				err = errors.Join(err, l.drop(k, false))
 			}
 		}
-	case deleted && (u == nil || u.GetDeletionTimestamp() == nil):
-		err = l.deleted(f, key, deletedUID(obj))
+	case gone:
+		err = l.deleted(f, key, uid)
 	case u == nil:
 		l.unknown(f, key)
 	case resp.StatusCode == http.StatusCreated:
@@ -758,19 +759,6 @@ func (l *localWrites) answered(resp *http.Response, f *flight) error {
 		l.unknown(f, key)
 	}
 	return err
-}
-
-// deletedUID is that of the object of which obj says that it is deleted, "" if it does not say.
-func deletedUID(obj runtime.Object) types.UID {
-	switch o := obj.(type) {
-	case *metav1.Status:
-		if o.Details != nil {
-			return o.Details.UID
-		}
-	case *unstructured.Unstructured:
-		return o.GetUID()
-	}
-	return ""
 }
 
 // deleted drops the object that a client has deleted online, also if it changed while the request ran. l.mu is held.

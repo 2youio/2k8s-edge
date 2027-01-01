@@ -2,18 +2,24 @@ package cache
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"sync"
 
+	bolt "go.etcd.io/bbolt"
 	storagev1 "k8s.io/api/storage/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/fields"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 )
 
 // noteWritten notes what a client's write says of the objects stored for it.
@@ -25,11 +31,18 @@ func (c *Cache) noteWritten(resp *http.Response) error {
 			return err
 		}
 	}
-	if r.Method == http.MethodGet || resp.StatusCode/100 != 2 || r.URL.Query().Has("dryRun") {
+	if r.Method == http.MethodGet {
 		return nil
 	}
 	sel, sub, ok := objectPath(r.URL.Path)
-	if !ok {
+	if !ok || isDryRun(r) {
+		return nil
+	}
+	deleted := r.Method == http.MethodDelete && sub == ""
+	if resp.StatusCode/100 != 2 {
+		if deleted && sel.Name != "" && resp.StatusCode == http.StatusNotFound {
+			return c.noteDeletedBefore(resp, cl, sel)
+		}
 		return nil
 	}
 	var err error
@@ -38,19 +51,25 @@ func (c *Cache) noteWritten(resp *http.Response) error {
 		if err := c.noteCreated(resp, cl, sel); err != nil {
 			return err
 		}
-	case r.Method == http.MethodDelete && sel.Name != "" && sub == "":
-		err = errors.Join(c.cfg.Store.dropMissing(string(cl.id), sel), c.cfg.Store.drop(string(cl.id), sel.key()))
+	case deleted && sel.Name == "":
+		if err := c.noteDeletedAll(resp, cl, sel); err != nil {
+			return err
+		}
+	case deleted:
+		if err := c.noteDeleted(resp, cl, sel); err != nil {
+			return err
+		}
 	default: // the object may exist now
 		err = c.cfg.Store.dropMissing(string(cl.id), sel)
 	}
 	if err != nil {
 		c.cfg.Logf("cache: %s of %s, written: %v", sel.path(), cl.id, err)
 	}
-	if c.cfg.OfflineWrites.Refreshes(sel.gvr().GroupResource()) {
-		if _, err := answeredObject(resp); err != nil { // first: the connection may break meanwhile
+	if all := c.cfg.OfflineWrites.Refreshes(sel.gvr().GroupResource()); all || (deleted && sel.Name == "") {
+		if _, err := readAnswer(resp); err != nil { // first: the connection may break meanwhile
 			return err
 		}
-		if err := c.refreshLists(r.Context(), cl, sel.gvr().GroupResource()); err != nil {
+		if err := c.refreshLists(r.Context(), cl, sel.gvr().GroupResource(), all); err != nil {
 			c.cfg.Logf("cache: lists of %s of %s, after a write: %v", sel.Resource, cl.id, err)
 		}
 	}
@@ -60,31 +79,179 @@ func (c *Cache) noteWritten(resp *http.Response) error {
 	return nil
 }
 
-// refreshLists reads the lists of gr again that are stored for cl, so that they have what cl has just written.
-func (c *Cache) refreshLists(ctx context.Context, cl *client, gr schema.GroupResource) error {
+// refreshLists reads the lists of gr again that are stored for cl, so that they have what cl has just written: all,
+// or those that no watch keeps current.
+func (c *Cache) refreshLists(ctx context.Context, cl *client, gr schema.GroupResource, all bool) error {
 	lists, err := c.candidates(cl.id, func(m selMeta) bool {
-		return !m.Selector.Get && m.stored() && m.Selector.gvr().GroupResource() == gr
+		if m.Selector.Get || !m.stored() || m.Selector.gvr().GroupResource() != gr {
+			return false
+		}
+		if all {
+			return true
+		}
+		_, live, err := c.state(cl.id, m.Selector)
+		return err != nil || !live
 	})
 	if err != nil {
 		return err
 	}
-	// Also if the client leaves meanwhile: the write is done.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), c.cfg.UpstreamTimeout/2)
-	defer cancel()
 	errs := make([]error, len(lists))
 	var wg sync.WaitGroup
 	for i, m := range lists { // at once: a long one is not to take the time of the others
-		wg.Go(func() {
-			own := *cl // its standing may change
-			obj, err := c.fetch(ctx, &own, m.Selector, m.Selector.query(), false)
-			if err == nil {
-				err = c.storeRead(cl.id, m.Selector, obj, m.RV)
-			}
-			errs[i] = err
-		})
+		wg.Go(func() { errs[i] = c.readAgain(ctx, cl, m.Selector, m.RV) })
 	}
 	wg.Wait()
 	return errors.Join(errs...)
+}
+
+// readAgain reads and stores sel, whose set is current at base, after a write of cl.
+func (c *Cache) readAgain(ctx context.Context, cl *client, sel selector, base uint64) error {
+	// Also if the client leaves meanwhile: the write is done.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), c.cfg.UpstreamTimeout/2)
+	defer cancel()
+	own := *cl // its standing may change
+	obj, err := c.fetch(ctx, &own, sel, sel.query(), false)
+	if err != nil {
+		return err
+	}
+	return c.storeRead(cl.id, sel, obj, base)
+}
+
+// noteDeleted notes that cl has deleted the object of sel, which its stored lists may still have. It may also have
+// only begun to, as with finalizers: then the object is read again. An error is of the answer.
+func (c *Cache) noteDeleted(resp *http.Response, cl *client, sel selector) error {
+	answer, rerr := answeredObject(resp)
+	uid, gone := deletion(answer)
+	done, err := c.noteGone(string(cl.id), sel, uid, rerr == nil && gone)
+	err = errors.Join(err, c.cfg.Store.dropMissingLists(string(cl.id), sel))
+	if rerr != nil {
+		return rerr
+	}
+	if err == nil && !done {
+		if err = c.readAgain(resp.Request.Context(), cl, sel, 0); missing(sel, err) {
+			err = nil // noted
+		}
+	}
+	if err != nil {
+		c.cfg.Logf("cache: %s of %s, deleted: %v", sel.path(), cl.id, err)
+	}
+	return nil
+}
+
+// noteDeletedBefore notes that cl wanted to delete the object of sel, and there was none. An error is of the answer.
+func (c *Cache) noteDeletedBefore(resp *http.Response, cl *client, sel selector) error {
+	answer, err := answeredObject(resp)
+	if err != nil {
+		return err
+	}
+	st, ok := answer.(*metav1.Status)
+	if !ok || !missing(sel, apierrors.FromObject(st)) {
+		return nil
+	}
+	if d := deleteOf(resp.Request); d.since > 0 {
+		err = c.cfg.Store.markMissing(string(cl.id), sel, d.since, true, c.usedNow())
+	} else {
+		err = c.cfg.Store.dropFound(string(cl.id), sel.key())
+	}
+	if err != nil {
+		c.cfg.Logf("cache: %s of %s, deleted before: %v", sel.path(), cl.id, err)
+	}
+	return nil
+}
+
+// deletion returns what a delete's answer tells: the UID of the object, "" if it does not say, and whether the object
+// is gone. Otherwise the delete has only begun.
+func deletion(answer runtime.Object) (uid types.UID, gone bool) {
+	if s, ok := answer.(*metav1.Status); ok {
+		if s.Details != nil {
+			uid = s.Details.UID
+		}
+		return uid, true
+	}
+	acc, err := meta.Accessor(answer)
+	if err != nil {
+		return "", true
+	}
+	grace := acc.GetDeletionGracePeriodSeconds() // 0 for a pod that goes at once
+	return acc.GetUID(), acc.GetDeletionTimestamp() == nil || (grace != nil && *grace == 0 && len(acc.GetFinalizers()) == 0)
+}
+
+// noteGone drops id's get of the object of sel with uid, after a delete, and if it is gone, marks that for the copies in
+// other sets. It is not done if copies are left that may be of another object, as with no uid.
+func (c *Cache) noteGone(id string, sel selector, uid types.UID, gone bool) (done bool, err error) {
+	if !gone { // and so it exists
+		if err := c.cfg.Store.dropMark(id, sel); err != nil {
+			return false, err
+		}
+	}
+	own, err := c.cfg.Store.object(id, sel.key(), objectKey(sel.Namespace, sel.Name))
+	if err != nil {
+		return false, err
+	}
+	if own != nil {
+		if uid != "" && uidOf(own) != uid {
+			return false, nil
+		}
+		if err := c.cfg.Store.dropFound(id, sel.key()); err != nil {
+			return false, err
+		}
+	}
+	rv, data, err := c.cfg.Store.storedCopy(id, sel)
+	if err != nil || data == nil {
+		return err == nil, err
+	}
+	if !gone || uid == "" || uidOf(data) != uid {
+		return false, nil
+	}
+	return true, c.cfg.Store.markMissing(id, sel, rv, true, c.usedNow())
+}
+
+// uidOf is the UID of a stored object.
+func uidOf(data []byte) types.UID {
+	if obj, err := decode(data); err == nil {
+		if acc, err := meta.Accessor(obj); err == nil {
+			return acc.GetUID()
+		}
+	}
+	return ""
+}
+
+// noteDeletedAll drops cl's stored gets of what a delete of the collection sel has deleted. That the API is not served
+// is wrong then too. An error is of the answer.
+func (c *Cache) noteDeletedAll(resp *http.Response, cl *client, sel selector) error {
+	answer, err := answeredObject(resp)
+	if err != nil {
+		return err
+	}
+	told := map[string]bool{} // some apiservers only say that it is done
+	if items, _, err := listItems(answer); err == nil {
+		for _, it := range items {
+			if acc, err := meta.Accessor(it); err == nil {
+				told[objectKey(cmp.Or(acc.GetNamespace(), sel.Namespace), acc.GetName())] = true
+			}
+		}
+	}
+	of := request{namespace: sel.Namespace, labels: labels.Everything(), fields: fields.Everything()}
+	opts, err := listOptions(resp.Request.URL.Query())
+	if err == nil && opts.LabelSelector != nil {
+		of.labels = opts.LabelSelector
+	}
+	if err == nil && opts.FieldSelector != nil && !slices.ContainsFunc(opts.FieldSelector.Requirements(),
+		func(f fields.Requirement) bool { return !selectable(sel.gvr(), f.Field) }) {
+		of.fields = opts.FieldSelector
+	}
+	err = c.cfg.Store.dropOf(string(cl.id), func(b *bolt.Bucket, m selMeta) bool {
+		if m.Missing || !m.Selector.Get {
+			return m.Missing && !m.Selector.Get
+		}
+		key, data := b.Bucket(bucketObjects).Cursor().First()
+		obj, err := decode(data)
+		return told[string(key)] || err != nil || matches(obj, &of)
+	}, sel.getPrefix(), sel.listPrefix())
+	if err != nil {
+		c.cfg.Logf("cache: %s of %s, deleted: %v", sel.path(), cl.id, err)
+	}
+	return nil
 }
 
 // noteCreated keeps an object that its client looked for in vain and then created: when it starts
@@ -110,11 +277,17 @@ func (c *Cache) noteCreated(resp *http.Response, cl *client, sel selector) error
 	return rerr
 }
 
-// answeredObject returns the object in resp, nil if there is none, and leaves resp to be read again.
-func answeredObject(resp *http.Response) (runtime.Object, error) {
+// readAnswer returns the body of resp, and leaves it to be read again.
+func readAnswer(resp *http.Response) ([]byte, error) {
 	data, err := io.ReadAll(resp.Body)
 	resp.Body.Close()
 	resp.Body = io.NopCloser(bytes.NewReader(data))
+	return data, err
+}
+
+// answeredObject returns the object in resp, nil if there is none, and leaves resp to be read again.
+func answeredObject(resp *http.Response) (runtime.Object, error) {
+	data, err := readAnswer(resp)
 	if err != nil {
 		return nil, err
 	}
@@ -156,6 +329,10 @@ func (c *Cache) renewed(ctx context.Context, u storedSelection) bool {
 		cl = &client{id: u.id, standing: accepted}
 	} else if cl = c.credential(u.id); cl == nil || !(u.sel.Get || u.missing) {
 		return false
+	}
+	if u.missing && u.deleted {
+		rv, _, err := c.cfg.Store.storedCopy(string(u.id), u.sel)
+		return err != nil || rv > 0 // as long as there is a copy that it hides
 	}
 	obj, err := c.fetch(ctx, cl, u.sel, u.sel.query(), true)
 	if u.missing && missing(u.sel, err) {

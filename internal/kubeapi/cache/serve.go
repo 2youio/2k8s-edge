@@ -33,13 +33,13 @@ func (c *Cache) serveRead(w http.ResponseWriter, r *http.Request, cl *client, re
 	if covered && present.rv.Load() == 0 {
 		present.consistent(q)
 	}
-	var base uint64
+	var before selMeta
 	if q.Get("resourceVersion") == "" {
 		m, err := c.cfg.Store.meta(string(cl.id), sel.key())
 		if err != nil {
 			c.cfg.Logf("cache: reading %s of %s: %v", sel.path(), cl.id, err)
 		}
-		base = m.RV
+		before = m
 	}
 	req.flight = c.local.begin(sel)
 	defer c.local.end(req.flight)
@@ -50,7 +50,9 @@ func (c *Cache) serveRead(w http.ResponseWriter, r *http.Request, cl *client, re
 		}
 	} else {
 		if err == nil {
-			_ = c.storeRead(cl.id, sel, answer, base) // the answer is good without
+			if before.Missing || !c.outdatedGet(cl.id, sel, answer) {
+				_ = c.storeRead(cl.id, sel, answer, before.RV) // the answer is good without
+			}
 			if covered && q.Get("resourceVersion") == "" {
 				present.listed(answer)
 			}
@@ -68,6 +70,17 @@ func (c *Cache) serveRead(w http.ResponseWriter, r *http.Request, cl *client, re
 	if err != nil {
 		writeStatus(w, r, err)
 	}
+}
+
+// outdatedGet reports whether obj, the answer to the get sel, is older than a mark that the object is gone: one made
+// meanwhile, or if the get may be answered from an older state.
+func (c *Cache) outdatedGet(id Identity, sel selector, obj runtime.Object) bool {
+	if !sel.Get {
+		return false
+	}
+	m, err := c.cfg.Store.meta(string(id), sel.key())
+	rv, rerr := objectRV(obj)
+	return err == nil && rerr == nil && m.Missing && rv <= m.Since
 }
 
 // storedAnswer answers a read from the store.
@@ -208,19 +221,27 @@ func (c *Cache) storedGet(req *request) (runtime.Object, error) {
 }
 
 // storedObject is the object of a get as the apiserver sent it, from the newest stored selection
-// that can tell: one holding it, or one that would hold it if it existed (404). Without one, a
-// get that found no object can, which has no resourceVersion and so comes last.
+// that can tell: one holding it, or one that would hold it if it existed (404). A get that found
+// no object can if there is none, or if the one that is stored is older.
 func (c *Cache) storedObject(id Identity, get selector) (runtime.Object, error) {
 	key, gvr := get.key(), get.gvr()
 	byName := request{gvr: gvr, namespace: get.Namespace, labels: labels.Everything(),
 		fields: fields.OneTermEqualSelector("metadata.name", get.Name)}
+	object := get
+	object.Subresource = ""
+	markKey := object.key()
+	var mark selMeta
 	cands, err := c.candidates(id, func(m selMeta) bool {
 		s := m.Selector
+		if m.Missing && s.key() == markKey {
+			mark = m
+		}
 		return s.key() == key || (!s.Get && !m.Missing && s.gvr() == gvr && (s.Namespace == "" || s.Namespace == get.Namespace))
 	})
 	if err != nil {
 		return nil, err
 	}
+	notFound := apierrors.NewNotFound(gvr.GroupResource(), get.Name)
 	exists := false
 	for _, m := range cands {
 		data, err := c.cfg.Store.object(string(id), m.Selector.key(), objectKey(get.Namespace, get.Name))
@@ -228,6 +249,9 @@ func (c *Cache) storedObject(id Identity, get selector) (runtime.Object, error) 
 			return nil, err
 		}
 		if data != nil {
+			if mark.hides(data) {
+				return nil, notFound
+			}
 			obj, err := decode(data)
 			if err == nil && get.Subresource != "" && m.Selector.key() != key && !hasStatus(obj) {
 				exists = true // but the apiserver may have no such path
@@ -236,7 +260,7 @@ func (c *Cache) storedObject(id Identity, get selector) (runtime.Object, error) 
 			return obj, err
 		}
 		if !exists && (m.Missing || covers(m, &byName)) {
-			return nil, apierrors.NewNotFound(gvr.GroupResource(), get.Name)
+			return nil, notFound
 		}
 	}
 	return nil, c.unavailable()

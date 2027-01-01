@@ -209,11 +209,10 @@ func missing(sel selector, err error) bool {
 	return d != nil && d.Name == sel.Name && d.Group == sel.Group && d.Kind == sel.Resource
 }
 
-// refusedRead drops what is stored for sel, and ends its watches, when the
-// apiserver's err says that id may not read it any more, or the object is gone.
-// It keeps that the object is missing if recent: the answer was not from an older state. It keeps
-// too that there is no such API, unless there is a set of it.
-func (c *Cache) refusedRead(id Identity, sel selector, recent bool, cause error) {
+// refusedRead drops what is stored for sel, and ends its watches, when cause says that id may not read it any more, or
+// that the object is gone. It keeps the latter if recent, as the answer is not from an older state then, with since as
+// selMeta.Since. It keeps too that there is no such API, unless there is a set of it.
+func (c *Cache) refusedRead(id Identity, sel selector, recent bool, since uint64, cause error) {
 	gone := missing(sel, cause)
 	if !apierrors.IsForbidden(cause) && !gone && !(sel.Get && apierrors.IsNotFound(cause)) {
 		return
@@ -221,7 +220,7 @@ func (c *Cache) refusedRead(id Identity, sel selector, recent bool, cause error)
 	err := func() error {
 		switch {
 		case gone && (recent || !sel.Get):
-			return c.cfg.Store.markMissing(string(id), sel, c.usedNow())
+			return c.cfg.Store.markMissing(string(id), sel, since, false, c.usedNow())
 		case gone:
 			return c.cfg.Store.dropFound(string(id), sel.key())
 		case sel.Get:
@@ -293,9 +292,17 @@ func (c *Cache) fetchOf(ctx context.Context, f *flight, cl *client, sel selector
 }
 
 func (c *Cache) fetched(ctx context.Context, cl *client, sel selector, q url.Values, background bool) (runtime.Object, error) {
+	recent := q.Get("resourceVersion") == ""
+	var since uint64
+	if sel.Get && sel.Subresource == "" && recent { // before the request: what is stored meanwhile may be later than the answer
+		var err error
+		if since, _, err = c.cfg.Store.storedCopy(string(cl.id), sel); err != nil {
+			c.cfg.Logf("cache: %s of %s: %v", sel.path(), cl.id, err) // the answer is good without
+		}
+	}
 	resp, err := c.upstream(ctx, cl, sel, q, background)
 	if err != nil {
-		c.refusedRead(cl.id, sel, q.Get("resourceVersion") == "", err)
+		c.refusedRead(cl.id, sel, recent, since, err)
 		return nil, err
 	}
 	defer resp.Body.Close()
