@@ -69,6 +69,44 @@ with the label or annotation `edge.2you.io/autonomy: "false"`. With `autonomySec
 `edge.2you.io/autonomy-seconds=300` on the node, the hub leaves ordinary pods alone and all tests pass: Kubernetes then evicts
 them after 5 minutes offline, as anywhere.
 
+## Kubernetes' other tests
+
+The suite has many more tests than those marked `[Conformance]`. These are the others of four groups, all passed but for listed exceptions:
+
+| Profile | Kubernetes | Passed | Failed | Failed, excepted | Left out by the test itself |
+|---|---|---|---|---|---|
+| `apps` | 1.34.11 | 56 | 0 | 0 | 3 |
+| `network` | 1.34.11 | 75 | 0 | 2 | 9 |
+| `node` | 1.34.11 | 157 | 0 | 11 | 10 |
+| `storage` | 1.34.11 | 266 | 0 | 0 | 889 |
+| `apps` | 1.37.0 | 61 | 0 | 0 | 0 |
+| `network` | 1.37.0 | 80 | 0 | 2 | 9 |
+| `node` | 1.37.0 | 343 | 0 | 8 | 5 |
+| `storage` | 1.37.0 | 306 | 0 | 0 | 12 |
+
+On 2027-01-02, with a build of `main` and its defaults, on a test cluster as above.
+
+**Failed, and why:**
+
+- Up to five tests of a pod's `generation`, as [above](#why-tests-fail).
+- Seven tests that call the kubelet at port 10250. The kubelets of edge nodes listen at 10450, so that the core's way to them
+  [needs one rule for all](requirements.md). A client that takes the port from the Node, as the apiserver does, is not affected:
+  > Proxy version v1 should proxy logs on node with explicit kubelet port using proxy subresource<br>
+  > Pods Extended Delete Grace Period should be submitted and removed<br>
+  > PreStop graceful pod terminated should wait until preStop hook completes the process<br>
+  > KubeletFineGrainedAuthz, three tests of `/healthz`<br>
+  > kubelet Clean up pods on node kubelet should be able to delete 10 pods per node in 1m0s
+- One test that reads from a pod on the host's network through the apiserver's proxy. Behind NAT the core has no way to the node's own address:
+  > DNS HostNetwork should resolve DNS of partial qualified names for services on hostNetwork pods with dnsPolicy: ClusterFirstWithHostNet
+
+Those that failed in 1.37 passed on the core node of the same cluster.
+
+In `node`, two test pods of each run were on the control plane node, where their test had bound them.
+
+**Not run:** tests of Windows, clouds, IPv6, NetworkPolicy, load balancers, SELinux and others that this test cluster has nothing for, those that must run
+alone, and in `storage` the slow ones. The rules are in [sigs.go](../tests/conformance/sigs.go). Tests may also leave themselves out: most of those of
+`storage` in 1.34 are combinations that a volume driver does not support.
+
 ## Results by group
 
 With the defaults.

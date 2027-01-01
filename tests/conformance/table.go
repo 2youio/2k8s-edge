@@ -12,6 +12,21 @@ import (
 // table lists every test of the runs, by SIG, with a column for each Kubernetes version. It is the
 // second half of docs/conformance.md.
 func table(runs []*run, all []exception) string {
+	var ofSIGs, rest []*run
+	for _, r := range runs {
+		if len(r.Rules) > 0 {
+			ofSIGs = append(ofSIGs, r)
+		} else {
+			rest = append(rest, r)
+		}
+	}
+	if len(ofSIGs) > 0 {
+		out := sigTable(ofSIGs, all)
+		if len(rest) > 0 {
+			out += "\n" + table(rest, all)
+		}
+		return out
+	}
 	versions := map[string]bool{}
 	cells := map[string]map[string]string{} // by name without tags, as the versions tag them differently
 	total := map[string]map[string]int{}    // by SIG and version

@@ -35,8 +35,20 @@ tell its namespaces from the run's.
 | `conformance` | 395, all but serial | 2 | 8 | 3 h |
 | `serial` | 29, evicts pods and fills nodes: needs `-allow-disruptive` | 2 | 1 | 3 h |
 
-The workflow `conformance` runs the last two on clusters of `tests/cluster/run.sh --keep --with conformance`; it is
-started by hand before a release, and by the tag of a release, which then gets the results as a file.
+Kubernetes has many more e2e tests in the same image. These profiles run those of a SIG that are not conformance tests:
+
+| Profile | Tests in 1.34 | in 1.37 | Time limit |
+|---|---|---|---|
+| `apps` | 59 | 61 | 1 h |
+| `network` | 86 | 91 | 2 h |
+| `node` | 178 | 356 | 2 h |
+| `storage` | 1155 | 318 | 3 h |
+
+They need two nodes and run eight tests at a time. Rules in [sigs.go](sigs.go) leave out what needs a cloud, ssh, a feature that is off by default, a driver, a program or a setting that
+the cluster lacks, or an image that is no longer there, and what must run alone. The report has how many tests each rule left out, and the reasons of tests that left themselves out.
+
+The workflow `conformance` runs `conformance` and `serial` on clusters of `tests/cluster/run.sh --keep --with conformance`; it is
+started by hand before a release, and by the tag of a release, which then gets the results as a file. By hand it takes other profiles too.
 
 On runners of GitHub Actions `conformance` and `serial` took 18 minutes each; `-limit` and `-procs` change the limits. Pulling the
 images and the clean-up come on top.
@@ -93,7 +105,7 @@ see whether a failure comes from it.
 
 ### How long pods stay on a lost node
 
-By default pods stay on an edge node for as long as it is offline. For that the hub changes each pod once, and six tests find
+By default pods stay on an edge node for as long as it is offline. For that the hub changes each pod once, and six conformance tests and some of the profile `node` find
 its `generation` one too high: exceptions. With `edge.2you.io/autonomy-seconds=300` on the nodes, Kubernetes' own
 limit, the hub changes nothing and these tests must pass. The workflow runs the profile `conformance` both ways.
 

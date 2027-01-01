@@ -2,7 +2,9 @@ package main
 
 import (
 	"fmt"
+	"maps"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -16,6 +18,8 @@ type profile struct {
 	minNodes    int
 	disruptive  bool
 	images      []image
+	// rules leave tests out, and are in skip: only the profiles of a SIG have them.
+	rules []rule
 }
 
 var profiles = map[string]profile{
@@ -36,6 +40,8 @@ func profileOf(name string) (profile, error) {
 	p.name = name
 	return p, nil
 }
+
+func profileNames() string { return strings.Join(slices.Sorted(maps.Keys(profiles)), ", ") }
 
 const serialTests = `\[Serial\]|\[Disruptive\]`
 
@@ -103,7 +109,7 @@ var quickTests = []string{
 }
 
 // image is a test image and the size of its amd64 layers, compressed. The tags are those of
-// v1.34.13; another patch release may have others.
+// v1.34.13; another patch release may have others. Images that only later versions use are in the lists too.
 type image struct {
 	name string
 	mb   float64
@@ -128,6 +134,21 @@ var (
 	sampleAPIServer = image{testImages + "sample-apiserver:1.29.2", 39.7}
 	etcd            = image{"registry.k8s.io/etcd:3.6.4-0", 74.3}
 	nonewprivs      = image{testImages + "nonewprivs:1.3", 3.3}
+	nonroot         = image{testImages + "nonroot:1.4", 17.7}
+	dnsTesting      = image{testImages + "glibc-dns-testing:2.1.1", 76.1} // later versions have it instead of jessie
+	conntrackReset  = image{testImages + "regression-issue-74839:1.2", 18.6}
+	iptables        = image{"registry.k8s.io/build-image/distroless-iptables:v0.9.6", 12.7}
+	cockroachInit   = image{"cockroachdb/cockroach-k8s-init:0.2", 77.7} // not in 1.34, as the next one
+	cockroach       = image{"cockroachdb/cockroach:latest-v24.1", 174.9}
+	csiHostpath     = []image{
+		{"registry.k8s.io/sig-storage/csi-attacher:v4.8.0", 32.2},
+		{"registry.k8s.io/sig-storage/csi-node-driver-registrar:v2.13.0", 14.8},
+		{"registry.k8s.io/sig-storage/csi-provisioner:v5.1.0", 32.2},
+		{"registry.k8s.io/sig-storage/csi-resizer:v1.13.1", 32.4},
+		{"registry.k8s.io/sig-storage/csi-snapshotter:v8.3.0", 33.7},
+		{"registry.k8s.io/sig-storage/hostpathplugin:v1.16.1", 20.3},
+		{"registry.k8s.io/sig-storage/livenessprobe:v2.15.0", 15},
+	}
 )
 
 func (p profile) imageList() string {
@@ -156,6 +177,9 @@ func (p profile) unexpected(used []string) []string {
 	}
 	var out []string
 	for _, u := range used {
+		if strings.HasPrefix(u, "localhost:") {
+			continue // from a registry that a test runs
+		}
 		if !known[repo(u)] {
 			out = append(out, u)
 		}

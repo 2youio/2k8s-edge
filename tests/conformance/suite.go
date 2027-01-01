@@ -62,10 +62,11 @@ func (c *cluster) setUp(ctx context.Context, id string, limit time.Duration) (*c
 }
 
 // suiteArgs are the arguments of e2e.test. It waits for nodes to be ready before the tests and
-// in some: the nodes that are not under test must not hold it up, now or later.
+// in some: the nodes that are not under test must not hold it up, now or later. Tests that need
+// several nodes leave themselves out unless they are told the number.
 func suiteArgs(p *target.Plan, extra []string) string {
 	return strings.Join(append([]string{"--non-blocking-taints=" + target.KeyRun,
-		"--allowed-not-ready-nodes=" + strconv.Itoa(len(p.Others))}, extra...), " ")
+		"--allowed-not-ready-nodes=" + strconv.Itoa(len(p.Others)), "--num-nodes=" + strconv.Itoa(len(p.Targets))}, extra...), " ")
 }
 
 func suiteManifest(id string, p *target.Plan, o options, suiteImage string) *corev1.Pod {

@@ -1,10 +1,11 @@
-# Conformance tests that may fail on 2k8s-edge nodes. They run all the same: one that passes is
+# Tests that may fail on 2k8s-edge nodes. They run all the same: one that passes is
 # reported, to be removed here. An exception holds only when its condition does:
+#   always                  on all 2k8s-edge nodes
 #   autonomy                pods may stay on the nodes for more than 300 s of an outage, or without a limit
 #   core-cannot-reach-pods  the run was started with -core-reaches-pods=no
-# Names are those of Kubernetes 1.34, or of "since" for later tests; of their tags only the SIG counts. The decisions are in openspec/reference/2k8s-edge.
-# Those of autonomy are seen in the full runs, see docs/conformance.md. The others are from reading the tests: CI runs with
-# -core-reaches-pods yes.
+# Names are those of Kubernetes 1.34, or of "since" for later tests, and "until" is the last version that needs it; of their tags only the SIG counts. The decisions are in openspec/reference/2k8s-edge.
+# Those of core-cannot-reach-pods are from reading the tests, as CI runs with
+# -core-reaches-pods yes. The others are seen in runs, see docs/conformance.md.
 
 - when: autonomy
   decision: D7
@@ -72,3 +73,46 @@
     - '[sig-network] Proxy version v1 A set of valid responses are returned for both pod and service ProxyWithPath [Conformance]'
     - '[sig-network] Proxy version v1 should proxy through a service and a pod [Conformance]'
     - '[sig-node] PreStop should call prestop when killing a pod [Conformance]'
+
+- when: autonomy
+  decision: D7
+  reason: >-
+    The test expects a certain metadata.generation and finds one more: 2k8s-hub lengthens the tolerations of a pod once it is bound to an edge node, so that an outage does not evict it, and the apiserver counts that change.
+  tests:
+    - '[sig-node] Pods Extended (pod generation) Pod Generation pod observedGeneration field set in pod conditions'
+
+- when: autonomy
+  until: "1.35" # from 1.36 on the next one checks it
+  decision: D7
+  reason: >-
+    The test expects a certain metadata.generation and finds one more: 2k8s-hub lengthens the tolerations of a pod once it is bound to an edge node, so that an outage does not evict it, and the apiserver counts that change.
+  tests:
+    - '[sig-node] Pods Extended (pod generation) Pod Generation pod rejected by kubelet should have updated generation and observedGeneration'
+
+- when: autonomy
+  since: "1.36"
+  decision: D7
+  reason: >-
+    The test expects a certain metadata.generation and finds one more: 2k8s-hub lengthens the tolerations of a pod once it is bound to an edge node, so that an outage does not evict it, and the apiserver counts that change.
+  tests:
+    - '[sig-node] PodRejectionStatus Kubelet should reject pod when the node didn''t have enough resource'
+
+- when: always
+  decision: D4
+  reason: >-
+    The test calls the kubelet at port 10250, whatever the Node says. The kubelets of edge nodes listen at 10450.
+  tests:
+    - '[sig-network] Proxy version v1 should proxy logs on node with explicit kubelet port using proxy subresource'
+    - '[sig-node] Pods Extended Delete Grace Period should be submitted and removed'
+    - '[sig-node] PreStop graceful pod terminated should wait until preStop hook completes the process'
+    - '[sig-node] [FeatureGate:KubeletFineGrainedAuthz] when calling kubelet API check /healthz enpoint is accessible via nodes/healthz RBAC'
+    - '[sig-node] [FeatureGate:KubeletFineGrainedAuthz] when calling kubelet API check /healthz enpoint is accessible via nodes/proxy RBAC'
+    - '[sig-node] [FeatureGate:KubeletFineGrainedAuthz] when calling kubelet API check /healthz enpoint is not accessible via nodes/configz RBAC'
+    - '[sig-node] kubelet Clean up pods on node kubelet should be able to delete 10 pods per node in 1m0s.'
+
+- when: always
+  decision: D17
+  reason: >-
+    The test reads its result from a pod on the host's network through the apiserver's proxy, which opens a connection to the node's address. Behind NAT nothing routes there.
+  tests:
+    - '[sig-network] DNS HostNetwork should resolve DNS of partial qualified names for services on hostNetwork pods with dnsPolicy: ClusterFirstWithHostNet [LinuxOnly]'

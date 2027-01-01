@@ -112,7 +112,7 @@ func parseRun(argv []string, stderr io.Writer) (options, error) {
 	f.StringVar((*string)(&o.target), "target", string(target.Edge), "nodes to test: 2k8s-edge, kubeedge or core")
 	f.Var(&o.nodes, "nodes", "only these nodes of the target kind")
 	f.StringVar(&o.site, "site", "", "only edge nodes of this site")
-	f.StringVar(&name, "profile", "quick", "quick, conformance or serial")
+	f.StringVar(&name, "profile", "quick", profileNames())
 	f.BoolVar(&o.allowDisruptive, "allow-disruptive", false, "needed for the profile serial: it evicts pods and fills nodes")
 	f.StringVar(&o.siteLocal, "site-local", "as-is", "site-local endpoints on the 2k8s-edge nodes during the run: as-is, on or off")
 	f.StringVar(&o.coreReachesPods, "core-reaches-pods", "", "yes or no: can core nodes open connections to pod addresses on the target nodes; required for 2k8s-edge")
@@ -238,7 +238,7 @@ func cleanUpCommand(argv []string, signals <-chan os.Signal, stderr io.Writer) e
 func imagesCommand(argv []string, stdout, stderr io.Writer) error {
 	f := flag.NewFlagSet("images", flag.ContinueOnError)
 	f.SetOutput(stderr)
-	name := f.String("profile", "conformance", "quick, conformance or serial")
+	name := f.String("profile", "conformance", profileNames())
 	if err := f.Parse(argv); err != nil {
 		return err
 	}

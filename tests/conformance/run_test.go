@@ -731,8 +731,8 @@ func TestUndoFails(t *testing.T) {
 }
 
 func TestSuiteArgs(t *testing.T) {
-	got := suiteArgs(&target.Plan{Others: make([]corev1.Node, 2)}, []string{"--dns-domain=example.org"})
-	if got != "--non-blocking-taints=conformance.2you.io/run --allowed-not-ready-nodes=2 --dns-domain=example.org" {
+	got := suiteArgs(&target.Plan{Targets: make([]corev1.Node, 3), Others: make([]corev1.Node, 2)}, []string{"--dns-domain=example.org"})
+	if got != "--non-blocking-taints=conformance.2you.io/run --allowed-not-ready-nodes=2 --num-nodes=3 --dns-domain=example.org" {
 		t.Errorf("got %s", got)
 	}
 }

@@ -252,6 +252,9 @@ func TestNamesAreInTheSuites(t *testing.T) {
 		}
 		for _, e := range exceptions(t) {
 			for _, name := range e.Tests {
+				if !strings.Contains(name, "[Conformance]") {
+					continue // see TestSIGs
+				}
 				if there := full[untagged(name)] != ""; there != e.expected(v) {
 					t.Errorf("%s: %t that it has the test %s", v, there, name)
 				}
@@ -309,6 +312,9 @@ func TestProfiles(t *testing.T) {
 	}
 	chosen := map[string]func(string) bool{}
 	for name, p := range profiles {
+		if len(p.rules) > 0 {
+			continue // see TestSIGs
+		}
 		f, err := selector(p.focus, p.skip)
 		if err != nil {
 			t.Fatal(err)
@@ -466,8 +472,23 @@ func TestCommands(t *testing.T) {
 }
 
 func TestUnexpectedImages(t *testing.T) {
-	got := profiles["quick"].unexpected([]string{testImages + "agnhost:9", "registry.k8s.io/pause:1", "localhost:5000/x"})
-	if !slices.Equal(got, []string{"localhost:5000/x"}) {
+	got := profiles["quick"].unexpected([]string{testImages + "agnhost:9", "registry.k8s.io/pause:1", "localhost:5000/x", "example.org:5000/x"})
+	if !slices.Equal(got, []string{"example.org:5000/x"}) {
 		t.Errorf("got %v", got)
+	}
+}
+
+func TestExceptionsOfVersions(t *testing.T) {
+	e := exception{When: whenAlways, Since: "1.35", Until: "1.36"}
+	e.Tests = []string{"[sig-x] a"}
+	for v, want := range map[string]bool{"v1.34.11": false, "v1.35.0": true, "v1.36.9": true, "v1.37.0": false} {
+		if e.expected(v) != want {
+			t.Errorf("%s: %t", v, !want)
+		}
+		r := &run{meta: edgeRun(false), results: map[string]results.Result{"[sig-x] a": {Status: results.Passed}}, chosen: func(string) bool { return true }}
+		r.Kubernetes = v
+		if got := len(judge(r, []exception{e}).unneeded) == 1; got != want {
+			t.Errorf("%s: %t that a test which passed no longer needs its exception", v, got)
+		}
 	}
 }

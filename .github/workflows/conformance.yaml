@@ -9,7 +9,7 @@ on:
         description: Kubernetes versions, a JSON list
         default: '["1.37", "1.34"]'
       profiles:
-        description: Profiles, a JSON list
+        description: Profiles, a JSON list; also apps, network, node and storage
         default: '["conformance", "serial"]'
       autonomy:
         description: Seconds that pods stay on a lost node, a JSON list; "" is the default, without a limit

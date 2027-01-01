@@ -28,6 +28,7 @@ type meta struct {
 	Site       string      `json:"site,omitempty"`
 	Nodes      []string    `json:"nodes"`
 	Profile    string      `json:"profile"`
+	Rules      []rule      `json:"rules,omitempty"`
 	Focus      string      `json:"focus"`
 	Skip       string      `json:"skip,omitempty"`
 	SiteLocal  bool        `json:"siteLocal"`
@@ -144,7 +145,7 @@ func (c *cluster) prepare(ctx context.Context, o options) (*meta, *target.Plan, 
 		return nil, nil, err
 	}
 	m := &meta{ID: target.NewID(false), Cluster: string(system.UID), Kubernetes: version, Image: o.suiteImage, Target: o.target,
-		Site: p.InSite, Nodes: p.TargetNames(), Profile: o.profile.name, Focus: o.profile.focus, Skip: o.profile.skip,
+		Site: p.InSite, Nodes: p.TargetNames(), Profile: o.profile.name, Focus: o.profile.focus, Skip: o.profile.skip, Rules: o.profile.rules,
 		SiteLocal: p.Filtered, AutonomySeconds: p.AutonomySeconds, CoreReachesPods: o.coreReachesPods, Started: time.Now().UTC(), Notes: append(p.Notes, at...)}
 	if m.Image == "" {
 		m.Image = suiteRepository + ":" + version
