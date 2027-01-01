@@ -74,7 +74,7 @@ wait_for 60 calico_ready
 wait_for 60 in_cluster
 
 step "an outage"
-cut_link
+"$here/link.sh" cut
 wait_for 180 offline_web
 wait_for 60 in_cluster
 
@@ -96,7 +96,7 @@ connected() {
     wait_for 120 get_web
 }
 step "reconnect"
-docker unpause "$gateway" >/dev/null
+"$here/link.sh" restore
 connected
 [ "$(pod_uids test)" = "$uids" ] || fail "the outage replaced pods: $uids became $(pod_uids test)"
 forgotten() { ! node_has gone-later && node_has eth0; }

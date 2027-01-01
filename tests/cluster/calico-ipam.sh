@@ -48,13 +48,12 @@ new_sandboxes() {
 rolled_out() { for n in 1 2 3 4; do kubectl rollout status "daemonset/ipam-$n" --timeout=180s; done; }
 # start_outage waits until the nodes have noticed it.
 start_outage() {
-    cut_link
-    wait_for 60 on_edge2 tunnel_down
+    "$here/link.sh" cut || fail "the nodes have not noticed the outage" # in "until caught" set -e does not hold
     sleep 5 # until then a request waits for another tunnel
 }
 # end_outage <node> waits until the node is back.
 end_outage() {
-    docker unpause "$gateway" >/dev/null
+    "$here/link.sh" restore
     online "$1"
 }
 # not_delivered <text>: the Node of edge-2 names what was not, and cleared takes it off.
@@ -129,7 +128,7 @@ wait_for 300 freed
 on_edge2 given | grep -q " $gone\$" || fail "$gone does not run any more"
 
 step "reconnect"
-docker unpause "$gateway" >/dev/null
+"$here/link.sh" restore
 wait_for 180 kubectl wait --for=condition=EdgeConnected node/edge-1 node/edge-2 --timeout=5s
 wait_for 60 agrees "$here_pods"
 wait_for 90 on_edge2 agrees "$there_pods" # which has stopped the deleted pod by then

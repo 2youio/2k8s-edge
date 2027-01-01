@@ -60,7 +60,7 @@ expired() { ! openssl x509 -in "$work/node.crt" -noout -checkend 0; }
 ! expired || fail "the certificate has expired already"
 
 step "a token that the node sees first during an outage"
-cut_link
+"$here/link.sh" cut
 # status <token>: what the node's API answers to a read with it.
 status() {
     # shellcheck disable=SC2016 # expanded on the edge
@@ -86,7 +86,7 @@ connected() {
     wait_for 60 kubectl exec web -- true
     wait_for 60 get_web
 }
-docker unpause "$gateway" >/dev/null
+"$here/link.sh" restore
 connected
 kubectl rollout status deployment/leaves --timeout=180s
 sleep 10 # for an eviction that comes late
@@ -96,7 +96,7 @@ kubectl delete deployment/leaves --cascade=foreground --timeout=120s # the next 
 step "the kubelet's certificate expires during an outage"
 node_uid() { kubectl get node edge-1 -o 'jsonpath={.metadata.uid}'; }
 node_was=$(node_uid)
-cut_link
+"$here/link.sh" cut
 wait_for 60 accepts "$new"
 cat "$work/node.crt" "$work/node.key" | docker exec -i "$edge" sh -c 'cd /var/lib/kubelet/pki && umask 077 &&
     cat >kubelet-client-expires-soon.pem && ln -sfn kubelet-client-expires-soon.pem kubelet-client-current.pem'
@@ -104,7 +104,7 @@ keeps_containers 2k8s-kube-api.service kubelet.service
 wait_for 900 expired
 says_expired() { on_edge curl -sk "https://127.0.0.1:10550/healthz?verbose" | grep 'expired at'; }
 wait_for 30 says_expired
-docker unpause "$gateway" >/dev/null
+"$here/link.sh" restore
 if kubectl wait --for=condition=EdgeConnected node/edge-1 --timeout=60s; then
     fail "the node has a tunnel with an expired certificate"
 fi

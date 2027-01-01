@@ -28,6 +28,7 @@ while :; do
     shift
 done
 name=${CLUSTER_NAME:-2k8s-edge-test} # a name of its own keeps two runs on one host apart
+export CLUSTER_NAME="$name" # for link.sh
 edge_net=$name-edge
 edge=$name-edge
 image=2k8s-hub:$name
@@ -43,6 +44,8 @@ clean() {
     fi
     docker network rm "$edge_net" "$name-core" >/dev/null 2>&1 || :
 }
+# new_network <name> [<option>...]: with the MTU $DOCKER_MTU, for a host whose own is below Docker's 1500.
+new_network() { docker network create ${DOCKER_MTU:+--opt "com.docker.network.driver.mtu=$DOCKER_MTU"} "$@" >/dev/null; }
 if [ "$*" = clean ]; then
     clean
     exit
@@ -86,10 +89,20 @@ site_status() { [ "$(kubectl get site "$1" -o 'jsonpath={.status.nodes} {.status
 # address <node> is its InternalIP.
 address() { kubectl get node "$1" -o 'jsonpath={.status.addresses[?(@.type=="InternalIP")].address}'; }
 pod_range() { kubectl get node "$1" -o 'jsonpath={.spec.podCIDR}'; }
-# connect_pods <container> <node> <container> <node> does what a CNI that connects nodes does.
+# connect_pods <container> <node> <container> <node> does what a CNI that connects nodes does, also after a restart.
 connect_pods() {
-    docker exec "$1" ip route add "$(pod_range "$4")" via "$(address "$4")"
-    docker exec "$3" ip route add "$(pod_range "$2")" via "$(address "$2")"
+    route_to "$1" "$4"
+    route_to "$3" "$2"
+}
+route_to() { # <container> <other node>
+    # shellcheck disable=SC2016 # expanded on the host
+    docker exec -i "$1" sh -c 'cat >"/etc/systemd/system/$1.service" && systemctl enable --quiet --now "$1.service"' sh "route-to-$2" <<END
+[Service]
+Type=oneshot
+ExecStart=ip route replace $(pod_range "$2") via $(address "$2")
+[Install]
+WantedBy=multi-user.target
+END
 }
 # no_core_cidrs: kind's kube-controller-manager gives no podCIDRs from now on.
 no_core_cidrs() {
@@ -114,7 +127,7 @@ kind)
     labels=$(site_labels site-1)
     cores=$core # the control plane's nodes
     [ "$with" != hubs ] || cores="$core ${core}2 ${core}3"
-    core_net=kind # it makes this one itself
+    core_net=${KIND_EXPERIMENTAL_DOCKER_NETWORK:-kind} # kind makes it if it is not there
     ;;
 k3s)
     core=$name-k3s
@@ -168,13 +181,6 @@ online() {
     wait_for 180 kubectl wait --for=condition=EdgeConnected "node/$1" --timeout=5s
     wait_for 180 kubectl wait --for=condition=Ready "node/$1" --timeout=5s
 }
-# cut_link: what is sent vanishes, as on a broken link, and the node of edge-1 has noticed it.
-cut_link() {
-    docker pause "$gateway" >/dev/null
-    wait_for 120 tunnel_down # the ping's interval and its timeout are 90 s
-}
-tunnel_down() { on_edge curl -sk -m 5 "https://127.0.0.1:10550/healthz?verbose" | grep 'tunnel down'; }
-
 # ipam <network> Gateway|Subnet
 ipam() { docker network inspect -f "{{(index .IPAM.Config 0).$2}}" "$1"; }
 
@@ -256,7 +262,7 @@ go run ./hack/manifests $version "docker.io/library/$image"
 
 step "a $distribution cluster"
 clean
-[ "$distribution" = kind ] || docker network create "$core_net" >/dev/null
+[ "$distribution" = kind ] || new_network "$core_net"
 if [ "$distribution" = kind ]; then
     # Without kind's CNI, which stops when it cannot make a route to a node's InternalIP. The core
     # nodes get the config that it would have written.
@@ -350,7 +356,10 @@ spec: {}
 END
 
 step "a host that the core cannot reach"
-docker network create "$edge_net" >/dev/null
+new_network "$edge_net"
+edge_subnet=$(ipam "$edge_net" Subnet)
+docker network rm "$edge_net" >/dev/null # a network takes addresses by choice only in a subnet by choice
+new_network --subnet "$edge_subnet" "$edge_net"
 {
     printf 'events {}\nstream {\n'
     for port in 10443 10000 10002; do # the hub's, and those of KubeEdge's cloudcore
@@ -367,17 +376,17 @@ docker cp -q "$work/nginx.conf" "$gateway:/etc/nginx/nginx.conf"
 docker network connect "$core_net" "$gateway"
 docker start "$gateway" >/dev/null
 if [ "$distribution" = microk8s ]; then # Docker keeps the networks apart, but not this host from them
-    subnet=$(ipam "$edge_net" Subnet)
     # Not on lo: what is redirected to the hub keeps its source, this host's address in that network.
-    sudo iptables -I OUTPUT -d "$subnet" ! -o lo -j REJECT
-    sudo iptables -I INPUT -s "$subnet" ! -i lo -j REJECT
+    sudo iptables -I OUTPUT -d "$edge_subnet" ! -o lo -j REJECT
+    sudo iptables -I INPUT -s "$edge_subnet" ! -i lo -j REJECT
 fi
 
 # start_host <container> <hostname> starts a host for an edge node. kind prepares the kubelet's
 # cgroup in its own unit of the kubelet. It works only while no "docker exec" runs, so it is tried
-# again, and not while join.sh waits.
+# again, and not while join.sh waits. Its address is fixed: Docker may swap those of hosts that restart at once.
 start_host() {
-    docker run -d -t --name "$1" --hostname "$2" --network "$edge_net" --privileged \
+    last_ip=$((${last_ip:-100} + 1))
+    docker run -d -t --name "$1" --hostname "$2" --network "$edge_net" --ip "${edge_subnet%.*}.$last_ip" --privileged \
         --security-opt seccomp=unconfined --security-opt apparmor=unconfined --cgroupns=private \
         --tmpfs /tmp --tmpfs /run --volume /var --volume /lib/modules:/lib/modules:ro "$node_image" >/dev/null
     wait_for 60 docker exec "$1" systemctl is-active containerd
@@ -699,7 +708,7 @@ started_again() {
 # restart_host <name>... restarts the edge's host; then these containers must run again.
 restart_host() {
     containers >"$work/before"
-    docker restart "$edge" >/dev/null
+    docker restart "$edge" >/dev/null # also for on_edge2
     sleep 10 # for cgroup.service
     wait_for 300 started_again "$@"
 }
@@ -740,7 +749,7 @@ on_edge cat /root/api-ca.crt >"$work/api-ca.crt"
 CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -o "$work/apidiff" ./tests/apidiff
 docker cp -q "$work/apidiff" "$edge:/root/apidiff"
 api_diff
-cut_link
+"$here/link.sh" cut
 wait_for 180 read_config
 wait_for 60 read_node
 wait_for 60 told_missing
@@ -781,7 +790,7 @@ wait_for 120 offline_web
 wait_for 60 in_cluster
 
 step "reconnect"
-docker unpause "$gateway" >/dev/null
+"$here/link.sh" restore
 wait_for 180 get_web
 wait_for 120 kubectl wait --for=condition=EdgeConnected node/edge-1 --timeout=5s
 wait_for 180 kubectl wait --for=condition=Ready node/edge-1 --timeout=5s
