@@ -296,6 +296,7 @@ is_converted() {
     for ds in cni-edge kube-proxy-edge coredns-edge; do
         kubectl -n kube-system rollout status "daemonset/$ds" --timeout=180s
     done
+    kubectl rollout status deployment/web --timeout=180s # it has no address until it runs
     case $(kubectl get pods -l app=web -o 'jsonpath={.items[*].status.podIP}') in *10.201.0.*) ;; *) fail "web has no address of the site" ;; esac
     wait_for 240 kubectl exec deployment/web -- true # the kubelet's serving certificate comes a little later
     for pod in deployment/web daemonset/agent; do

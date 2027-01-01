@@ -20,6 +20,9 @@ import (
 
 const debounce = 60 * time.Millisecond
 
+// reconnectDebounce is long enough for an edge to come back within it on a busy machine.
+const reconnectDebounce = 2 * time.Second
+
 func node(name string, conds ...corev1.NodeCondition) *corev1.Node {
 	n := otherNode(name, conds...)
 	n.Labels = map[string]string{edgev1.LabelEdgeAgent: edgev1.EdgeAgent2k8sEdge}
@@ -88,7 +91,11 @@ func onlyNodeReadsAndStatusPatches(t *testing.T, c *fake.Clientset) {
 }
 
 func condHub(t *testing.T, p *pki, name string, c *fake.Clientset) *testHub {
-	return startHub(t, p, name, hubOpts{client: c, cond: &ConditionWriter{Client: c, Debounce: debounce}})
+	return debouncedHub(t, p, name, c, debounce)
+}
+
+func debouncedHub(t *testing.T, p *pki, name string, c *fake.Clientset, d time.Duration) *testHub {
+	return startHub(t, p, name, hubOpts{client: c, cond: &ConditionWriter{Client: c, Debounce: d}})
 }
 
 func TestEdgeConnectedWrittenAfterDebounce(t *testing.T) {
@@ -113,12 +120,12 @@ func TestEdgeConnectedWrittenAfterDebounce(t *testing.T) {
 func TestShortOutageNotWritten(t *testing.T) {
 	p := newPKI(t)
 	c := fake.NewClientset(node("edge-1", corev1.NodeCondition{Type: ConditionEdgeConnected, Status: corev1.ConditionTrue, Reason: ReasonTunnelUp}))
-	a := condHub(t, p, "core-a", c)
+	a := debouncedHub(t, p, "core-a", c, reconnectDebounce)
 	s := nodeEdge(t, p, a, "edge-1")
 	s.Close()
 	eventually(t, func() bool { return !a.HasTunnel("edge-1") })
 	nodeEdge(t, p, a, "edge-1")
-	time.Sleep(4 * debounce)
+	time.Sleep(3 * reconnectDebounce / 2)
 	if patches(c) != 0 {
 		t.Fatalf("short outage written: %d patches", patches(c))
 	}
@@ -153,14 +160,14 @@ func TestTunnelLostThenAutonomyExpires(t *testing.T) {
 func TestHubRestartRewritesNothing(t *testing.T) {
 	p := newPKI(t)
 	c := fake.NewClientset(node("edge-1"))
-	a, b := condHub(t, p, "core-a", c), condHub(t, p, "core-b", c)
+	a, b := debouncedHub(t, p, "core-a", c, reconnectDebounce), debouncedHub(t, p, "core-b", c, reconnectDebounce)
 	mesh(a, b)
 	nodeEdge(t, p, a, "edge-1")
 	eventually(t, edgeIs(c, "edge-1", corev1.ConditionTrue))
 	eventually(t, holderIs(b, "edge-1", "core-a"))
 	a.Close() // a restarts; the edge is back on b within the debounce
 	nodeEdge(t, p, b, "edge-1")
-	time.Sleep(4 * debounce)
+	time.Sleep(3 * reconnectDebounce / 2)
 	if patches(c) != 1 {
 		t.Fatalf("restart rewrote EdgeConnected: %d patches", patches(c))
 	}
