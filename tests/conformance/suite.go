@@ -16,6 +16,8 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
+
+	"github.com/2youio/2k8s-edge/tests/internal/target"
 )
 
 const (
@@ -26,6 +28,9 @@ const (
 	junitFile      = "junit_01.xml"
 	logFile        = "e2e.log"
 
+	// annotationLongest is on the run's namespace: how long after it was made tests may still run.
+	annotationLongest = "conformance.2you.io/longest"
+
 	// margin is what the suite gets beyond its limit to end by itself and to have its results read.
 	margin = 30 * time.Minute
 )
@@ -35,8 +40,8 @@ func namespaceOf(id string) string { return "conformance-" + id }
 // setUp makes the run's namespace, by which a clean-up finds it, and the suite's rights.
 func (c *cluster) setUp(ctx context.Context, id string, limit time.Duration) (*corev1.Namespace, error) {
 	name := namespaceOf(id)
-	ns, err := c.kube.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name,
-		Labels:      map[string]string{keyRun: id, "pod-security.kubernetes.io/enforce": "privileged"},
+	ns, err := c.Kube.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name,
+		Labels:      map[string]string{target.KeyRun: id, "pod-security.kubernetes.io/enforce": "privileged"},
 		Annotations: map[string]string{annotationLongest: (limit + 2*margin).String()}}}, metav1.CreateOptions{})
 	if apierrors.IsForbidden(err) {
 		return nil, fmt.Errorf("%w: %w", errUnchanged, err)
@@ -44,12 +49,12 @@ func (c *cluster) setUp(ctx context.Context, id string, limit time.Duration) (*c
 	if err != nil {
 		return nil, err
 	}
-	if _, err = c.kube.CoreV1().ServiceAccounts(name).Create(ctx, &corev1.ServiceAccount{
+	if _, err = c.Kube.CoreV1().ServiceAccounts(name).Create(ctx, &corev1.ServiceAccount{
 		ObjectMeta: metav1.ObjectMeta{Name: suitePod}}, metav1.CreateOptions{}); err != nil {
 		return ns, err
 	}
-	_, err = c.kube.RbacV1().ClusterRoleBindings().Create(ctx, &rbacv1.ClusterRoleBinding{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{keyRun: id}},
+	_, err = c.Kube.RbacV1().ClusterRoleBindings().Create(ctx, &rbacv1.ClusterRoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{target.KeyRun: id}},
 		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "cluster-admin"},
 		Subjects:   []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Namespace: name, Name: suitePod}},
 	}, metav1.CreateOptions{})
@@ -58,20 +63,20 @@ func (c *cluster) setUp(ctx context.Context, id string, limit time.Duration) (*c
 
 // suiteArgs are the arguments of e2e.test. It waits for nodes to be ready before the tests and
 // in some: the nodes that are not under test must not hold it up, now or later.
-func suiteArgs(p *plan, extra []string) string {
-	return strings.Join(append([]string{"--non-blocking-taints=" + keyRun,
-		"--allowed-not-ready-nodes=" + strconv.Itoa(len(p.others))}, extra...), " ")
+func suiteArgs(p *target.Plan, extra []string) string {
+	return strings.Join(append([]string{"--non-blocking-taints=" + target.KeyRun,
+		"--allowed-not-ready-nodes=" + strconv.Itoa(len(p.Others))}, extra...), " ")
 }
 
-func suiteManifest(id string, p *plan, o options, suiteImage string) *corev1.Pod {
+func suiteManifest(id string, p *target.Plan, o options, suiteImage string) *corev1.Pod {
 	var terms []corev1.NodeSelectorTerm
-	for _, n := range p.suite {
+	for _, n := range p.Runners {
 		terms = append(terms, corev1.NodeSelectorTerm{MatchFields: []corev1.NodeSelectorRequirement{
 			{Key: metav1.ObjectNameField, Operator: corev1.NodeSelectorOpIn, Values: []string{n}}}})
 	}
 	results := []corev1.VolumeMount{{Name: "results", MountPath: resultsDir}}
 	return &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Name: suitePod, Namespace: namespaceOf(id), Labels: map[string]string{keyRun: id}},
+		ObjectMeta: metav1.ObjectMeta{Name: suitePod, Namespace: namespaceOf(id), Labels: map[string]string{target.KeyRun: id}},
 		Spec: corev1.PodSpec{
 			ServiceAccountName:    suitePod,
 			RestartPolicy:         corev1.RestartPolicyNever,
@@ -99,8 +104,8 @@ func suiteManifest(id string, p *plan, o options, suiteImage string) *corev1.Pod
 // watchSuite follows the suite's pod until the suite has ended. tick is called on each look, and may end it.
 func (c *cluster) watchSuite(ctx context.Context, ns string, tick func() error) error {
 	created, answered, logged := time.Now(), time.Now(), time.Now()
-	return every(ctx, c.poll, func() (bool, error) {
-		pod, err := c.kube.CoreV1().Pods(ns).Get(ctx, suitePod, metav1.GetOptions{})
+	return target.Every(ctx, c.poll, func() (bool, error) {
+		pod, err := c.Kube.CoreV1().Pods(ns).Get(ctx, suitePod, metav1.GetOptions{})
 		switch {
 		case apierrors.IsNotFound(err):
 			return false, errors.New("the suite's pod is gone")
@@ -130,7 +135,7 @@ func (c *cluster) watchSuite(ctx context.Context, ns string, tick func() error) 
 		}
 		if time.Since(logged) > 5*time.Minute {
 			logged = time.Now()
-			c.log.Printf("the tests are running, %s so far", time.Since(created).Round(time.Minute))
+			c.Log.Printf("the tests are running, %s so far", time.Since(created).Round(time.Minute))
 		}
 		return false, nil
 	})
@@ -161,7 +166,7 @@ func (c *cluster) interrupt(ctx context.Context, ns string) {
 		err = c.watchSuite(ctx, ns, func() error { return nil })
 	}
 	if err != nil {
-		c.log.Printf("stop the tests: %v", err)
+		c.Log.Printf("stop the tests: %v", err)
 	}
 }
 

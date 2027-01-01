@@ -15,6 +15,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/2youio/2k8s-edge/tests/internal/target"
 )
 
 const usage = `usage: conformance <command> [flags]
@@ -86,7 +88,7 @@ func (l *list) Set(s string) error {
 
 type options struct {
 	kubeconfig, context, confirm string
-	target                       kind
+	target                       target.Kind
 	nodes, lift, pause           list
 	site                         string
 	profile                      profile
@@ -107,7 +109,7 @@ func parseRun(argv []string, stderr io.Writer) (options, error) {
 	f.StringVar(&o.kubeconfig, "kubeconfig", "", "kubeconfig file; default as kubectl's")
 	f.StringVar(&o.context, "context", "", "context of the cluster to test, required")
 	f.StringVar(&o.confirm, "confirm-test-cluster", "", "the same context again: it is a cluster for testing, and may be disturbed")
-	f.StringVar((*string)(&o.target), "target", string(kind2k8sEdge), "nodes to test: 2k8s-edge, kubeedge or core")
+	f.StringVar((*string)(&o.target), "target", string(target.Edge), "nodes to test: 2k8s-edge, kubeedge or core")
 	f.Var(&o.nodes, "nodes", "only these nodes of the target kind")
 	f.StringVar(&o.site, "site", "", "only edge nodes of this site")
 	f.StringVar(&name, "profile", "quick", "quick, conformance or serial")
@@ -148,6 +150,12 @@ func parseRun(argv []string, stderr io.Writer) (options, error) {
 	return o, o.check()
 }
 
+// selection is the choice of nodes.
+func (o *options) selection() target.Selection {
+	return target.Selection{Kind: o.target, Nodes: o.nodes, Site: o.site, Lift: o.lift, SiteLocal: o.siteLocal,
+		Least: o.profile.minNodes, What: "the profile " + o.profile.name}
+}
+
 var errNoContext = errors.New("-context is required: the runner does not use the current context")
 
 func (o *options) check() error {
@@ -157,17 +165,17 @@ func (o *options) check() error {
 	case o.confirm != o.context:
 		return fmt.Errorf("a run changes taints, and pods that restart meanwhile may land on the wrong node: "+
 			"if %q is a cluster for testing, repeat its name with -confirm-test-cluster", o.context)
-	case o.target != kind2k8sEdge && o.target != kindKubeEdge && o.target != kindCore:
+	case o.target != target.Edge && o.target != target.KubeEdge && o.target != target.Core:
 		return fmt.Errorf("unknown target %q", o.target)
 	case o.profile.disruptive && !o.allowDisruptive:
 		return fmt.Errorf("the profile %s evicts pods and fills nodes: add -allow-disruptive on a cluster made for it", o.profile.name)
 	case o.siteLocal != "as-is" && o.siteLocal != "on" && o.siteLocal != "off":
 		return fmt.Errorf("-site-local is %q, not as-is, on or off", o.siteLocal)
-	case o.siteLocal != "as-is" && o.target != kind2k8sEdge:
+	case o.siteLocal != "as-is" && o.target != target.Edge:
 		return errors.New("-site-local is only for 2k8s-edge nodes")
 	case o.coreReachesPods != "" && o.coreReachesPods != "yes" && o.coreReachesPods != "no":
 		return fmt.Errorf("-core-reaches-pods is %q, not yes or no", o.coreReachesPods)
-	case o.coreReachesPods == "" && o.target == kind2k8sEdge:
+	case o.coreReachesPods == "" && o.target == target.Edge:
 		return errors.New("-core-reaches-pods is required for 2k8s-edge nodes: \"no\" if they are behind NAT and nothing routes to their pods")
 	}
 	for _, d := range o.pause {

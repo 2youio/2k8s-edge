@@ -12,6 +12,9 @@ import (
 	"time"
 
 	"k8s.io/utils/ptr"
+
+	"github.com/2youio/2k8s-edge/tests/internal/results"
+	"github.com/2youio/2k8s-edge/tests/internal/target"
 )
 
 // dryRun is what e2e.test v1.34.13 wrote for the profile conformance with --dry-run, less most of
@@ -36,7 +39,7 @@ const (
 
 // record is a finished run of the profile conformance whose results are in a directory, with some
 // tests changed: failed, or not run.
-func record(t *testing.T, m meta, changes map[string]status) *run {
+func record(t *testing.T, m meta, changes map[string]results.Status) *run {
 	t.Helper()
 	dir := t.TempDir()
 	p, _ := profileOf("conformance")
@@ -56,16 +59,16 @@ func record(t *testing.T, m meta, changes map[string]status) *run {
 		t.Fatal(err)
 	}
 	for name, s := range changes {
-		if r.results[name].status != passed {
+		if r.results[name].Status != results.Passed {
 			t.Fatalf("no test %s", name)
 		}
-		r.results[name] = result{s, "why"}
+		r.results[name] = results.Result{Status: s, Message: "why"}
 	}
 	return r
 }
 
 func edgeRun(nat bool) meta {
-	m := meta{ID: "e", Cluster: "c", Target: kind2k8sEdge, SiteLocal: true, CoreReachesPods: "yes", Nodes: []string{"edge1", "edge2"}}
+	m := meta{ID: "e", Cluster: "c", Target: target.Edge, SiteLocal: true, CoreReachesPods: "yes", Nodes: []string{"edge1", "edge2"}}
 	if nat {
 		m.CoreReachesPods = "no"
 	}
@@ -92,7 +95,7 @@ func exceptions(t *testing.T) []exception {
 }
 
 func TestReport(t *testing.T) {
-	r := record(t, edgeRun(true), map[string]status{secret: failed, ephemeral: failed, basic: notRun})
+	r := record(t, edgeRun(true), map[string]results.Status{secret: results.Failed, ephemeral: results.Failed, basic: results.NotRun})
 	text, ok := report(r, exceptions(t))
 	if ok {
 		t.Error("the run passed")
@@ -113,7 +116,7 @@ func TestReport(t *testing.T) {
 	}
 
 	// Only exceptions fail: good. With the conditions gone, the same results are not.
-	r = record(t, edgeRun(true), map[string]status{ephemeral: failed, proxy: failed})
+	r = record(t, edgeRun(true), map[string]results.Status{ephemeral: results.Failed, proxy: results.Failed})
 	if text, ok = report(r, exceptions(t)); !ok {
 		t.Errorf("exceptions fail the run:\n%s", text)
 	}
@@ -125,7 +128,7 @@ func TestReport(t *testing.T) {
 	if text, ok = report(r, exceptions(t)); ok || !has(text, "Failures (2)", ephemeral) {
 		t.Errorf("an exception held without its condition:\n%s", text)
 	}
-	r.CoreReachesPods, r.AutonomySeconds, r.Target = "no", nil, kindKubeEdge
+	r.CoreReachesPods, r.AutonomySeconds, r.Target = "no", nil, target.KubeEdge
 	if text, ok = report(r, exceptions(t)); ok || !has(text, "Failures (2)", ephemeral) {
 		t.Errorf("an exception held for KubeEdge nodes:\n%s", text)
 	}
@@ -157,7 +160,7 @@ func TestSuiteSetUpFailed(t *testing.T) {
 	data := strings.Replace(string(dryRun(t)), `<testcase name="[SynchronizedBeforeSuite]" classname="Kubernetes e2e suite" status="passed"`,
 		`<testcase name="[SynchronizedBeforeSuite]" classname="Kubernetes e2e suite" status="failed"`, 1)
 	var err error
-	if r.results, r.broken, err = parseJUnit([]byte(data)); err != nil {
+	if r.results, r.broken, err = results.Tests([]byte(data)); err != nil {
 		t.Fatal(err)
 	}
 	if text, ok := report(r, nil); ok || !has(text, "The suite itself failed (1)", "[SynchronizedBeforeSuite] failed") {
@@ -166,10 +169,10 @@ func TestSuiteSetUpFailed(t *testing.T) {
 }
 
 func TestCompare(t *testing.T) {
-	core := meta{ID: "c1", Cluster: "c", Target: kindCore}
-	edge := record(t, edgeRun(false), map[string]status{secret: failed, basic: failed})
-	coreRun := record(t, core, map[string]status{basic: failed})
-	kubeEdge := record(t, meta{ID: "k", Cluster: "c", Target: kindKubeEdge}, map[string]status{token: failed, basic: failed})
+	core := meta{ID: "c1", Cluster: "c", Target: target.Core}
+	edge := record(t, edgeRun(false), map[string]results.Status{secret: results.Failed, basic: results.Failed})
+	coreRun := record(t, core, map[string]results.Status{basic: results.Failed})
+	kubeEdge := record(t, meta{ID: "k", Cluster: "c", Target: target.KubeEdge}, map[string]results.Status{token: results.Failed, basic: results.Failed})
 	text := compare([]*run{edge, kubeEdge, coreRun}, nil)
 	for heading, test := range map[string]string{
 		"Problems of the edge: failed in 1":    secret,
@@ -190,7 +193,7 @@ func TestCompare(t *testing.T) {
 	}
 
 	// What an exception expects is no news.
-	nat := record(t, edgeRun(true), map[string]status{proxy: failed})
+	nat := record(t, edgeRun(true), map[string]results.Status{proxy: results.Failed})
 	if text = compare([]*run{nat, coreRun}, exceptions(t)); !has(text, "Excepted: failed in 1", proxy) || strings.Contains(text, "Problems of the edge") {
 		t.Errorf("got\n%s", text)
 	}
@@ -205,7 +208,7 @@ func TestCompare(t *testing.T) {
 	// The same nodes with the filter on and off.
 	off := edgeRun(false)
 	off.SiteLocal = false
-	text = compare([]*run{record(t, edgeRun(false), map[string]status{slices2: failed}), record(t, off, nil)}, nil)
+	text = compare([]*run{record(t, edgeRun(false), map[string]results.Status{slices2: results.Failed}), record(t, off, nil)}, nil)
 	if !has(text, "Passed only in 2, 2k8s-edge, site-local off", slices2) {
 		t.Errorf("got\n%s", text)
 	}
@@ -300,7 +303,7 @@ func TestUntagged(t *testing.T) {
 }
 
 func TestProfiles(t *testing.T) {
-	dry, broken, err := parseJUnit(dryRun(t))
+	dry, broken, err := results.Tests(dryRun(t))
 	if err != nil || len(broken) > 0 {
 		t.Fatal(err, broken)
 	}
@@ -323,7 +326,7 @@ func TestProfiles(t *testing.T) {
 			if chosen["conformance"](name) == chosen["serial"](name) {
 				t.Errorf("%s: in both or neither: %s", v, name)
 			}
-			if res, ok := dry[name]; v == "1.34" && (!ok || (res.status == passed) != chosen["conformance"](name)) {
+			if res, ok := dry[name]; v == "1.34" && (!ok || (res.Status == results.Passed) != chosen["conformance"](name)) {
 				t.Errorf("ginkgo chose otherwise: %s", name)
 			}
 		}
@@ -354,19 +357,6 @@ func TestExceptionsAreComplete(t *testing.T) {
 				t.Errorf("twice for %s: %s", e.When, name)
 			}
 			seen[e.When] = append(seen[e.When], name)
-		}
-	}
-}
-
-func TestJUnit(t *testing.T) {
-	tests, broken, err := parseJUnit([]byte(junit))
-	want := map[string]result{"a [Conformance]": {failed, "no <answer>"}, "b": {notRun, "skipped - no time"}, "c": {failed, "timedout"}, "d": {passed, ""}}
-	if err != nil || !maps.Equal(tests, want) || !slices.Equal(broken, []string{"[ReportAfterSuite] x failed"}) {
-		t.Errorf("%v, %v, %v", tests, broken, err)
-	}
-	for _, bad := range []string{"", "<testsuites></testsuites>", junit[:200]} {
-		if _, _, err := parseJUnit([]byte(bad)); err == nil {
-			t.Errorf("accepted %q", bad)
 		}
 	}
 }
@@ -413,7 +403,7 @@ func TestFlags(t *testing.T) {
 }
 
 func TestTable(t *testing.T) {
-	old := record(t, edgeRun(false), map[string]status{ephemeral: failed, secret: failed, basic: notRun})
+	old := record(t, edgeRun(false), map[string]results.Status{ephemeral: results.Failed, secret: results.Failed, basic: results.NotRun})
 	newer := record(t, edgeRun(false), nil)
 	newer.Kubernetes = "v1.37.0"
 	tagged := newer.results[secret]

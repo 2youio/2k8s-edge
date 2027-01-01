@@ -6,30 +6,10 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/2youio/2k8s-edge/tests/internal/results"
+	"github.com/2youio/2k8s-edge/tests/internal/target"
 )
-
-// text builds a report in Markdown.
-type text struct{ strings.Builder }
-
-func (t *text) line(format string, a ...any) { fmt.Fprintf(t, format+"\n", a...) }
-
-func either(cond bool, yes, no string) string {
-	if cond {
-		return yes
-	}
-	return no
-}
-
-// section writes a heading and its items, nothing if there are none.
-func (t *text) section(items []string, heading string, a ...any) {
-	if len(items) == 0 {
-		return
-	}
-	t.line("\n## %s (%d)\n", fmt.Sprintf(heading, a...), len(items))
-	for _, i := range items {
-		t.line("- %s", i)
-	}
-}
 
 // verdict sorts the results of a run by what they mean.
 type verdict struct {
@@ -51,23 +31,23 @@ func judge(r *run, all []exception) *verdict {
 		}
 		res, ex := r.results[name], excused(all, &r.meta, name)
 		switch {
-		case res.status == passed:
+		case res.Status == results.Passed:
 			v.passed++
 			if ex != nil {
 				v.unneeded = append(v.unneeded, fmt.Sprintf("%s: remove it from exceptions.yaml (%s)", name, ex.When))
 			}
-		case res.status == failed && ex != nil:
+		case res.Status == results.Failed && ex != nil:
 			v.excused = append(v.excused, fmt.Sprintf("%s: %s (%s)", name, ex.Reason, ex.Decision))
-		case res.status == failed:
-			v.failures = append(v.failures, withMessage(name, res.message))
+		case res.Status == results.Failed:
+			v.failures = append(v.failures, results.WithMessage(name, res.Message))
 		default:
-			v.unrun = append(v.unrun, withMessage(name, res.message))
+			v.unrun = append(v.unrun, results.WithMessage(name, res.Message))
 		}
-		if r.Target == kindCore {
+		if r.Target == target.Core {
 			continue
 		}
 		if why := kubeEdgeLeavesOut(name); why != "" && why != notListed {
-			v.kubeEdge = append(v.kubeEdge, fmt.Sprintf("%s: %s here, %s by KubeEdge", name, res.status, why))
+			v.kubeEdge = append(v.kubeEdge, fmt.Sprintf("%s: %s here, %s by KubeEdge", name, res.Status, why))
 		}
 	}
 	if len(r.results) == 0 {
@@ -104,38 +84,38 @@ func judge(r *run, all []exception) *verdict {
 func report(r *run, all []exception) (string, bool) {
 	v := judge(r, all)
 	ok := r.Stopped == "" && v.passed > 0 && len(v.failures)+len(v.unrun)+len(v.missing)+len(r.broken) == 0
-	t := &text{}
-	t.line("# Conformance of %s nodes: %s\n", r.Target, either(ok, "passed", "FAILED"))
-	t.line("- run %s, profile %s, %s, Kubernetes %s", r.ID, r.Profile, r.Ended.Sub(r.Started).Round(time.Second), r.Kubernetes)
-	t.line("- nodes: %s%s", strings.Join(r.Nodes, ", "), either(r.Site != "", ", site "+r.Site, ""))
-	if r.Target == kind2k8sEdge {
+	t := &results.Text{}
+	t.Line("# Conformance of %s nodes: %s\n", r.Target, results.Either(ok, "passed", "FAILED"))
+	t.Line("- run %s, profile %s, %s, Kubernetes %s", r.ID, r.Profile, r.Ended.Sub(r.Started).Round(time.Second), r.Kubernetes)
+	t.Line("- nodes: %s%s", strings.Join(r.Nodes, ", "), results.Either(r.Site != "", ", site "+r.Site, ""))
+	if r.Target == target.Edge {
 		autonomy := "no limit"
 		if r.AutonomySeconds != nil {
 			autonomy = fmt.Sprintf("%d seconds", *r.AutonomySeconds)
 		}
-		t.line("- site-local endpoints: %s; autonomy: %s; core nodes reach the pods: %s", either(r.SiteLocal, "on", "off"), autonomy, r.CoreReachesPods)
+		t.Line("- site-local endpoints: %s; autonomy: %s; core nodes reach the pods: %s", results.Either(r.SiteLocal, "on", "off"), autonomy, r.CoreReachesPods)
 	}
-	t.line("- %s", v.counts())
+	t.Line("- %s", v.counts())
 	for _, node := range slices.Sorted(maps.Keys(r.PodsByNode)) {
-		t.line("- %d test pods on %s", r.PodsByNode[node], node)
+		t.Line("- %d test pods on %s", r.PodsByNode[node], node)
 	}
 	switch {
 	case r.Stopped != "":
-		t.line("\n**The run did not come to its end: %s.** The results are not complete.", r.Stopped)
+		t.Line("\n**The run did not come to its end: %s.** The results are not complete.", r.Stopped)
 	case len(r.results) == 0:
-		t.line("\n**There are no results.**")
+		t.Line("\n**There are no results.**")
 	}
-	t.section(r.broken, "The suite itself failed")
-	t.section(v.failures, "Failures")
-	t.section(v.unrun, "Not run")
-	t.section(v.excused, "Failures that are excepted")
-	t.section(v.unneeded, "Exceptions no longer needed")
-	t.section(v.gone, "Exceptions for tests the suite does not have")
-	t.section(v.missing, "Tests of the profile the suite does not have")
-	t.section(v.kubeEdge, "Tests that KubeEdge's own conformance run leaves out")
-	t.section(r.Elsewhere, "Test pods on other nodes: bound there by their test, or a fault of the runner")
-	t.section(r.Unlisted, "Images missing in the runner's list")
-	t.section(r.Moved, "Platform pods that had moved to a target node, and were deleted there")
-	t.section(r.Notes, "Notes")
+	t.Section(r.broken, "The suite itself failed")
+	t.Section(v.failures, "Failures")
+	t.Section(v.unrun, "Not run")
+	t.Section(v.excused, "Failures that are excepted")
+	t.Section(v.unneeded, "Exceptions no longer needed")
+	t.Section(v.gone, "Exceptions for tests the suite does not have")
+	t.Section(v.missing, "Tests of the profile the suite does not have")
+	t.Section(v.kubeEdge, "Tests that KubeEdge's own conformance run leaves out")
+	t.Section(r.Elsewhere, "Test pods on other nodes: bound there by their test, or a fault of the runner")
+	t.Section(r.Unlisted, "Images missing in the runner's list")
+	t.Section(r.Moved, "Platform pods that had moved to a target node, and were deleted there")
+	t.Section(r.Notes, "Notes")
 	return t.String(), ok
 }

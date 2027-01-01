@@ -5,6 +5,8 @@ import (
 	"maps"
 	"slices"
 	"strings"
+
+	"github.com/2youio/2k8s-edge/tests/internal/results"
 )
 
 // table lists every test of the runs, by SIG, with a column for each Kubernetes version. It is the
@@ -19,9 +21,9 @@ func table(runs []*run, all []exception) string {
 			if !r.chosen(name) {
 				continue
 			}
-			cell := string(res.status)
-			if res.status == failed {
-				cell = either(excused(all, &r.meta, name) != nil, "failed, excepted", "**failed**")
+			cell := string(res.Status)
+			if res.Status == results.Failed {
+				cell = results.Either(excused(all, &r.meta, name) != nil, "failed, excepted", "**failed**")
 			}
 			test := untagged(name)
 			sig, _, _ := strings.Cut(test, " ")
@@ -33,35 +35,35 @@ func table(runs []*run, all []exception) string {
 			}
 			cells[test][r.Kubernetes] = cell
 			total[sig][r.Kubernetes]++
-			if res.status == passed {
+			if res.Status == results.Passed {
 				total[sig]["passed "+r.Kubernetes]++
 			}
 		}
 	}
 	columns := slices.Sorted(maps.Keys(versions))
 	head := strings.Join(columns, " | ") + " |\n|---|" + strings.Repeat("---|", len(columns))
-	t := &text{}
-	t.line("| Passed | %s", head)
+	t := &results.Text{}
+	t.Line("| Passed | %s", head)
 	for _, sig := range slices.Sorted(maps.Keys(total)) {
 		row := "| " + strings.Trim(sig, "[]") + " |"
 		for _, v := range columns {
 			row += fmt.Sprintf(" %d of %d |", total[sig]["passed "+v], total[sig][v])
 		}
-		t.line("%s", row)
+		t.Line("%s", row)
 	}
 	last := ""
 	for _, test := range slices.Sorted(maps.Keys(cells)) {
 		sig, name, _ := strings.Cut(test, " ")
 		if sig != last {
-			t.line("\n### %s\n\n| Test | %s", strings.Trim(sig, "[]"), head)
+			t.Line("\n### %s\n\n| Test | %s", strings.Trim(sig, "[]"), head)
 			last = sig
 		}
 		row := "| " + strings.NewReplacer("|", `\|`, "<", "&lt;", "*", `\*`).Replace(name) + " |"
 		for _, v := range columns {
 			cell := cells[test][v]
-			row += " " + either(cell != "", cell, "–") + " |"
+			row += " " + results.Either(cell != "", cell, "–") + " |"
 		}
-		t.line("%s", row)
+		t.Line("%s", row)
 	}
 	return t.String()
 }

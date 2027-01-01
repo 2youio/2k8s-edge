@@ -1,4 +1,4 @@
-package main
+package target
 
 import (
 	"context"
@@ -13,9 +13,10 @@ import (
 	crcache "sigs.k8s.io/controller-runtime/pkg/cache"
 )
 
-// observer notes where the tests' pods ran and which images they used.
-type observer struct {
-	nodes corelisters.NodeLister
+// Observer notes where the tests' pods ran and which images they used.
+type Observer struct {
+	Nodes  corelisters.NodeLister
+	isMine func(*corev1.Namespace) bool
 
 	mu   sync.Mutex
 	mine map[string]bool // the namespaces of the tests
@@ -30,10 +31,10 @@ type podsSeen struct {
 
 type place struct{ pod, node string }
 
-func (c *cluster) observe(ctx context.Context) (*observer, error) {
-	f := informers.NewSharedInformerFactoryWithOptions(c.kube, 0, informers.WithTransform(crcache.TransformStripManagedFields()))
+func (c *Cluster) Observe(ctx context.Context, mine func(*corev1.Namespace) bool) (*Observer, error) {
+	f := informers.NewSharedInformerFactoryWithOptions(c.Kube, 0, informers.WithTransform(crcache.TransformStripManagedFields()))
 	core := f.Core().V1()
-	o := &observer{nodes: core.Nodes().Lister(), mine: map[string]bool{}, pods: map[string]*podsSeen{}}
+	o := &Observer{isMine: mine, Nodes: core.Nodes().Lister(), mine: map[string]bool{}, pods: map[string]*podsSeen{}}
 	each := func(add func(any)) cache.ResourceEventHandlerFuncs {
 		return cache.ResourceEventHandlerFuncs{AddFunc: add, UpdateFunc: func(_, v any) { add(v) }}
 	}
@@ -47,15 +48,15 @@ func (c *cluster) observe(ctx context.Context) (*observer, error) {
 	return o, nil
 }
 
-func (o *observer) namespace(v any) {
-	if ns := v.(*corev1.Namespace); ns.Labels[labelE2ERun] != "" {
+func (o *Observer) namespace(v any) {
+	if ns := v.(*corev1.Namespace); o.isMine(ns) {
 		o.mu.Lock()
 		defer o.mu.Unlock()
 		o.mine[ns.Name] = true
 	}
 }
 
-func (o *observer) pod(v any) {
+func (o *Observer) pod(v any) {
 	p := v.(*corev1.Pod)
 	if p.Spec.NodeName == "" {
 		return
@@ -80,8 +81,8 @@ func (o *observer) pod(v any) {
 	}
 }
 
-// seen returns the number of test pods by node, those that ran on no target node, and the images.
-func (o *observer) seen(targets []string) (perNode map[string]int, elsewhere, images []string) {
+// Seen returns the number of test pods by node, those that ran on no target node, and the images.
+func (o *Observer) Seen(targets []string) (perNode map[string]int, elsewhere, images []string) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	perNode = map[string]int{}

@@ -1,4 +1,4 @@
-package main
+package target
 
 import (
 	"context"
@@ -14,7 +14,9 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/rand"
 	"k8s.io/client-go/util/retry"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -24,14 +26,12 @@ import (
 )
 
 const (
-	// keyRun is the label of all that a run makes, and the key of its taint. The value is the run's ID.
-	keyRun = "conformance.2you.io/run"
+	// KeyRun is the label of all that a run makes, and the key of its taint. The value is the run's ID.
+	KeyRun = "conformance.2you.io/run"
 	// annotationRestore is on each target node: the JSON restore.
 	annotationRestore = "conformance.2you.io/restore"
 	// annotationReplicas is on each paused Deployment: its replicas before.
 	annotationReplicas = "conformance.2you.io/replicas"
-	// annotationLongest is on the run's namespace: how long after it was made tests may still run.
-	annotationLongest = "conformance.2you.io/longest"
 )
 
 // restore is what a target node was like before the run.
@@ -42,8 +42,8 @@ type restore struct {
 	Labels map[string]*string `json:"labels,omitempty"` // nil for a label the node did not have
 }
 
-func runTaint(id string) corev1.Taint {
-	return corev1.Taint{Key: keyRun, Value: id, Effect: corev1.TaintEffectNoSchedule}
+func RunTaint(id string) corev1.Taint {
+	return corev1.Taint{Key: KeyRun, Value: id, Effect: corev1.TaintEffectNoSchedule}
 }
 
 // api is what the typed clients of all kinds have.
@@ -79,16 +79,16 @@ func change[T client.Object](ctx context.Context, a api[T], obj T, f func(T) err
 	return nil
 }
 
-func (c *cluster) changeNode(ctx context.Context, n *corev1.Node, f func(*corev1.Node) error) error {
-	return change(ctx, c.kube.CoreV1().Nodes(), n, f)
+func (c *Cluster) ChangeNode(ctx context.Context, n *corev1.Node, f func(*corev1.Node) error) error {
+	return change(ctx, c.Kube.CoreV1().Nodes(), n, f)
 }
 
 // openTarget lets the tests' pods onto a node, and notes on it what to put back.
-func openTarget(n *corev1.Node, id string, since metav1.Time, o options) error {
+func openTarget(n *corev1.Node, id string, since metav1.Time, o Selection) error {
 	if n.Annotations[annotationRestore] != "" {
 		return errors.New("another run has changed it")
 	}
-	if why := unusable(n, o.lift); why != "" {
+	if why := unusable(n, o.Lift); why != "" {
 		return errors.New(why)
 	}
 	r := restore{Run: id, Since: since}
@@ -99,28 +99,28 @@ func openTarget(n *corev1.Node, id string, since metav1.Time, o options) error {
 		r.Taints = append(r.Taints, t)
 		return true
 	})
-	if o.siteLocal != "as-is" {
+	if o.SiteLocal != "as-is" {
 		r.Labels = map[string]*string{edgev1.AnnotationSiteLocal: nil}
 		if v, ok := n.Labels[edgev1.AnnotationSiteLocal]; ok {
 			r.Labels[edgev1.AnnotationSiteLocal] = &v
 		}
-		metav1.SetMetaDataLabel(&n.ObjectMeta, edgev1.AnnotationSiteLocal, strconv.FormatBool(o.siteLocal == "on"))
+		metav1.SetMetaDataLabel(&n.ObjectMeta, edgev1.AnnotationSiteLocal, strconv.FormatBool(o.SiteLocal == "on"))
 	}
 	metav1.SetMetaDataAnnotation(&n.ObjectMeta, annotationRestore, nodes.Encode(r))
 	return nil
 }
 
 // closeNode keeps the tests' pods off a node, with a taint of the run's own: others may go away.
-func (c *cluster) closeNode(ctx context.Context, n *corev1.Node, id string) error {
-	return c.changeNode(ctx, n, func(n *corev1.Node) error {
-		if !hasTaint(n, runTaint(id)) {
-			n.Spec.Taints = append(n.Spec.Taints, runTaint(id))
+func (c *Cluster) closeNode(ctx context.Context, n *corev1.Node, id string) error {
+	return c.ChangeNode(ctx, n, func(n *corev1.Node) error {
+		if !HasTaint(n, RunTaint(id)) {
+			n.Spec.Taints = append(n.Spec.Taints, RunTaint(id))
 		}
 		return nil
 	})
 }
 
-func hasTaint(n *corev1.Node, t corev1.Taint) bool {
+func HasTaint(n *corev1.Node, t corev1.Taint) bool {
 	return slices.ContainsFunc(n.Spec.Taints, func(h corev1.Taint) bool { return h.MatchTaint(&t) })
 }
 
@@ -151,14 +151,14 @@ func suiteLeftover(key string) bool { return strings.HasPrefix(key, "kubernetes.
 
 // putBack undoes a run's changes of a node, and what killed tests left on it.
 func putBack(n *corev1.Node, id string) error {
-	n.Spec.Taints = slices.DeleteFunc(n.Spec.Taints, func(t corev1.Taint) bool { return t.Key == keyRun && t.Value == id })
+	n.Spec.Taints = slices.DeleteFunc(n.Spec.Taints, func(t corev1.Taint) bool { return t.Key == KeyRun && t.Value == id })
 	r, err := readRestore(n, id)
 	if err != nil || r == nil {
 		return err
 	}
 	n.Spec.Taints = slices.DeleteFunc(n.Spec.Taints, func(t corev1.Taint) bool { return suiteLeftover(t.Key) })
 	for _, t := range r.Taints {
-		if !hasTaint(n, t) {
+		if !HasTaint(n, t) {
 			n.Spec.Taints = append(n.Spec.Taints, t)
 		}
 	}
@@ -178,13 +178,13 @@ func putBack(n *corev1.Node, id string) error {
 	return nil
 }
 
-// suiteResources are what the preemption tests add to the status of target nodes.
-var suiteResources = []corev1.ResourceName{"scheduling.k8s.io/foo", "example.com/fakecpu"}
+// SuiteResources are what the preemption tests add to the status of target nodes.
+var SuiteResources = []corev1.ResourceName{"scheduling.k8s.io/foo", "example.com/fakecpu"}
 
 // dropResources takes what killed tests left out of a node's status.
-func (c *cluster) dropResources(ctx context.Context, n *corev1.Node) error {
+func (c *Cluster) dropResources(ctx context.Context, n *corev1.Node) error {
 	gone := map[corev1.ResourceName]any{}
-	for _, r := range suiteResources {
+	for _, r := range SuiteResources {
 		_, capacity := n.Status.Capacity[r]
 		if _, allocatable := n.Status.Allocatable[r]; capacity || allocatable {
 			gone[r] = nil
@@ -194,25 +194,25 @@ func (c *cluster) dropResources(ctx context.Context, n *corev1.Node) error {
 		return nil
 	}
 	patch := nodes.Encode(map[string]any{"status": map[string]any{"capacity": gone, "allocatable": gone}})
-	_, err := c.kube.CoreV1().Nodes().Patch(ctx, n.Name, types.MergePatchType, []byte(patch), metav1.PatchOptions{}, "status")
+	_, err := c.Kube.CoreV1().Nodes().Patch(ctx, n.Name, types.MergePatchType, []byte(patch), metav1.PatchOptions{}, "status")
 	return err
 }
 
-// place changes the nodes for the run, and waits until the target nodes stay open.
-func (c *cluster) place(ctx context.Context, p *plan, id string, since metav1.Time, o options) error {
-	for _, n := range p.others {
+// Place changes the nodes for the run, and waits until the target nodes stay open.
+func (c *Cluster) Place(ctx context.Context, p *Plan, id string, since metav1.Time) error {
+	for _, n := range p.Others {
 		if err := c.closeNode(ctx, &n, id); err != nil {
 			return err
 		}
 	}
-	for _, n := range p.targets {
-		if err := c.changeNode(ctx, &n, func(n *corev1.Node) error { return openTarget(n, id, since, o) }); err != nil {
+	for _, n := range p.Targets {
+		if err := c.ChangeNode(ctx, &n, func(n *corev1.Node) error { return openTarget(n, id, since, p.Selection) }); err != nil {
 			return err
 		}
 	}
-	end := time.Now().Add(c.settle)
-	return every(ctx, c.quick, func() (bool, error) {
-		nodes, err := c.nodeList(ctx)
+	end := time.Now().Add(c.Settle)
+	return Every(ctx, c.Quick, func() (bool, error) {
+		nodes, err := c.NodeList(ctx)
 		if err != nil {
 			return false, err
 		}
@@ -220,7 +220,7 @@ func (c *cluster) place(ctx context.Context, p *plan, id string, since metav1.Ti
 	})
 }
 
-var errClosed = errors.New("something puts the taints back that the run takes off")
+var ErrClosed = errors.New("something puts the taints back that the run takes off")
 
 // returned fails if taints that a run took off are there again: no test could go on.
 func returned(nodes []corev1.Node, id string) error {
@@ -231,7 +231,7 @@ func returned(nodes []corev1.Node, id string) error {
 			continue
 		}
 		for _, t := range r.Taints {
-			if hasTaint(&n, t) {
+			if HasTaint(&n, t) {
 				out = append(out, fmt.Sprintf("%s on %s", t.ToString(), n.Name))
 			}
 		}
@@ -239,22 +239,22 @@ func returned(nodes []corev1.Node, id string) error {
 	if len(out) == 0 {
 		return nil
 	}
-	return fmt.Errorf("%w: %s; if it is a controller, stop it for the run with -pause namespace/deployment", errClosed, strings.Join(out, "; "))
+	return fmt.Errorf("%w: %s; if it is a controller, stop it for the run with -pause namespace/deployment", ErrClosed, strings.Join(out, "; "))
 }
 
-// pauseAll scales the Deployments to zero and waits until their pods are gone.
-func (c *cluster) pauseAll(ctx context.Context, deployments []string, id string) error {
+// PauseAll scales the Deployments to zero and waits until their pods are gone.
+func (c *Cluster) PauseAll(ctx context.Context, deployments []string, id string) error {
 	for _, name := range deployments {
 		d, err := c.deployment(ctx, name)
 		if err != nil {
 			return err
 		}
-		err = change(ctx, c.kube.AppsV1().Deployments(d.Namespace), d, func(d *appsv1.Deployment) error {
-			if d.Labels[keyRun] != "" {
+		err = change(ctx, c.Kube.AppsV1().Deployments(d.Namespace), d, func(d *appsv1.Deployment) error {
+			if d.Labels[KeyRun] != "" {
 				return errors.New("a run has paused it already")
 			}
 			metav1.SetMetaDataAnnotation(&d.ObjectMeta, annotationReplicas, strconv.Itoa(int(ptr.Deref(d.Spec.Replicas, 1))))
-			metav1.SetMetaDataLabel(&d.ObjectMeta, keyRun, id)
+			metav1.SetMetaDataLabel(&d.ObjectMeta, KeyRun, id)
 			d.Spec.Replicas = new(int32)
 			return nil
 		})
@@ -263,7 +263,7 @@ func (c *cluster) pauseAll(ctx context.Context, deployments []string, id string)
 		}
 	}
 	for _, name := range deployments {
-		if err := c.within(ctx, c.gone, "stop "+name, func() (bool, error) {
+		if err := c.Within(ctx, c.Gone, "stop "+name, func() (bool, error) {
 			d, err := c.deployment(ctx, name)
 			return err == nil && d.Status.ObservedGeneration >= d.Generation && d.Status.Replicas == 0, err
 		}); err != nil {
@@ -273,20 +273,70 @@ func (c *cluster) pauseAll(ctx context.Context, deployments []string, id string)
 	return nil
 }
 
-func (c *cluster) deployment(ctx context.Context, name string) (*appsv1.Deployment, error) {
+func (c *Cluster) deployment(ctx context.Context, name string) (*appsv1.Deployment, error) {
 	ns, name, _ := strings.Cut(name, "/")
-	return c.kube.AppsV1().Deployments(ns).Get(ctx, name, metav1.GetOptions{})
+	return c.Kube.AppsV1().Deployments(ns).Get(ctx, name, metav1.GetOptions{})
 }
 
-func (c *cluster) resume(ctx context.Context, d *appsv1.Deployment) error {
-	return change(ctx, c.kube.AppsV1().Deployments(d.Namespace), d, func(d *appsv1.Deployment) error {
+func (c *Cluster) resume(ctx context.Context, d *appsv1.Deployment) error {
+	return change(ctx, c.Kube.AppsV1().Deployments(d.Namespace), d, func(d *appsv1.Deployment) error {
 		n, err := strconv.ParseInt(d.Annotations[annotationReplicas], 10, 32)
 		if err != nil {
 			return fmt.Errorf("annotation %s: %w", annotationReplicas, err)
 		}
 		d.Spec.Replicas = ptr.To(int32(n))
-		delete(d.Labels, keyRun)
+		delete(d.Labels, KeyRun)
 		delete(d.Annotations, annotationReplicas)
 		return nil
 	})
+}
+
+// KeepClosed keeps the tests off nodes that joined or lost their taint meanwhile. It fails if
+// something has closed target nodes again.
+func (c *Cluster) KeepClosed(ctx context.Context, seen *Observer, id string, targets []string) ([]string, error) {
+	list, err := seen.Nodes.List(labels.Everything())
+	if err != nil {
+		return nil, err
+	}
+	var notes []string
+	var open []corev1.Node
+	for _, n := range list {
+		if slices.Contains(targets, n.Name) {
+			open = append(open, *n)
+			continue
+		}
+		// Tests make nodes of their own, cordoned ones.
+		if HasTaint(n, RunTaint(id)) || n.Spec.Unschedulable {
+			continue
+		}
+		if err := c.closeNode(ctx, n, id); err != nil {
+			notes = append(notes, err.Error())
+			continue
+		}
+		notes = append(notes, "node "+n.Name+" was open to the tests for a while")
+	}
+	return notes, returned(open, id)
+}
+
+// appPrefix tells the runs of tests/apps from those of tests/conformance.
+const appPrefix = "app-"
+
+// NewID returns the ID of a run.
+func NewID(app bool) string {
+	id := time.Now().UTC().Format("20060102-150405") + "-" + rand.String(4)
+	if app {
+		id = appPrefix + id
+	}
+	return id
+}
+
+// IsApp reports whether a run is one of tests/apps.
+func IsApp(id string) bool { return strings.HasPrefix(id, appPrefix) }
+
+// Runner names the command that made a run.
+func Runner(id string) string {
+	if IsApp(id) {
+		return "apps"
+	}
+	return "conformance"
 }

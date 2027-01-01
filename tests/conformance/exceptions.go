@@ -6,6 +6,9 @@ import (
 
 	"k8s.io/apimachinery/pkg/util/version"
 	"sigs.k8s.io/yaml"
+
+	"github.com/2youio/2k8s-edge/tests/internal/results"
+	"github.com/2youio/2k8s-edge/tests/internal/target"
 )
 
 //go:embed exceptions.yaml
@@ -28,13 +31,11 @@ var conditions = map[condition]func(*meta) bool{
 
 // exception lets tests fail on 2k8s-edge nodes while its condition holds.
 type exception struct {
-	When     condition `json:"when"`
-	Reason   string    `json:"reason"`
-	Decision string    `json:"decision"`
+	When condition `json:"when"`
+	// Its tests are names as in Kubernetes 1.34, or Since; only the SIG of their tags counts.
+	results.Exception `json:",inline"`
 	// Since is the first Kubernetes version whose suite has the tests, "" for all that are tested.
 	Since string `json:"since,omitempty"`
-	// Tests are names as in Kubernetes 1.34, or Since; only the SIG of their tags counts.
-	Tests []string `json:"tests"`
 }
 
 // expected reports whether the suite of a Kubernetes version should have the tests.
@@ -50,7 +51,7 @@ func loadExceptions() ([]exception, error) {
 
 // excused returns the first exception that lets a test fail in a run, nil if none does.
 func excused(all []exception, m *meta, test string) *exception {
-	if m.Target != kind2k8sEdge {
+	if m.Target != target.Edge {
 		return nil
 	}
 	for i := range all {

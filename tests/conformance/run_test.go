@@ -37,9 +37,10 @@ import (
 
 	edgev1 "github.com/2youio/2k8s-edge/api/edge/v1alpha1"
 	"github.com/2youio/2k8s-edge/internal/apitest"
+	"github.com/2youio/2k8s-edge/tests/internal/target"
 )
 
-var edgeTaint = corev1.Taint{Key: labelEdgeRole, Effect: corev1.TaintEffectNoSchedule}
+var edgeTaint = corev1.Taint{Key: edgev1.LabelEdgeRole, Effect: corev1.TaintEffectNoSchedule}
 
 // env is a cluster of two core nodes, two 2k8s-edge nodes of site a and a KubeEdge node.
 type env struct {
@@ -59,15 +60,14 @@ func newEnv(t *testing.T) *env {
 	srv := httptest.NewServer(e.api)
 	t.Cleanup(srv.Close)
 	cfg := &rest.Config{Host: srv.URL, BearerToken: "t", QPS: -1}
-	e.c = &cluster{kube: kubernetes.NewForConfigOrDie(cfg), dyn: dynamic.NewForConfigOrDie(cfg), flags: "-context dev",
-		log: log.New(io.Discard, "", 0), exec: e.exec,
-		timing: timing{poll: 5 * time.Millisecond, quick: 5 * time.Millisecond, settle: 100 * time.Millisecond, stop: 5 * time.Second,
-			start: 5 * time.Second, gone: 5 * time.Second, lost: 5 * time.Second}}
+	e.c = &cluster{Cluster: &target.Cluster{Kube: kubernetes.NewForConfigOrDie(cfg), Dyn: dynamic.NewForConfigOrDie(cfg), Flags: "-context dev",
+		Log: log.New(io.Discard, "", 0), Timing: target.Timing{Quick: 5 * time.Millisecond, Settle: 100 * time.Millisecond, Gone: 5 * time.Second}},
+		exec: e.exec, timing: timing{poll: 5 * time.Millisecond, stop: 5 * time.Second, start: 5 * time.Second, lost: 5 * time.Second}}
 	e.node("core1", "", nil)
 	e.node("core2", "", nil)
 	e.edgeNode("edge1", "a", nil, edgeTaint)
 	e.edgeNode("edge2", "a", nil, edgeTaint)
-	ke := e.node("ke1", "a", map[string]string{labelEdgeRole: ""}, edgeTaint)
+	ke := e.node("ke1", "a", map[string]string{edgev1.LabelEdgeRole: ""}, edgeTaint)
 	ke.Status.NodeInfo.KubeletVersion = "v1.32.10-kubeedge-v1.23.0"
 	e.api.Put(ke)
 	for _, ns := range []string{metav1.NamespaceSystem, "shop"} {
@@ -97,7 +97,7 @@ func (e *env) exec(ctx context.Context, _ string, command []string, stdout io.Wr
 }
 
 func (e *env) edgeNode(name, site string, labels map[string]string, taints ...corev1.Taint) *corev1.Node {
-	all := map[string]string{labelEdgeRole: "", edgev1.LabelEdgeAgent: edgev1.EdgeAgent2k8sEdge}
+	all := map[string]string{edgev1.LabelEdgeRole: "", edgev1.LabelEdgeAgent: edgev1.EdgeAgent2k8sEdge}
 	maps.Copy(all, labels)
 	return e.node(name, site, all, taints...)
 }
@@ -159,7 +159,7 @@ func (e *env) state() map[string]any {
 		rbacv1.SchemeGroupVersion.WithResource("clusterrolebindings"),
 		admissionv1.SchemeGroupVersion.WithResource("validatingwebhookconfigurations"),
 	} {
-		l, err := e.c.dyn.Resource(r).List(context.Background(), metav1.ListOptions{})
+		l, err := e.c.Dyn.Resource(r).List(context.Background(), metav1.ListOptions{})
 		if err != nil {
 			e.Fatal(err)
 		}
@@ -193,7 +193,7 @@ func (e *env) same(before map[string]any) {
 // suite plays the suite's pod: it calls f once the pod is there, then ends unless f says not to.
 func (e *env) suite(f func(pod *corev1.Pod) (ends bool)) {
 	e.background(func(ctx context.Context) (bool, error) {
-		l, err := e.c.kube.CoreV1().Pods("").List(ctx, metav1.ListOptions{LabelSelector: keyRun})
+		l, err := e.c.Kube.CoreV1().Pods("").List(ctx, metav1.ListOptions{LabelSelector: target.KeyRun})
 		if err != nil || len(l.Items) == 0 {
 			return false, nil
 		}
@@ -214,7 +214,7 @@ func (e *env) background(f func(context.Context) (bool, error)) {
 	e.Cleanup(func() { cancel(); <-done })
 	go func() {
 		defer close(done)
-		_ = every(ctx, time.Millisecond, func() (bool, error) { return f(ctx) })
+		_ = target.Every(ctx, time.Millisecond, func() (bool, error) { return f(ctx) })
 	}()
 }
 
@@ -230,7 +230,7 @@ func setState(pod *corev1.Pod, s corev1.ContainerState) {
 func (e *env) changeNode(name string, f func(*corev1.Node) error) error {
 	var n corev1.Node
 	e.api.Get(apitest.Nodes, "", name, &n)
-	return e.c.changeNode(context.Background(), &n, f)
+	return e.c.ChangeNode(context.Background(), &n, f)
 }
 
 func (e *env) taints(node string) []corev1.Taint {
@@ -262,7 +262,7 @@ func TestRunOnEdgeNodes(t *testing.T) {
 			}
 		}
 		for _, n := range []string{"core1", "core2"} {
-			if got := e.taints(n); len(got) != 1 || got[0].Key != keyRun || "conformance-"+got[0].Value != pod.Namespace {
+			if got := e.taints(n); len(got) != 1 || got[0].Key != target.KeyRun || "conformance-"+got[0].Value != pod.Namespace {
 				t.Errorf("%s has %v", n, got)
 			}
 		}
@@ -337,7 +337,7 @@ func TestRefusedBeforeAnyChange(t *testing.T) {
 		}},
 		"wrong kind": {args: []string{"-nodes", "core1"}, want: "core1 is of the kind core"},
 		"other edge": {args: []string{"-nodes", "edge3", "-target", "kubeedge"}, want: "edge3 is of the kind other edge", setUp: func(e *env) {
-			e.node("edge3", "a", map[string]string{labelEdgeRole: ""})
+			e.node("edge3", "a", map[string]string{edgev1.LabelEdgeRole: ""})
 		}},
 		"unknown node":          {args: []string{"-nodes", "edge9"}, want: "no node edge9"},
 		"named in another site": {args: []string{"-nodes", "edge1", "-site", "b"}, want: `edge1 is in the site "a", not "b"`},
@@ -352,7 +352,7 @@ func TestRefusedBeforeAnyChange(t *testing.T) {
 		}},
 		"other suite": {want: "another Kubernetes e2e run", setUp: func(e *env) { e.namespace("x", map[string]string{labelE2ERun: "y"}, time.Hour) }},
 		"other run": {want: "clean-up -context dev -run old", setUp: func(e *env) {
-			e.node("core1", "", nil, runTaint("old"))
+			e.node("core1", "", nil, target.RunTaint("old"))
 		}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -452,21 +452,21 @@ func TestSuiteFails(t *testing.T) {
 func (e *env) killed(o options) string {
 	e.Helper()
 	ctx := context.Background()
-	nodes, err := e.c.nodeList(ctx)
+	nodes, err := e.c.NodeList(ctx)
 	if err != nil {
 		e.Fatal(err)
 	}
-	p, err := choose(nodes, o)
+	p, err := target.Choose(nodes, o.selection())
 	if err != nil {
 		e.Fatal(err)
 	}
 	const id = "20260101-000000-abcd"
 	ns, err := e.c.setUp(ctx, id, time.Hour)
 	if err == nil {
-		err = e.c.place(ctx, p, id, ns.CreationTimestamp, o)
+		err = e.c.Place(ctx, p, id, ns.CreationTimestamp)
 	}
 	if err == nil {
-		_, err = e.c.kube.CoreV1().Pods(ns.Name).Create(ctx, suiteManifest(id, p, o, "suite"), metav1.CreateOptions{})
+		_, err = e.c.Kube.CoreV1().Pods(ns.Name).Create(ctx, suiteManifest(id, p, o, "suite"), metav1.CreateOptions{})
 	}
 	if err != nil {
 		e.Fatal(err)
@@ -501,12 +501,12 @@ func TestCleanUpAfterKill(t *testing.T) {
 	}
 	var n corev1.Node
 	e.api.Get(apitest.Nodes, "", "edge2", &n)
-	n.Status.Capacity = corev1.ResourceList{suiteResources[0]: resource.MustParse("5"), "cpu": resource.MustParse("1")}
+	n.Status.Capacity = corev1.ResourceList{target.SuiteResources[0]: resource.MustParse("5"), "cpu": resource.MustParse("1")}
 	e.api.Put(&n)
 	// Those of nobody's, or of another run.
 	e.namespace("later-suite", map[string]string{labelE2ERun: "z"}, -100*time.Hour)
 	e.namespace("earlier-suite", map[string]string{labelE2ERun: "z"}, time.Hour)
-	e.node("core4", "", nil, runTaint("other"))
+	e.node("core4", "", nil, target.RunTaint("other"))
 	keep := e.state()
 	for _, k := range []string{"namespaces//later-suite", "namespaces//earlier-suite", "nodes//core4"} {
 		before[k] = keep[k]
@@ -532,7 +532,7 @@ func TestCleanUpAfterKill(t *testing.T) {
 	n.Status.Capacity = nil
 	e.api.Put(&n)
 	e.same(before)
-	if l, err := e.c.dyn.Resource(referring[2].GroupVersionResource).List(ctx, metav1.ListOptions{}); err != nil || len(l.Items) != 0 {
+	if l, err := e.c.Dyn.Resource(target.Referring[2].GroupVersionResource).List(ctx, metav1.ListOptions{}); err != nil || len(l.Items) != 0 {
 		t.Errorf("API services %v, %v", l, err)
 	}
 	if err := e.c.cleanUp(ctx, "all"); err != nil || len(e.taints("core4")) != 0 {
@@ -569,7 +569,7 @@ func TestSiteLocalSwitch(t *testing.T) {
 // A platform pod that came to an edge node while its taint was off does not stay.
 func TestMovesStrays(t *testing.T) {
 	e := newEnv(t)
-	tolerant := corev1.Toleration{Key: labelEdgeRole, Operator: corev1.TolerationOpExists}
+	tolerant := corev1.Toleration{Key: edgev1.LabelEdgeRole, Operator: corev1.TolerationOpExists}
 	e.pod("shop", "old", "edge1", "ReplicaSet", time.Hour)
 	e.pod("shop", "web", "core1", "ReplicaSet", time.Hour)
 	e.pod("shop", "pending", "", "ReplicaSet", time.Hour)
@@ -612,17 +612,17 @@ func (e *env) guard() {
 	e.api.Put(&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: "guard"},
 		Spec: appsv1.DeploymentSpec{Replicas: ptr.To[int32](2)}, Status: appsv1.DeploymentStatus{Replicas: 2, ObservedGeneration: 1}})
 	e.background(func(ctx context.Context) (bool, error) {
-		d, err := e.c.kube.AppsV1().Deployments("shop").Get(ctx, "guard", metav1.GetOptions{})
+		d, err := e.c.Kube.AppsV1().Deployments("shop").Get(ctx, "guard", metav1.GetOptions{})
 		if err != nil {
 			return false, nil
 		}
 		if d.Status.Replicas != *d.Spec.Replicas {
 			d.Status.Replicas, d.Status.ObservedGeneration = *d.Spec.Replicas, d.Generation
-			_, _ = e.c.kube.AppsV1().Deployments("shop").UpdateStatus(ctx, d, metav1.UpdateOptions{})
+			_, _ = e.c.Kube.AppsV1().Deployments("shop").UpdateStatus(ctx, d, metav1.UpdateOptions{})
 		}
 		if *d.Spec.Replicas > 0 {
 			_ = e.changeNode("edge1", func(n *corev1.Node) error {
-				if !hasTaint(n, edgeTaint) {
+				if !target.HasTaint(n, edgeTaint) {
 					n.Spec.Taints = append(n.Spec.Taints, edgeTaint)
 				}
 				return nil
@@ -662,7 +662,7 @@ func TestTaintComesBackLater(t *testing.T) {
 		return false
 	})
 	dir, err := e.c.run(e.options(), nil)
-	if !errors.Is(err, errClosed) {
+	if !errors.Is(err, target.ErrClosed) {
 		t.Errorf("got %v", err)
 	}
 	e.same(before)
@@ -699,7 +699,7 @@ func TestPause(t *testing.T) {
 	if _, err := e.c.run(e.options("-pause", "shop/guard"), nil); err != nil {
 		t.Fatal(err)
 	}
-	d, err := e.c.kube.AppsV1().Deployments("shop").Get(context.Background(), "guard", metav1.GetOptions{})
+	d, err := e.c.Kube.AppsV1().Deployments("shop").Get(context.Background(), "guard", metav1.GetOptions{})
 	if err != nil || *d.Spec.Replicas != 2 || len(d.Labels)+len(d.Annotations) != 0 {
 		t.Errorf("%+v, %v", d, err)
 	}
@@ -731,7 +731,7 @@ func TestUndoFails(t *testing.T) {
 }
 
 func TestSuiteArgs(t *testing.T) {
-	got := suiteArgs(&plan{others: make([]corev1.Node, 2)}, []string{"--dns-domain=example.org"})
+	got := suiteArgs(&target.Plan{Others: make([]corev1.Node, 2)}, []string{"--dns-domain=example.org"})
 	if got != "--non-blocking-taints=conformance.2you.io/run --allowed-not-ready-nodes=2 --dns-domain=example.org" {
 		t.Errorf("got %s", got)
 	}
@@ -785,7 +785,7 @@ func TestConnect(t *testing.T) {
 		t.Fatal(err)
 	}
 	c, err := connect(file, "dev", log.New(io.Discard, "", 0))
-	if err != nil || c.flags != "-kubeconfig "+file+" -context dev" {
+	if err != nil || c.Flags != "-kubeconfig "+file+" -context dev" {
 		t.Errorf("%+v, %v", c, err)
 	}
 	if _, err = connect(file, "prod", nil); err == nil {
@@ -811,26 +811,4 @@ func TestNotAllowedToStart(t *testing.T) {
 		t.Errorf("got %v", err)
 	}
 	e.same(before)
-}
-
-func TestLongestAutonomy(t *testing.T) {
-	node := func(seconds string) corev1.Node {
-		n := corev1.Node{}
-		if seconds != "" {
-			n.Annotations = map[string]string{edgev1.AnnotationAutonomySeconds: seconds}
-		}
-		return n
-	}
-	for _, c := range []struct {
-		nodes []corev1.Node
-		want  *int64
-	}{
-		{[]corev1.Node{node("300"), node("60")}, ptr.To[int64](300)},
-		{[]corev1.Node{node("60"), node("300")}, ptr.To[int64](300)},
-		{[]corev1.Node{node("300"), node("")}, nil},
-	} {
-		if got := longestAutonomy(c.nodes); !ptr.Equal(got, c.want) {
-			t.Errorf("%v: %v", c.nodes, got)
-		}
-	}
 }
