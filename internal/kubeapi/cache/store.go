@@ -174,6 +174,10 @@ type selMeta struct {
 	Since uint64 `json:"since,omitempty"`
 	// Deleted is of a mark made by a delete, not by a get: it matters only as long as there are such copies.
 	Deleted bool `json:"deleted,omitempty"`
+	// Written is of a get that the client has not sent: it has written the object, which its stored lists lack.
+	Written bool `json:"written,omitempty"`
+	// Deleting is of a get whose object is being deleted: a write may be the end of it.
+	Deleting bool `json:"deleting,omitempty"`
 }
 
 // stored reports whether m is of a stored set: those always have a kind.
@@ -626,6 +630,11 @@ func (s *Store) replace(id, key string, m selMeta, objs []storedObject, base uin
 	}
 	out := replacement{meta: m}
 	err := s.update(func(tx *bolt.Tx) error {
+		if b := selBucket(tx, id, key); m.Written && (b == nil || !readMeta(b).Written) {
+			if err := makeRoom(tx, id, maxWritten, func(m selMeta) bool { return m.Written }); err != nil {
+				return err
+			}
+		}
 		b, ob, err := createSelBucket(tx, id, key)
 		if err != nil {
 			return err
@@ -750,11 +759,12 @@ func (s *Store) apply(id, key string, m selMeta, changes ...change) error {
 	})
 }
 
-// Bounds per identity of the marks kept: of reads, and of deletes. They are apart so that a client that deletes many
-// objects does not lose what it asks for when it starts.
+// Bounds per identity of what is kept: marks of reads, marks of deletes, and objects written. They are apart so that a
+// client that writes or deletes many objects does not lose what it asks for when it starts.
 const (
 	maxMissing = 100
 	maxGone    = 500
+	maxWritten = 500
 )
 
 // markMissing keeps that sel found no object, or no such API, instead of what is stored for it; see selMeta.Since.
@@ -779,7 +789,11 @@ func (s *Store) markMissing(id string, sel selector, since uint64, deleted bool,
 			since, deleted = max(since, have.Since), deleted && have.Deleted
 		}
 		if !have.Missing || have.Deleted != deleted {
-			if err := makeRoom(tx, id, deleted); err != nil {
+			limit := maxMissing
+			if deleted {
+				limit = maxGone
+			}
+			if err := makeRoom(tx, id, limit, func(m selMeta) bool { return m.Missing && m.Deleted == deleted }); err != nil {
 				return err
 			}
 		}
@@ -799,24 +813,21 @@ func (s *Store) markMissing(id string, sel selector, since uint64, deleted bool,
 	})
 }
 
-// makeRoom drops id's mark longest unused if there are as many as may be of those by deletes, or by reads.
-func makeRoom(tx *bolt.Tx, id string, deleted bool) error {
-	marks, limit := 0, maxMissing
-	if deleted {
-		limit = maxGone
-	}
+// makeRoom drops id's selection longest unused of those that are such, if there are as many as may be.
+func makeRoom(tx *bolt.Tx, id string, limit int, such func(selMeta) bool) error {
+	have := 0
 	var oldest string
 	var used time.Time
 	each(tx, id, func(b *bolt.Bucket, m selMeta) {
-		if !m.Missing || m.Deleted != deleted {
+		if !such(m) {
 			return
 		}
-		if u := readUsed(b); marks == 0 || u.Before(used) {
+		if u := readUsed(b); have == 0 || u.Before(used) {
 			oldest, used = m.Selector.key(), u
 		}
-		marks++
+		have++
 	})
-	if marks < limit {
+	if have < limit {
 		return nil
 	}
 	return dropBucket(tx, id, oldest)
@@ -876,6 +887,45 @@ func (s *Store) hasMissing(id string, sel selector) (has bool, err error) {
 		return nil
 	})
 	return has, err
+}
+
+// asked notes that the client has sent the get under key itself; see selMeta.Written. It writes only the first time.
+func (s *Store) asked(id, key string) error {
+	if m, err := s.meta(id, key); err != nil || !m.Written {
+		return err
+	}
+	return s.update(func(tx *bolt.Tx) error {
+		b := selBucket(tx, id, key)
+		if b == nil {
+			return nil
+		}
+		m := readMeta(b)
+		m.Written = false
+		return writeMeta(b, m)
+	})
+}
+
+// listed is a stored list, and whether it has an object asked about.
+type listed struct {
+	selMeta
+	has bool
+}
+
+// about returns what id has stored that may tell of the get sel: its own set or mark, and the lists of its resource.
+func (s *Store) about(id string, sel selector) (own selMeta, lists []listed, err error) {
+	objKey := []byte(objectKey(sel.Namespace, sel.Name))
+	err = s.view(func(tx *bolt.Tx) error {
+		if b := selBucket(tx, id, sel.key()); b != nil {
+			own = readMeta(b)
+		}
+		each(tx, id, func(b *bolt.Bucket, m selMeta) {
+			if s := m.Selector; m.stored() && !s.Get && (s.Namespace == "" || s.Namespace == sel.Namespace) {
+				lists = append(lists, listed{m, b.Bucket(bucketObjects).Get(objKey) != nil})
+			}
+		}, sel.listPrefix())
+		return nil
+	})
+	return own, lists, err
 }
 
 // dropMissing drops id's missingMarks of sel. It writes only when there are any.

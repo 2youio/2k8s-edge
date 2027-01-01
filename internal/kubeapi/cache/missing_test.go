@@ -1,8 +1,11 @@
 package cache
 
 import (
+	"context"
 	"errors"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
@@ -11,6 +14,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
@@ -71,7 +75,7 @@ func TestMissingObjectAppears(t *testing.T) {
 			if resp, body := e.do(http.MethodPatch, tok, kubeadmConfig, mediaJSON, strings.NewReader("{}")); resp.StatusCode != http.StatusOK {
 				e.t.Fatalf("apply: %d %s", resp.StatusCode, body)
 			}
-		}, http.StatusServiceUnavailable},
+		}, http.StatusOK},
 		"create elsewhere": {func(e *env, tok string) {
 			e.api.put(pod("kube-system", "p", "", nil))
 			if resp, body := e.do(http.MethodPost, tok, "/api/v1/namespaces/kube-system/pods", mediaJSON, strings.NewReader("{}")); resp.StatusCode != http.StatusOK {
@@ -88,6 +92,172 @@ func TestMissingObjectAppears(t *testing.T) {
 			e.expect(tc.want, tok, kubeadmConfig)
 		})
 	}
+}
+
+// A client writes an object that none of its lists has, without asking for it before.
+func TestWrittenObjectNotInAnOldList(t *testing.T) {
+	const path = widgets + "/w1"
+	create := func(e *localEnv) { e.send(201, e.tok, http.MethodPost, widgets, widget("w1", mine)) }
+	for name, tc := range map[string]struct {
+		lists []string
+		learn func(e *localEnv)
+		want  int
+	}{
+		"create":              {[]string{widgets}, create, http.StatusOK},
+		"create, no list":     {nil, create, http.StatusServiceUnavailable},
+		"create, not covered": {[]string{widgets + "?labelSelector=x"}, create, http.StatusServiceUnavailable},
+		"create, two lists":   {[]string{widgets, widgets + "?fieldSelector=metadata.name%3Dw1"}, create, http.StatusOK},
+		"create, watched another": {[]string{widgets}, func(e *localEnv) {
+			e.watch(e.tok, widgets+"?watch=1&labelSelector=x")
+			e.waitWatches(1)
+			create(e)
+		}, http.StatusOK},
+		"last finalizer": {[]string{widgets}, func(e *localEnv) {
+			w := widget("w1", mine)
+			w.SetFinalizers([]string{"example.com/f"})
+			w = e.send(201, e.tok, http.MethodPost, widgets, w)
+			e.send(200, e.tok, http.MethodDelete, path, nil)
+			w = e.core("widgets", "w1")
+			w.SetFinalizers(nil)
+			e.send(200, e.tok, http.MethodPut, path, w)
+		}, http.StatusNotFound},
+		"create elsewhere": {[]string{widgets}, func(e *localEnv) { e.api.put(widget("w1", mine)) }, http.StatusNotFound},
+		"create and delete": {[]string{widgets}, func(e *localEnv) {
+			create(e)
+			e.send(200, e.tok, http.MethodDelete, path, nil)
+		}, http.StatusNotFound},
+		"create, deleted elsewhere": {[]string{widgets}, func(e *localEnv) {
+			create(e)
+			e.api.remove(widget("w1", mine))
+			e.read(200, widgets)
+		}, http.StatusNotFound},
+		"update": {[]string{widgets}, func(e *localEnv) {
+			w := widget("w1", mine)
+			w.SetResourceVersion(e.api.put(w).(*unstructured.Unstructured).GetResourceVersion())
+			e.send(200, e.tok, http.MethodPut, path, w)
+		}, http.StatusOK},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newLocalEnv(t, func(c *Config) { c.OfflineWrites = offlinewrites.Preset{} })
+			for _, l := range tc.lists {
+				e.read(200, l)
+			}
+			tc.learn(e)
+			e.tun.set(true)
+			e.restart()
+			e.read(tc.want, path)
+		})
+	}
+}
+
+// A client that creates many objects has the last ones, and keeps what it has asked for.
+func TestWrittenObjectsAreBounded(t *testing.T) {
+	e := newEnv(t)
+	sel := func(name string) selector {
+		return selector{Get: true, Version: "v1", Resource: "configmaps", Namespace: "ns", Name: name}
+	}
+	start := time.Now()
+	store := func(name string, i int, written bool) {
+		cm := configMap("ns", name, nil)
+		cm.ResourceVersion = strconv.Itoa(i + 1)
+		o, err := toStored(cm)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := newMeta(sel(name), cm.GroupVersionKind(), uint64(i+1))
+		m.Written = written
+		if _, err := e.store.replace(userA, sel(name).key(), m, []storedObject{o}, 0, start.Add(time.Duration(i)*time.Second)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	store("asked", 0, false)
+	for i := range maxWritten + 1 {
+		store(strconv.Itoa(i), i+1, true)
+	}
+	for name, want := range map[string]bool{"asked": true, "0": false, "1": true, strconv.Itoa(maxWritten): true} {
+		if m, err := e.store.meta(userA, sel(name).key()); err != nil || m.stored() != want {
+			t.Errorf("%s: %+v %v", name, m, err)
+		}
+	}
+}
+
+// Once the client has asked for what it has written, it is kept like any other get.
+func TestWrittenObjectAskedFor(t *testing.T) {
+	get := selector{Get: true, Group: "example.com", Version: "v1", Resource: "widgets", Name: "w1"}
+	e := newLocalEnv(t, func(c *Config) { c.OfflineWrites = offlinewrites.Preset{} })
+	written := func(want bool) {
+		t.Helper()
+		if m, err := e.store.meta(userA, get.key()); err != nil || !m.stored() || m.Written != want {
+			t.Fatalf("%+v %v", m, err)
+		}
+	}
+	e.read(200, widgets)
+	e.send(201, e.tok, http.MethodPost, widgets, widget("w1", mine))
+	written(true)
+	e.read(200, widgets+"/w1")
+	written(false)
+	e.api.remove(widget("w1", mine))
+	e.read(200, widgets)
+	e.send(201, e.tok, http.MethodPost, widgets, widget("w1", mine))
+	written(false)
+}
+
+// Lists of other namespaces say nothing of an object, and a dry run creates none.
+func TestCreatedObjectInANamespace(t *testing.T) {
+	const own = configMaps + "/own"
+	for name, tc := range map[string]struct {
+		list, query string
+		want        int
+	}{
+		"all namespaces": {"/api/v1/configmaps", "", http.StatusOK},
+		"the same one":   {configMaps, "", http.StatusOK},
+		"another":        {"/api/v1/namespaces/default/configmaps", "", http.StatusServiceUnavailable},
+		"only a dry run": {configMaps, "?dryRun=All", http.StatusNotFound},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t, knowsOffline)
+			tok := e.token("kube-system:a")
+			e.expect(http.StatusOK, tok, tc.list)
+			e.api.put(configMap("kube-system", "own", nil)) // the fake one creates nothing itself
+			if resp, body := e.do(http.MethodPost, tok, configMaps+tc.query, mediaJSON, strings.NewReader("{}")); resp.StatusCode != http.StatusOK {
+				t.Fatalf("create: %d %s", resp.StatusCode, body)
+			}
+			e.tun.set(true)
+			e.expect(tc.want, tok, own)
+		})
+	}
+}
+
+// The answer to a write may have only the object's metadata.
+func TestWrittenMetadataIsNotStored(t *testing.T) {
+	e := newEnv(t, knowsOffline)
+	tok := e.token("kube-system:a")
+	e.expect(http.StatusOK, tok, configMaps)
+	r := httptest.NewRequest(http.MethodPatch, configMaps+"/own", nil)
+	r = r.WithContext(context.WithValue(r.Context(), clientKey{}, &client{id: userA}))
+	body := `{"kind":"PartialObjectMetadata","apiVersion":"meta.k8s.io/v1","metadata":{"name":"own","namespace":"kube-system","resourceVersion":"900"}}`
+	if err := e.cache.noteWritten(&http.Response{StatusCode: http.StatusOK, Request: r, Body: io.NopCloser(strings.NewReader(body))}); err != nil {
+		t.Fatal(err)
+	}
+	get := selector{Get: true, Version: "v1", Resource: "configmaps", Namespace: "kube-system", Name: "own"}
+	if m, err := e.store.meta(userA, get.key()); err != nil || m.stored() {
+		t.Errorf("%+v %v", m, err)
+	}
+}
+
+// A watched list gets the object by itself: no copy of its own is stored.
+func TestCreatedObjectInAWatchedList(t *testing.T) {
+	e := newLocalEnv(t, func(c *Config) { c.OfflineWrites = offlinewrites.Preset{} })
+	w := e.watch(e.tok, widgets+"?watch=1")
+	e.waitWatches(1)
+	e.send(201, e.tok, http.MethodPost, widgets, widget("w1", mine))
+	w.next()
+	get := selector{Get: true, Group: "example.com", Version: "v1", Resource: "widgets", Name: "w1"}
+	if m, err := e.store.meta(userA, get.key()); err != nil || m.stored() {
+		t.Errorf("%+v %v", m, err)
+	}
+	e.tun.set(true)
+	e.read(200, widgets+"/w1")
 }
 
 // The object is in a list that the client does not watch, and is deleted.

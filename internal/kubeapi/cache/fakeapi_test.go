@@ -540,6 +540,7 @@ func (f *fakeAPI) writeCustom(w http.ResponseWriter, r *http.Request, fp fakePat
 			now := metav1.Now()
 			have = have.DeepCopy()
 			have.SetDeletionTimestamp(&now)
+			have.SetDeletionGracePeriodSeconds(new(int64))
 			f.write(w, r, http.StatusOK, f.put(have))
 			return
 		}
@@ -555,6 +556,15 @@ func (f *fakeAPI) writeCustom(w http.ResponseWriter, r *http.Request, fp fakePat
 			return
 		}
 		now.SetUID(have.GetUID())
+		if have.GetDeletionTimestamp() != nil {
+			now.SetDeletionTimestamp(have.GetDeletionTimestamp())
+			now.SetDeletionGracePeriodSeconds(have.GetDeletionGracePeriodSeconds())
+			if len(now.GetFinalizers()) == 0 {
+				f.remove(have)
+				f.write(w, r, http.StatusOK, now)
+				return
+			}
+		}
 	case r.Method == http.MethodPost:
 		now.SetUID(uuid.NewUUID())
 	}

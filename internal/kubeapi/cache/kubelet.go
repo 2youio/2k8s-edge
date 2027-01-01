@@ -39,6 +39,7 @@ func (c *Cache) noteWritten(resp *http.Response) error {
 		return nil
 	}
 	deleted := r.Method == http.MethodDelete && sub == ""
+	exists := !deleted && (sub == "" || sub == "status") // the answer is the object, which may be new
 	if resp.StatusCode/100 != 2 {
 		if deleted && sel.Name != "" && resp.StatusCode == http.StatusNotFound {
 			return c.noteDeletedBefore(resp, cl, sel)
@@ -47,10 +48,6 @@ func (c *Cache) noteWritten(resp *http.Response) error {
 	}
 	var err error
 	switch {
-	case r.Method == http.MethodPost && sel.Name == "":
-		if err := c.noteCreated(resp, cl, sel); err != nil {
-			return err
-		}
 	case deleted && sel.Name == "":
 		if err := c.noteDeletedAll(resp, cl, sel); err != nil {
 			return err
@@ -59,7 +56,8 @@ func (c *Cache) noteWritten(resp *http.Response) error {
 		if err := c.noteDeleted(resp, cl, sel); err != nil {
 			return err
 		}
-	default: // the object may exist now
+	case exists: // noted below
+	default:
 		err = c.cfg.Store.dropMissing(string(cl.id), sel)
 	}
 	if err != nil {
@@ -67,10 +65,18 @@ func (c *Cache) noteWritten(resp *http.Response) error {
 	}
 	if all := c.cfg.OfflineWrites.Refreshes(sel.gvr().GroupResource()); all || (deleted && sel.Name == "") {
 		if _, err := readAnswer(resp); err != nil { // first: the connection may break meanwhile
+			if exists {
+				err = errors.Join(err, c.cfg.Store.dropMissing(string(cl.id), sel))
+			}
 			return err
 		}
 		if err := c.refreshLists(r.Context(), cl, sel.gvr().GroupResource(), all); err != nil {
 			c.cfg.Logf("cache: lists of %s of %s, after a write: %v", sel.Resource, cl.id, err)
+		}
+	}
+	if exists {
+		if err := c.noteExists(resp, cl, sel); err != nil {
+			return err
 		}
 	}
 	if cl.kubelet() && sel.gvr() == storagev1.SchemeGroupVersion.WithResource("csinodes") {
@@ -254,27 +260,63 @@ func (c *Cache) noteDeletedAll(resp *http.Response, cl *client, sel selector) er
 	return nil
 }
 
-// noteCreated keeps an object that its client looked for in vain and then created: when it starts
-// again, maybe offline, it looks for it again.
-func (c *Cache) noteCreated(resp *http.Response, cl *client, sel selector) error {
-	marked, err := c.cfg.Store.hasMissing(string(cl.id), sel)
-	if err != nil || !marked { // most clients create without looking
+// noteExists keeps the object that cl has written if what is stored says that there is none, as cl may ask for it when it
+// starts again, maybe offline. Of an answer without the whole object only the marks go. An error is of the answer.
+func (c *Cache) noteExists(resp *http.Response, cl *client, sel selector) error {
+	id := string(cl.id)
+	failed := func(err error) {
+		if err != nil {
+			c.cfg.Logf("cache: %s of %s, written: %v", sel.path(), id, err)
+		}
+	}
+	marked, err := c.cfg.Store.hasMissing(id, sel)
+	own, lists, lerr := c.cfg.Store.about(id, sel)
+	if err = errors.Join(err, lerr); err != nil || !(marked || own.Deleting || c.sayNone(cl.id, sel, own, lists)) { // as for most writes
+		failed(err)
 		return nil
 	}
 	obj, rerr := answeredObject(resp)
-	_, partial := obj.(*metav1.PartialObjectMetadata)
-	if acc, err := meta.Accessor(obj); err == nil && rerr == nil {
-		sel.Name = acc.GetName() // without one, as in a Table, it may be any object
-	}
-	if sel.Name != "" && !partial {
-		if m, err := c.cfg.Store.meta(string(cl.id), sel.key()); err == nil && m.Missing {
-			_ = c.storeRead(cl.id, sel, obj, 0) // the answer is good without
+	if acc, err := meta.Accessor(obj); rerr == nil && err == nil && acc.GetName() != "" {
+		named := sel.Name != ""
+		sel.Name = acc.GetName()
+		if uid, gone := deletion(obj); gone && acc.GetDeletionTimestamp() != nil { // it was the last finalizer
+			_, err := c.noteGone(id, sel, uid, true)
+			failed(err)
+			return nil
+		}
+		if c.outdatedGet(cl.id, sel, obj) {
+			return nil
+		}
+		if !named {
+			own, lists, err = c.cfg.Store.about(id, sel)
+			failed(err)
+		}
+		asked := own.stored() && !own.Written || own.Missing && !own.Deleted
+		if _, partial := obj.(*metav1.PartialObjectMetadata); !partial && (own.Missing || c.sayNone(cl.id, sel, own, lists)) {
+			_ = c.storeGet(cl.id, sel, obj, 0, !asked) // the answer is good without
 		}
 	}
-	if err := c.cfg.Store.dropMissing(string(cl.id), sel); err != nil {
-		c.cfg.Logf("cache: %s of %s, created: %v", sel.path(), cl.id, err)
-	}
+	failed(c.cfg.Store.dropMissing(id, sel))
 	return rerr
+}
+
+// sayNone reports whether the newest of own and lists that can tell says that there is no object of the get sel, or if
+// that has no name, whether one may. A list that is watched does not count: it is soon to have the object.
+func (c *Cache) sayNone(id Identity, sel selector, own selMeta, lists []listed) bool {
+	req := byName(sel)
+	none, rv := false, own.RV
+	for _, l := range lists {
+		covering := covers(l.selMeta, req)
+		if covering && !l.has {
+			if _, live, err := c.state(id, l.Selector); err == nil && live {
+				return false
+			}
+		}
+		if covering = covering || (sel.Name == "" && l.Selector.Labels == ""); l.RV > rv && (l.has || covering) {
+			none, rv = !l.has, l.RV
+		}
+	}
+	return none
 }
 
 // readAnswer returns the body of resp, and leaves it to be read again.

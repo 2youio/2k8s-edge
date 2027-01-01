@@ -111,6 +111,8 @@ answer the client's identity the same while the tunnel is down, also after a res
 get, list or watch of that identity has shown the object or a write of it may have created it. The same holds for the apiserver's `404` to a list, which says that it does not
 serve the API. It SHALL keep the 100 such answers per identity used last,
 and that of the last 500 objects the identity has deleted while a stored list of its own still has them.
+An object that a client has written, and that a stored list which it does not watch lacks, SHALL be there for its gets: the
+last 500 per identity that it has not asked for.
 
 #### Scenario: calico-node after a reboot during an outage
 - **WHEN** calico-node, which reads the ConfigMaps `kubeadm-config` and `full-cluster-state` whenever it starts, has got `404` for one or both online, and its node reboots during an outage
@@ -129,8 +131,8 @@ and that of the last 500 objects the identity has deleted while a stored list of
 - **THEN** it gets the same again: `2k8s-kube-api` has asked the apiserver meanwhile
 
 #### Scenario: The client creates it
-- **WHEN** the client creates the object with a `POST` after the `404`, and starts again while the tunnel is down
-- **THEN** its get is answered with the object
+- **WHEN** the client creates or updates the object after the `404`, or after a list without it that it does not watch, and starts again while the tunnel is down
+- **THEN** its get is answered with the object, unless the answer to the write broke off or had only a part of the object
 
 #### Scenario: No such path
 - **WHEN** the `404` to a get was about the path, as for an API that the cluster does not serve

@@ -101,16 +101,30 @@ func (c *Cache) touch(id Identity, sel selector) {
 // storeRead stores an online answer under the client's identity (see
 // supersededBy for base). It logs failures to write.
 func (c *Cache) storeRead(id Identity, sel selector, obj runtime.Object, base uint64) error {
+	if sel.Get {
+		return c.storeGet(id, sel, obj, base, false)
+	}
 	rv, err := objectRV(obj)
 	if err != nil {
 		return err
 	}
-	if !sel.Get {
-		s, err := c.selection(id, sel)
-		if err != nil {
+	s, err := c.selection(id, sel)
+	if err != nil {
+		return err
+	}
+	return c.storeList(s, obj, rv, base)
+}
+
+// storeGet stores obj as storeRead does; see selMeta.Written.
+func (c *Cache) storeGet(id Identity, sel selector, obj runtime.Object, base uint64, written bool) error {
+	rv, err := objectRV(obj)
+	if err != nil {
+		return err
+	}
+	if !written {
+		if err := c.cfg.Store.asked(string(id), sel.key()); err != nil {
 			return err
 		}
-		return c.storeList(s, obj, rv, base)
 	}
 	if rv == base {
 		return nil
@@ -120,6 +134,10 @@ func (c *Cache) storeRead(id Identity, sel selector, obj runtime.Object, base ui
 		return err
 	}
 	m := newMeta(sel, obj.GetObjectKind().GroupVersionKind(), rv)
+	m.Written = written
+	if acc, err := meta.Accessor(obj); err == nil {
+		m.Deleting = acc.GetDeletionTimestamp() != nil
+	}
 	r, err := c.cfg.Store.replace(string(id), sel.key(), m, []storedObject{o}, base, c.usedNow())
 	if err != nil {
 		c.cfg.Logf("cache: storing %s for %s: %v", sel.path(), id, err)
@@ -220,13 +238,18 @@ func (c *Cache) storedGet(req *request) (runtime.Object, error) {
 	return c.objectAnswer(req, obj)
 }
 
+// byName is the list that has just the object of the get sel.
+func byName(sel selector) *request {
+	return &request{gvr: sel.gvr(), namespace: sel.Namespace, labels: labels.Everything(),
+		fields: fields.OneTermEqualSelector("metadata.name", sel.Name)}
+}
+
 // storedObject is the object of a get as the apiserver sent it, from the newest stored selection
 // that can tell: one holding it, or one that would hold it if it existed (404). A get that found
 // no object can if there is none, or if the one that is stored is older.
 func (c *Cache) storedObject(id Identity, get selector) (runtime.Object, error) {
 	key, gvr := get.key(), get.gvr()
-	byName := request{gvr: gvr, namespace: get.Namespace, labels: labels.Everything(),
-		fields: fields.OneTermEqualSelector("metadata.name", get.Name)}
+	named := byName(get)
 	object := get
 	object.Subresource = ""
 	markKey := object.key()
@@ -259,7 +282,7 @@ func (c *Cache) storedObject(id Identity, get selector) (runtime.Object, error) 
 			}
 			return obj, err
 		}
-		if !exists && (m.Missing || covers(m, &byName)) {
+		if !exists && (m.Missing || covers(m, named)) {
 			return nil, notFound
 		}
 	}
