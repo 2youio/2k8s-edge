@@ -1289,6 +1289,7 @@ func TestOfflineRetriesLogOnce(t *testing.T) {
 		defer e.stop()
 		e.watch(e.token("kube-system:a"), configMaps+"?watch=1")
 		e.waitWatches(1)
+		synctest.Wait() // for the answer: without it the request would be sent again, and nothing logged
 		down.Store(true)
 		e.up.CloseClientConnections()
 		time.Sleep(500 * time.Millisecond)
