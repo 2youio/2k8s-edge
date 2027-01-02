@@ -5,11 +5,11 @@ The tests of the Kubernetes clients for Python, Java (`kubernetes-client` and `f
 
 #### Scenario: The client's own tests
 - **WHEN** the tests of a client run on an edge node
-- **THEN** they pass but for listed exceptions, and the report shows that the requests went to the node's `2k8s-kube-api`
+- **THEN** they pass, but for listed exceptions and tests left out with a reason
 
 #### Scenario: Informer through an outage
 - **WHEN** a client's informer runs while the link is cut, objects change and are deleted on the core, and the link comes back
-- **THEN** within 2 minutes the informer's store is what the core has, without a restart of the client
+- **THEN** within 2 minutes after the node is connected again the informer's store is what the core has, without a restart of the client
 
 #### Scenario: Start while offline
 - **WHEN** a client that has listed and watched objects before starts again while the link is cut

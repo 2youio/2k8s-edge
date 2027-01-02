@@ -7,6 +7,11 @@ services and hosts restart. More apps are to come.
 |---|---|---|---|---|---|---|
 | podinfo | 7.1.0 | passed | passed | passed, 3 tests | `main` | v1.37.0 |
 | cert-manager | v1.22.0 | passed | passed | passed, 363 tests | `main` | v1.37.0 |
+| client-go | v0.37.4 | passed | passed | passed, 6 examples | `main` | v1.37.0 |
+| Kubernetes' Java client | v28.0.0 | passed | passed | passed, 23 tests, 1 excepted | `main` | v1.37.0 |
+| fabric8, a Java client | v8.0.0 | passed | passed | passed, 317 tests, 1 excepted | `main` | v1.37.0 |
+| Kubernetes' Python client | v37.0.3 | passed | passed | passed, 51 tests | `main` | v1.37.0 |
+| kube-rs, a Rust client | 5.3.0 | passed | passed | passed, 29 tests | `main` | v1.37.0 |
 
 - **Smoke:** data is written, the app's pods restart, the data is read.
 - **Outage:** the link to the core is cut. Then a container of each workload is killed, the kubelet and `2k8s-kube-api` restart, the pods of
@@ -25,6 +30,12 @@ So for an app that must answer through restarts of hosts:
 - run a replica of it on each node that has clients;
 - expect that members of a cluster on several nodes, such as a database with replicas, lose each other when a host restarts offline.
 
+**A pod on an edge node logs in to the API with a token, not with a client certificate.** `kubernetes.default` leads to `2k8s-kube-api`, which
+ends TLS and answers `401` to a certificate that is not the kubelet's. ServiceAccount tokens, which nearly all apps use, work.
+
+**In a site, read EndpointSlices, not Endpoints.** In an Endpoints object a pod on an edge node
+[sees only the pods on its own node](../README.md#sites-services-stay-local). A program that waits there for a pod of another node waits for ever.
+
 **Images must be on the node, and `imagePullPolicy` must not be `Always`,** or a pod does not start again offline.
 
 ## Each app
@@ -35,6 +46,22 @@ So for an app that must answer through restarts of hosts:
 the certificate is in a Secret the node has. Three tests of its suite passed only the second time. cert-manager itself renews nothing until the link is back.
 Left out of its suite: ACME with its HTTP01 and DNS01 tests, Gateway and Ingress, Venafi, and the sample external issuer. They need an account, or servers
 that the test cluster lacks.
+
+**The API clients** have their own tests run in a pod on an edge node, against the node's API. Besides, a program for each client keeps an informer of
+ConfigMaps on each node, and takes part in a leader election. Its outage has a part of its own first, in which nothing restarts:
+
+- While the link is cut, the informer keeps what it knew and nobody leads. An object is made and one deleted on the core.
+- Within 2 minutes after the nodes are back, each informer has just what the core has, without a restart of the program, and one of them leads.
+- After a restart of its container or its host, the link still cut, the informer is in sync with the objects of before.
+
+What their tests found:
+
+- Kubernetes' Java client has a test that logs in with a client certificate, which fails for the reason above. Two tests of kube-rs do so too, and are left out.
+- Two tests of fabric8 want an Endpoints object with a pod on another node. One is an exception, as it fails
+  unless both are on one node, and one, which would wait for ever, is left out.
+- A test of Kubernetes' Python client lists, changes objects and then watches from that list. It misses events if the same list was read again
+  meanwhile, and passes the second time: a fault of `2k8s-kube-api`. An informer still ends up with what the core has.
+- A test of kube-rs asks the kubelet on `localhost`, which a pod cannot, and is left out.
 
 ## How they were run
 
