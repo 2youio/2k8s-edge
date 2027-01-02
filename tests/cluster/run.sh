@@ -492,6 +492,11 @@ for ds in cni-edge kube-proxy-edge coredns-edge; do
 done
 kubectl get nodes -o wide
 if [ "$with" = conformance ]; then
+    # kind mounts files over two of /sys, and then no pod with a user namespace of its own gets a /sys.
+    for host in $cores "$edge" "$edge-2"; do
+        # shellcheck disable=SC2016 # expanded on the host
+        docker exec "$host" sh -c 'for f in name uuid; do while umount "/sys/devices/virtual/dmi/id/product_$f" 2>/dev/null; do :; done; done'
+    done
     wait_for 180 kubectl -n 2k8s-edge wait --for=condition=edge.2you.io/PodAccess pod -l app.kubernetes.io/name=2k8s-hub --timeout=5s
     echo "=== ready for tests/conformance: $distribution $2"
     exit
