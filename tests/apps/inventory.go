@@ -28,7 +28,6 @@ type inventory map[string][]string
 // comeAndGo are kinds that the cluster itself makes all the time, or that go with others.
 var comeAndGo = []schema.GroupResource{
 	{Resource: "nodes"}, {Resource: "namespaces"}, {Resource: "persistentvolumes"}, {Resource: "componentstatuses"},
-	{Group: "certificates.k8s.io", Resource: "certificatesigningrequests"},
 	{Group: "storage.k8s.io", Resource: "csinodes"}, {Group: "storage.k8s.io", Resource: "volumeattachments"},
 	{Group: "networking.k8s.io", Resource: "ipaddresses"},
 	// Calico's API server shows one for each namespace and ServiceAccount, and refuses to delete it.
@@ -147,7 +146,9 @@ const (
 	groupCRDs = "customresourcedefinitions.apiextensions.k8s.io"
 	// An object of these without its server stops requests of others.
 	groupAPIs = "apiservices.apiregistration.k8s.io"
-	webhooks  = "webhookconfigurations.admissionregistration.k8s.io"
+	// Kubelets make these all the time.
+	requests = "certificatesigningrequests.certificates.k8s.io"
+	webhooks = "webhookconfigurations.admissionregistration.k8s.io"
 )
 
 func calls(o found) bool {
@@ -167,7 +168,11 @@ func (c *cluster) sweep(ctx context.Context, a *app, before inventory, installed
 		}
 		left = nil
 		for _, o := range all {
-			if late(&o.Unstructured, installed, namespaces) && !matches(a.Objects, o.GetName()) {
+			named := matches(a.Objects, o.GetName())
+			if o.GroupResource().String() == requests && !named {
+				continue
+			}
+			if late(&o.Unstructured, installed, namespaces) && !named {
 				left = append(left, o.String())
 			} else {
 				mine = append(mine, o)

@@ -261,7 +261,7 @@ func (c *cluster) cleanUp(ctx context.Context, o options, id string) error {
 		if err != nil {
 			return nil, err
 		}
-		b, l, err := c.tools(o, id, dir, c.Log.Writer())
+		b, l, err := c.tools(a, o, id, dir, c.Log.Writer())
 		if err != nil {
 			return nil, err
 		}

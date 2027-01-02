@@ -88,7 +88,7 @@ func clientPod(a *app, id, node string) *corev1.Pod {
 
 // startClients puts a client on each node, and waits until each has had an answer of the app.
 func (c *cluster) startClients(ctx context.Context, a *app, id string, nodes []string) error {
-	smoke, err := os.ReadFile(filepath.Join(a.dir, a.Smoke))
+	smoke, err := os.ReadFile(a.file(a.Smoke))
 	if err != nil {
 		return err
 	}

@@ -21,6 +21,7 @@ import (
 	admissionv1 "k8s.io/api/admissionregistration/v1"
 	appsv1 "k8s.io/api/apps/v1"
 	authnv1 "k8s.io/api/authentication/v1"
+	certv1 "k8s.io/api/certificates/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	storagev1 "k8s.io/api/storage/v1"
@@ -88,7 +89,7 @@ type world struct {
 
 func newWorld(t *testing.T) *world {
 	t.Parallel()
-	w := &world{T: t, api: apitest.New(), corpus: t.TempDir(), containers: map[string][]container{}, policy: corev1.PullIfNotPresent,
+	w := &world{T: t, api: apitest.New(), corpus: filepath.Join(t.TempDir(), "corpus"), containers: map[string][]container{}, policy: corev1.PullIfNotPresent,
 		began: time.Now(), suite: func(int, string, string) []string { return nil }}
 	w.api.Users["t"] = authnv1.UserInfo{Username: "operator"}
 	srv := httptest.NewServer(w.api)
@@ -252,6 +253,8 @@ func (w *world) command(ctx context.Context, stdout, _ io.Writer, name string, a
 	case "restore":
 		w.cut, w.deaf = false, ""
 		w.heartbeat()
+	case "load":
+		w.done[len(w.done)-1] = "load " + args[1]
 	case "restart-host":
 		w.restart(args[1])
 		// The pod of the app is on edge1.
@@ -275,6 +278,10 @@ func (w *world) command(ctx context.Context, stdout, _ io.Writer, name string, a
 }
 
 func (w *world) docker(ctx context.Context, args []string) error {
+	if args[0] == "build" || args[0] == "save" {
+		w.done = append(w.done, args[0])
+		return nil
+	}
 	if args[0] != "run" {
 		w.leftover = w.leftover && !slices.Equal(args, []string{"rm", "-f", "1f2e"})
 		return nil
@@ -289,7 +296,9 @@ func (w *world) docker(ctx context.Context, args []string) error {
 			results = dir
 		}
 	}
-	i := slices.IndexFunc(args, func(a string) bool { return strings.HasPrefix(a, "/app/") || strings.HasPrefix(a, "/runner/") })
+	i := slices.IndexFunc(args, func(a string) bool {
+		return strings.HasPrefix(a, "/app/") || strings.HasPrefix(a, "/common/") || strings.HasPrefix(a, "/runner/")
+	})
 	w.mu.Lock()
 	w.done = append(w.done, strings.Join(args[i:], " "))
 	w.mu.Unlock()
@@ -299,7 +308,7 @@ func (w *world) docker(ctx context.Context, args []string) error {
 	case "/app/install.sh uninstall":
 		w.api.Delete(deployments, "shop", "shop")
 		// It forgets its webhook and its role.
-	case "/app/suite.sh":
+	case "/app/suite.sh", "/runner/suite-pod.sh":
 		if w.onSuite != nil {
 			w.onSuite(ctx)
 		}
@@ -449,6 +458,29 @@ func TestRun(t *testing.T) {
 	}
 }
 
+func TestImagesPodsAndABriefOutage(t *testing.T) {
+	w := newWorld(t)
+	for f, data := range map[string]string{"images/probe/Dockerfile": "", "common/change.sh": ""} {
+		f = filepath.Join(w.corpus, "..", f)
+		if err := errors.Join(os.MkdirAll(filepath.Dir(f), 0o755), os.WriteFile(f, []byte(data), 0o644)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	text := replaced(t, appYAML, "image: example.org/suite"+fakeDigest, "image: probe, pod: true")
+	w.app("shop", replaced(t, text, "change: change.sh, allHosts: true", "change: common/change.sh, brief: true"))
+	out, ok := w.run(t.Context(), "-link", "link")
+	if !ok {
+		t.Error("the run failed")
+	}
+	w.wants(out, "- outage: passed", "- suite: passed", "| outage: a brief one: the app has the changes | passed |")
+	want := []string{"build", "save", "load edge1", "load edge2", "/app/install.sh install", "cut", "/common/change.sh meanwhile", "restore", "/common/change.sh after", "cut"}
+	if len(w.done) < len(want) || !slices.Equal(w.done[:len(want)], want) || !slices.Contains(w.done, "/runner/suite-pod.sh") {
+		t.Errorf("did\n%v\nnot\n%v", w.done, want)
+	}
+	out, _ = w.run(t.Context())
+	w.wants(out, "a way to load its images onto the nodes")
+}
+
 func TestBrokenApps(t *testing.T) {
 	for name, tc := range map[string]struct {
 		breaks func(*world)
@@ -474,7 +506,7 @@ func TestBrokenApps(t *testing.T) {
 				t.Errorf("the run is good: %t", ok)
 			}
 			w.wants(text, tc.want...)
-			if slices.Contains(w.done, "cut") == tc.uncut {
+			if slices.Contains(w.done, "cut") == tc.uncut || !slices.Contains(w.done, "/runner/state.sh outage shop shop-more") {
 				t.Errorf("did %v", w.done)
 			}
 		})
@@ -572,7 +604,7 @@ func TestKilledRunIsUndone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, l, err := w.c.tools(o, id, t.TempDir(), io.Discard)
+	b, l, err := w.c.tools(a, o, id, t.TempDir(), io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -600,6 +632,10 @@ func TestWhatOthersMadeIsLeft(t *testing.T) {
 		w.api.Put(&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: "test-x7", CreationTimestamp: later}})
 		w.api.Put(&rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: "a test's", CreationTimestamp: later},
 			Subjects: []rbacv1.Subject{{Kind: "ServiceAccount", Name: "x", Namespace: "shop"}}})
+		// A kubelet's, and one that the app's file names.
+		for _, name := range []string{"csr-1", "test-csr"} {
+			w.api.Put(&certv1.CertificateSigningRequest{ObjectMeta: metav1.ObjectMeta{Name: name, CreationTimestamp: later}})
+		}
 	}
 	before := w.state()
 	a, err := loadApp(filepath.Join(w.corpus, "shop"))
@@ -616,6 +652,9 @@ func TestWhatOthersMadeIsLeft(t *testing.T) {
 	w.same(before)
 	if l := apitest.List[rbacv1.ClusterRoleBinding](w.api, rbacv1.SchemeGroupVersion.WithResource("clusterrolebindings")); len(l) > 0 {
 		t.Errorf("left: %s", l[0].Name)
+	}
+	if l := apitest.List[certv1.CertificateSigningRequest](w.api, apitest.CSRs); len(l) != 1 || l[0].Name != "csr-1" || strings.Contains(out.String(), "csr-1") {
+		t.Errorf("certificate requests: %d, and the report:\n%s", len(l), out.String())
 	}
 }
 
@@ -673,10 +712,10 @@ func TestStaysWithAnotherNamespace(t *testing.T) {
 }
 
 func TestKubeconfig(t *testing.T) {
-	if _, err := writeKubeconfig(&rest.Config{Host: "h", BearerTokenFile: "/nowhere"}); err == nil {
+	if _, err := writeKubeconfig(&rest.Config{Host: "h", BearerTokenFile: "/nowhere"}, ""); err == nil {
 		t.Error("a token file that is not there is no error")
 	}
-	file, err := writeKubeconfig(&rest.Config{Host: "https://h", BearerToken: "secret"})
+	file, err := writeKubeconfig(&rest.Config{Host: "https://h", BearerToken: "secret"}, "shop")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -684,7 +723,7 @@ func TestKubeconfig(t *testing.T) {
 	if st, err := os.Stat(filepath.Dir(file)); err != nil || st.Mode().Perm() != 0o700 {
 		t.Errorf("mode %v, %v", st, err)
 	}
-	if data, _ := os.ReadFile(file); !strings.Contains(string(data), "token: secret") {
+	if data, _ := os.ReadFile(file); !strings.Contains(string(data), "token: secret") || !strings.Contains(string(data), "namespace: shop") {
 		t.Errorf("it is %s", data)
 	}
 }

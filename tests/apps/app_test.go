@@ -47,6 +47,9 @@ func TestAppFileIsChecked(t *testing.T) {
 		"workload":           {"deploy/shop", "pod/shop", "is not [namespace/]deploy|sts|ds/name"},
 		"client alone":       {"smoke: smoke.sh", "", "a client without smoke"},
 		"no change":          {", change: change.sh", "", "change is missing"},
+		"image of nowhere":   {"machine: ci", "machine: ci\nimages: [rust]", `no "rust" in images`},
+		"pod without image":  {"run: suite.sh", "run: suite.sh, pod: true", "needs the name of a directory"},
+		"no common script":   {"change: change.sh", "change: common/x.sh", "no file common/x.sh"},
 		"empty exception":    {"machine: ci", "machine: ci\nexceptions: [{tests: [x], reason: y}]", "needs tests, a reason and a decision"},
 		"two exceptions":     {"machine: ci", "machine: ci\nexceptions: [{tests: [x, x], reason: y, decision: D1}]", "two exceptions for x"},
 	} {

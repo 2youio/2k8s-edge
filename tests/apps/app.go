@@ -39,7 +39,9 @@ type app struct {
 	// Namespaces are patterns of others that the app or its suite makes.
 	Namespaces []string `json:"namespaces,omitempty"`
 	// Objects are patterns of the cluster-wide objects that its suite makes and may leave. Those of the installation are known.
-	Objects []string  `json:"objects,omitempty"`
+	Objects []string `json:"objects,omitempty"`
+	// Images are directories of images: they are built here and loaded onto the nodes, also that of a suite in a pod.
+	Images  []string  `json:"images,omitempty"`
 	Install []install `json:"install"`
 	// Ready are the workloads to wait for, [namespace/]kind/name. Those in Namespace are waited for anyway.
 	Ready []string `json:"ready,omitempty"`
@@ -78,6 +80,8 @@ type suite struct {
 	// Image has what the script needs: a reference with a digest, or the name of a directory in images.
 	Image string `json:"image"`
 	Run   string `json:"run"`
+	// Pod runs it in a pod on a node, with all rights. Image is then the name of a directory.
+	Pod bool `json:"pod,omitempty"`
 	// Limit is how long it may take, for the tests of one try.
 	Limit metav1.Duration `json:"limit"`
 	// Skip is what the script leaves out: it gets the patterns in SKIP.
@@ -104,6 +108,9 @@ type outage struct {
 	Recovers []string `json:"recovers,omitempty"`
 	// Change is a script that changes something on the core after the reconnect and waits until the app has it.
 	Change string `json:"change"`
+	// Brief adds a cut of the link without restarts, before the long one. Change is called with "meanwhile" while the link
+	// is cut, and with "after" once it is back. The smoke script then has "offline", which fails until the app knows.
+	Brief bool `json:"brief,omitempty"`
 	// AllHosts adds a restart of all hosts at once.
 	AllHosts bool `json:"allHosts,omitempty"`
 }
@@ -163,6 +170,28 @@ func loadApp(dir string) (*app, error) {
 	return a, nil
 }
 
+// commonDir has scripts that several apps use, as common/<name>.
+const commonDir = "common"
+
+// shared is the path of what is for all apps, beside the corpus.
+func (a *app) shared(name string) string { return filepath.Join(a.dir, "..", "..", name) }
+
+// file is the path of one of the app's files on this host.
+func (a *app) file(name string) string {
+	if strings.HasPrefix(name, commonDir+"/") {
+		return a.shared(name)
+	}
+	return filepath.Join(a.dir, name)
+}
+
+// mounted is its path in a container.
+func mounted(name string) string {
+	if strings.HasPrefix(name, commonDir+"/") {
+		return "/" + name
+	}
+	return "/app/" + name
+}
+
 // loadApps returns the named apps of the corpus, all without names.
 func loadApps(corpus string, names []string) ([]*app, error) {
 	if len(names) == 0 {
@@ -204,7 +233,7 @@ func (a *app) check() error {
 	file := func(what, name string) {
 		if name == "" {
 			add("%s is missing", what)
-		} else if _, err := os.Stat(filepath.Join(a.dir, name)); err != nil || !filepath.IsLocal(name) {
+		} else if _, err := os.Stat(a.file(name)); err != nil || !filepath.IsLocal(name) {
 			add("%s: no file %s", what, name)
 		}
 	}
@@ -270,6 +299,13 @@ func (a *app) check() error {
 		}
 	}
 	workloads("ready", a.Ready)
+	for _, name := range a.Images {
+		if dir, ok := a.imageDir(name); !ok || !filepath.IsLocal(name) {
+			add("images: %q is not the name of a directory", name)
+		} else if _, err := os.Stat(filepath.Join(dir, "Dockerfile")); err != nil {
+			add("no %q in images", name)
+		}
+	}
 	if s := a.Suite; s != nil {
 		file("suite", s.Run)
 		if dir, ok := a.imageDir(s.Image); !ok {
@@ -278,6 +314,9 @@ func (a *app) check() error {
 			}
 		} else if _, err := os.Stat(filepath.Join(dir, "Dockerfile")); s.Image == "" || err != nil {
 			add("image of the suite: no %q in images", s.Image)
+		}
+		if _, local := a.imageDir(s.Image); s.Pod && !local {
+			add("a suite in a pod needs the name of a directory in images")
 		}
 		if s.Limit.Duration <= 0 || s.Limit.Duration > 6*time.Hour {
 			add("limit of the suite: %s", s.Limit.Duration)
@@ -327,7 +366,7 @@ func (a *app) check() error {
 
 // imageDir is the directory to build an image from, if it is not a reference.
 func (a *app) imageDir(image string) (string, bool) {
-	return filepath.Join(a.dir, "..", "..", "images", image), !strings.Contains(image, "/")
+	return a.shared(filepath.Join("images", image)), !strings.Contains(image, "/")
 }
 
 func isURL(s string) bool { return strings.HasPrefix(s, "https://") }
@@ -363,6 +402,28 @@ func (a *app) ref(s string) ref {
 		parts = append([]string{a.Namespace}, parts...)
 	}
 	return ref{parts[0], parts[1], parts[2]}
+}
+
+// nodeImages are the images to load onto the nodes.
+func (a *app) nodeImages() []string {
+	if s := a.Suite; s != nil && s.Pod && !slices.Contains(a.Images, s.Image) {
+		return append(slices.Clone(a.Images), s.Image)
+	}
+	return a.Images
+}
+
+// uses lists the namespaces of the workloads that the file names, and the app's own.
+func (a *app) uses() []string {
+	names := slices.Clone(a.Ready)
+	if a.Outage != nil {
+		names = slices.Concat(names, a.Outage.Serves, a.Outage.Recovers)
+	}
+	out := []string{a.Namespace}
+	for _, n := range names {
+		out = append(out, a.ref(n).namespace)
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
 }
 
 func (r ref) String() string { return r.namespace + "/" + r.kind + "/" + r.name }

@@ -5,6 +5,7 @@ set -eu
 usage() {
     echo "usage: tests/cluster/link.sh cut|restore
        tests/cluster/link.sh restart-services|restart-host <node>
+       tests/cluster/link.sh load <node> <docker save's file>
        tests/cluster/link.sh crictl <node> <argument>..." >&2
     exit 2
 }
@@ -50,6 +51,14 @@ restart-host)
     host=$(container "$2")
     docker restart "$host" >/dev/null
     sleep 10 # for cgroup.service, which fails while a "docker exec" runs
+    ;;
+load)
+    [ $# -eq 3 ] || usage
+    case $2 in
+    "$name"-control-plane) host=$2 ;; # for what runs once more on a core node
+    *) host=$(container "$2") ;;
+    esac
+    docker exec -i "$host" ctr -n k8s.io images import - <"$3" >/dev/null
     ;;
 crictl)
     [ $# -gt 2 ] || usage

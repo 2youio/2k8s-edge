@@ -190,7 +190,7 @@ func (c *cluster) runApp(ctx context.Context, a *app, o options) (*run, error) {
 	if err = os.MkdirAll(r.dir, 0o755); err != nil {
 		return nil, err
 	}
-	if r.Lacks, err = c.lacks(ctx, a, o.has, plan.Targets); err != nil || len(r.Lacks) > 0 {
+	if r.Lacks, err = c.lacks(ctx, a, o, plan.Targets); err != nil || len(r.Lacks) > 0 {
 		r.Ended = time.Now().UTC()
 		return r, errors.Join(err, r.save())
 	}
@@ -199,7 +199,7 @@ func (c *cluster) runApp(ctx context.Context, a *app, o options) (*run, error) {
 		return nil, err
 	}
 	defer logs.Close()
-	b, l, err := c.tools(o, r.ID, r.dir, logs)
+	b, l, err := c.tools(a, o, r.ID, r.dir, logs)
 	if err != nil {
 		return nil, err
 	}
@@ -222,7 +222,7 @@ func (c *cluster) runApp(ctx context.Context, a *app, o options) (*run, error) {
 }
 
 // tools are what a run does things with outside the API: containers on this host, and the link.
-func (c *cluster) tools(o options, id, dir string, out io.Writer) (*box, *link, error) {
+func (c *cluster) tools(a *app, o options, id, dir string, out io.Writer) (*box, *link, error) {
 	b := &box{command: o.command, results: dir, id: strings.TrimSuffix(id, onCoreSuffix), log: out}
 	var err error
 	if b.cache, err = cacheDir(o.cache); err != nil {
@@ -231,7 +231,7 @@ func (c *cluster) tools(o options, id, dir string, out io.Writer) (*box, *link, 
 	if err = writeScripts(b.scripts()); err != nil {
 		return nil, nil, err
 	}
-	b.kubeconfig, err = writeKubeconfig(c.conf)
+	b.kubeconfig, err = writeKubeconfig(c.conf, a.Namespace)
 	return b, &link{command: o.command, program: o.link, log: out}, err
 }
 
@@ -345,8 +345,9 @@ func (c *cluster) onNodes(ctx context.Context, a *app, o options, r *run, p *pas
 
 	p.Errors = map[string]string{}
 	c.Log.Printf("installing %s", a.Name)
-	if err := c.install(ctx, a, b, id); err != nil {
+	if err := c.deploy(ctx, a, b, l, id, p.Nodes); err != nil {
 		p.Errors["install"] = err.Error()
+		c.keepState(ctx, a, b, "install", only != nil, before)
 		return endedBy(outer, ctx)
 	}
 	for _, way := range r.Ways {
@@ -355,6 +356,7 @@ func (c *cluster) onNodes(ctx context.Context, a *app, o options, r *run, p *pas
 		}
 		c.Log.Printf("%s: %s", a.Name, way)
 		var err error
+		done := len(p.Steps)
 		switch way {
 		case "smoke":
 			err = c.smoke(ctx, a, id, p)
@@ -370,8 +372,27 @@ func (c *cluster) onNodes(ctx context.Context, a *app, o options, r *run, p *pas
 			p.Errors[way] = err.Error()
 			c.Log.Printf("%s: %s: %v", a.Name, way, err)
 		}
+		if err != nil || slices.ContainsFunc(p.Steps[done:], func(s *step) bool { return s.Error != "" }) {
+			c.keepState(ctx, a, b, way, only != nil, before)
+		}
 	}
 	return nil
+}
+
+// keepState is for whoever looks for the reason of a failure: the app is removed after it.
+func (c *cluster) keepState(ctx context.Context, a *app, b *box, way string, onCore bool, before inventory) {
+	if onCore {
+		way += onCoreSuffix
+	}
+	made, err := c.namespaces(ctx, a, before)
+	if err != nil {
+		c.Log.Printf("the namespaces of %s: %v", a.Name, err)
+	}
+	all := append(a.uses(), made...)
+	slices.Sort(all)
+	if err := b.run(ctx, script{app: a, image: toolsImage, path: "/runner/state.sh", args: append([]string{way}, slices.Compact(all)...), limit: c.script}); err != nil {
+		c.Log.Printf("the state of %s is not kept: %v", a.Name, err)
+	}
 }
 
 // endedBy is why ctx ended, nil if outer did: the caller sees that too.
@@ -402,16 +423,33 @@ func (c *cluster) keepClosed(ctx context.Context, end context.CancelCauseFunc, s
 }
 
 func (s install) env() map[string]string {
-	return map[string]string{"STEP_CHART": s.Chart, "STEP_REPO": s.Repo, "STEP_VERSION": s.Version, "STEP_VALUES": s.Values,
-		"STEP_RELEASE": s.Release, "STEP_MANIFEST": s.Manifest, "STEP_SHA256": s.SHA256}
+	values, manifest := s.Values, s.Manifest
+	if values != "" {
+		values = mounted(values)
+	}
+	if manifest != "" && !isURL(manifest) {
+		manifest = mounted(manifest)
+	}
+	return map[string]string{"STEP_CHART": s.Chart, "STEP_REPO": s.Repo, "STEP_VERSION": s.Version, "STEP_VALUES": values,
+		"STEP_RELEASE": s.Release, "STEP_MANIFEST": manifest, "STEP_SHA256": s.SHA256}
 }
 
 func (b *box) step(ctx context.Context, a *app, s install, what string, limit time.Duration) error {
 	run := script{app: a, image: toolsImage, path: "/runner/install.sh", args: []string{what}, env: s.env(), limit: limit}
 	if s.Script != "" {
-		run.path = "/app/" + s.Script
+		run.path = mounted(s.Script)
 	}
 	return b.run(ctx, run)
+}
+
+// deploy brings the app's images to the nodes and installs it.
+func (c *cluster) deploy(ctx context.Context, a *app, b *box, l *link, id string, nodes []string) error {
+	for _, name := range a.nodeImages() {
+		if err := b.load(ctx, l, a, name, nodes); err != nil {
+			return err
+		}
+	}
+	return c.install(ctx, a, b, id)
 }
 
 func (c *cluster) install(ctx context.Context, a *app, b *box, id string) error {
@@ -518,9 +556,10 @@ func (c *cluster) outage(ctx context.Context, a *app, r *run, p *pass, b *box, l
 		return errors.New("not started, as the app does not work online")
 	}
 	t := &trial{cluster: c, link: l, app: a, nodes: p.Nodes, value: valueOf(r.ID), restarted: map[string]bool{}}
-	err := t.run(ctx, func() error {
-		return b.run(ctx, script{app: a, image: toolsImage, path: "/app/" + a.Outage.Change, limit: c.onlineLimit})
-	})
+	t.change = func(when ...string) error {
+		return b.run(ctx, script{app: a, image: toolsImage, path: mounted(a.Outage.Change), args: when, limit: c.onlineLimit})
+	}
+	err := t.run(ctx)
 	p.Steps = append(p.Steps, t.steps...)
 	r.Notes = append(r.Notes, t.notes...)
 	return errors.Join(err, l.do(context.WithoutCancel(ctx), "restore"))
@@ -551,7 +590,12 @@ func (c *cluster) suite(ctx context.Context, a *app, p *pass, b *box, only []str
 			}
 			env["ONLY"] = "/results/" + name + "/only.txt"
 		}
-		rerr := b.run(ctx, script{app: a, image: image, path: "/app/" + a.Suite.Run, env: env, limit: a.Suite.Limit.Duration})
+		run := script{app: a, image: image, path: mounted(a.Suite.Run), env: env, limit: a.Suite.Limit.Duration}
+		if a.Suite.Pod {
+			env["RUN"], env["IMAGE"] = run.path, image
+			run.path, run.image = "/runner/suite-pod.sh", toolsImage
+		}
+		rerr := b.run(ctx, run)
 		tests, broken, err := readSuite(dir)
 		if ctx.Err() != nil {
 			return tests, broken, context.Cause(ctx)
@@ -651,8 +695,8 @@ func (c *cluster) undo(ctx context.Context, a *app, id string, b *box, l *link) 
 	return notes, c.WaitGone(ctx, []string{id})
 }
 
-// writeKubeconfig writes one with the rights of conf to a directory of its own, for the scripts.
-func writeKubeconfig(conf *rest.Config) (string, error) {
+// writeKubeconfig writes one with the rights of conf and a default namespace to a directory of its own, for the scripts.
+func writeKubeconfig(conf *rest.Config, namespace string) (string, error) {
 	conf = rest.CopyConfig(conf)
 	if err := rest.LoadTLSFiles(conf); err != nil {
 		return "", err
@@ -671,7 +715,7 @@ func writeKubeconfig(conf *rest.Config) (string, error) {
 	k := clientcmdapi.NewConfig()
 	k.Clusters["test"] = &clientcmdapi.Cluster{Server: conf.Host, CertificateAuthorityData: conf.CAData, InsecureSkipTLSVerify: conf.Insecure, TLSServerName: conf.ServerName}
 	k.AuthInfos["test"] = &clientcmdapi.AuthInfo{Token: token, ClientCertificateData: conf.CertData, ClientKeyData: conf.KeyData, Username: conf.Username, Password: conf.Password}
-	k.Contexts["test"] = &clientcmdapi.Context{Cluster: "test", AuthInfo: "test"}
+	k.Contexts["test"] = &clientcmdapi.Context{Cluster: "test", AuthInfo: "test", Namespace: namespace}
 	k.CurrentContext = "test"
 	dir, err := os.MkdirTemp("", "apps-") // 0700
 	if err != nil {

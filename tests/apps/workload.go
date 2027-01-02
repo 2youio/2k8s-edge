@@ -217,11 +217,11 @@ var needs = map[string]func(*cluster, context.Context) (bool, error){
 	"block-device":   nil,
 }
 
-// lacks names the needs that the cluster does not meet. has are those the caller says it has.
-func (c *cluster) lacks(ctx context.Context, a *app, has []string, targets []corev1.Node) ([]string, error) {
+// lacks names the needs that the cluster does not meet. -has names those the caller says it has.
+func (c *cluster) lacks(ctx context.Context, a *app, o options, targets []corev1.Node) ([]string, error) {
 	var out []string
 	for _, n := range a.Needs {
-		ok := slices.Contains(has, n)
+		ok := slices.Contains(o.has, n)
 		if f := needs[n]; !ok && f != nil {
 			var err error
 			if ok, err = f(c, ctx); err != nil {
@@ -231,6 +231,9 @@ func (c *cluster) lacks(ctx context.Context, a *app, has []string, targets []cor
 		if !ok {
 			out = append(out, n)
 		}
+	}
+	if len(a.nodeImages()) > 0 && o.link == "" {
+		out = append(out, "a way to load its images onto the nodes: no -link")
 	}
 	if len(targets) < a.Nodes {
 		out = append(out, fmt.Sprintf("%d nodes, there are %d", a.Nodes, len(targets)))

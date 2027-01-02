@@ -72,6 +72,7 @@ type trial struct {
 	all     []corev1.Pod // of the app before the outage
 	// restarted hosts gave their pods new addresses, which other nodes learn from the core only.
 	restarted map[string]bool
+	change    func(when ...string) error // runs the app's script
 	steps     []*step
 	notes     []string
 }
@@ -166,12 +167,12 @@ func (t *trial) do(ctx context.Context, name string, limit time.Duration, act fu
 		s.Seconds = time.Since(s.from).Seconds()
 		return true
 	}
-	var last error
+	var last error      // also if it answered again, but not for long enough
 	var since time.Time // of the first of the good looks
 	err := t.Within(ctx, limit, name, func() (bool, error) {
 		began := time.Now()
-		if last = done(ctx); last != nil {
-			since = time.Time{}
+		if err := done(ctx); err != nil {
+			last, since = err, time.Time{}
 			return false, nil
 		}
 		if since.IsZero() {
@@ -220,7 +221,7 @@ func (t *trial) before(ctx context.Context) error {
 }
 
 // run takes the app through an outage. Steps that fail are in t.steps; the error is one of the runner.
-func (t *trial) run(ctx context.Context, change func() error) error {
+func (t *trial) run(ctx context.Context) error {
 	if err := t.find(ctx); err != nil {
 		return err
 	}
@@ -229,6 +230,11 @@ func (t *trial) run(ctx context.Context, change func() error) error {
 		return nil
 	}
 	defer t.gaps(context.WithoutCancel(ctx))
+	if t.app.Outage.Brief {
+		if err := t.briefly(ctx); err != nil {
+			return err
+		}
+	}
 	cut := time.Now()
 	var uncut error
 	t.do(ctx, "the link breaks", t.offlineLimit, func() error { uncut = t.link.do(ctx, "cut"); return uncut }, serves)
@@ -257,7 +263,37 @@ func (t *trial) run(ctx context.Context, change func() error) error {
 	if ctx.Err() != nil {
 		return context.Cause(ctx)
 	}
-	t.reconnect(ctx, cut, change)
+	t.reconnect(ctx, cut)
+	return context.Cause(ctx)
+}
+
+// briefly cuts the link and restores it, without a restart of anything.
+func (t *trial) briefly(ctx context.Context) error {
+	var failed error
+	t.do(ctx, "a brief one: the app notices", t.offlineLimit, func() error { failed = t.link.do(ctx, "cut"); return failed }, func(ctx context.Context) error {
+		if err := t.serves(ctx, nil); err != nil {
+			return err
+		}
+		lists, err := t.containers(ctx, t.nodes)
+		if err == nil {
+			_, err = atOnce(t.nodes, func(n string) (string, error) { return t.offline(ctx, n, lists[n], smokeCommand("offline")...) })
+		}
+		return err
+	})
+	if failed != nil {
+		return failed
+	}
+	t.do(ctx, "a brief one: the core changes meanwhile", 0, func() error { return t.change("meanwhile") }, nil)
+	if !t.do(ctx, "a brief one: the link is back", t.onlineLimit, func() error { failed = t.link.do(ctx, "restore"); return failed }, func(ctx context.Context) error {
+		// Without a restart the kubelet may take five minutes to write again.
+		if err := t.nodesBack(ctx, time.Time{}); err != nil {
+			return err
+		}
+		return t.serves(ctx, nil)
+	}) {
+		return failed
+	}
+	t.do(ctx, "a brief one: the app has the changes", 0, func() error { return t.change("after") }, nil)
 	return context.Cause(ctx)
 }
 
@@ -341,7 +377,7 @@ func (t *trial) restartHosts(ctx context.Context, name string, hosts ...string) 
 }
 
 // reconnect restores the link: all pods are those of before, nothing deleted comes back, controllers work.
-func (t *trial) reconnect(ctx context.Context, cut time.Time, change func() error) {
+func (t *trial) reconnect(ctx context.Context, cut time.Time) {
 	t.restarted = nil
 	recovers := slices.Concat(t.app.Outage.Serves, t.app.Outage.Recovers)
 	if !t.do(ctx, "the link is back", t.onlineLimit, func() error { return t.link.do(ctx, "restore") }, func(ctx context.Context) error {
@@ -368,7 +404,7 @@ func (t *trial) reconnect(ctx context.Context, cut time.Time, change func() erro
 		}
 		return nil
 	})
-	t.do(ctx, "a change of the core arrives", 0, change, nil)
+	t.do(ctx, "a change of the core arrives", 0, func() error { return t.change() }, nil)
 }
 
 // nodesBack fails until each node has a tunnel and its kubelet has written since the cut.

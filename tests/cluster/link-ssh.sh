@@ -9,6 +9,7 @@ set -eu
 usage() {
     echo "usage: HOSTS=<file> tests/cluster/link-ssh.sh cut|restore
        HOSTS=<file> tests/cluster/link-ssh.sh restart-services|restart-host <node>
+       HOSTS=<file> tests/cluster/link-ssh.sh load <node> <docker save's file>
        HOSTS=<file> tests/cluster/link-ssh.sh crictl <node> <argument>..." >&2
     exit 2
 }
@@ -168,6 +169,10 @@ restart-host)
         }
         sleep 5
     done
+    ;;
+load)
+    [ $# -eq 3 ] || usage
+    on "$2" 'ctr -n k8s.io images import - >/dev/null' <"$3"
     ;;
 crictl)
     [ $# -gt 2 ] || usage

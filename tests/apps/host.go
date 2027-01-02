@@ -60,6 +60,14 @@ func (b *box) run(ctx context.Context, s script) error {
 		"-v", b.kubeconfig + ":/kube/config:ro", "-e", "KUBECONFIG=/kube/config",
 		"-v", dir + ":/app:ro", "-v", b.scripts() + ":/runner:ro", "-v", b.results + ":/results", "-v", b.cache + ":/cache",
 		"-e", "NS=" + s.app.Namespace, "-e", "VERSION=" + s.app.Version, "-e", "COMMIT=" + s.app.Source.Commit, "-e", "REPO=" + s.app.Source.Repo}
+	if common := filepath.Join(dir, "..", "..", commonDir); isDir(common) {
+		args = append(args, "-v", common+":/"+commonDir+":ro")
+	}
+	var images []string
+	for _, name := range s.app.nodeImages() {
+		images = append(images, localImage(name))
+	}
+	args = append(args, "-e", "IMAGES="+strings.Join(images, " "))
 	for k, v := range s.env {
 		if v != "" {
 			args = append(args, "-e", k+"="+v)
@@ -96,16 +104,54 @@ func (b *box) close() { _ = os.RemoveAll(filepath.Dir(b.kubeconfig)) }
 // scripts is where the run has the runner's own scripts.
 func (b *box) scripts() string { return filepath.Join(b.results, "scripts") }
 
+func isDir(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.IsDir()
+}
+
+// localImage is the reference of an image that is built here. Its tag is not latest, so that nodes do not pull it.
+func localImage(name string) string { return "2k8s-edge-apps-" + name + ":local" }
+
+// load builds an image for the app's commit, and loads it onto nodes.
+func (b *box) load(ctx context.Context, l *link, a *app, name string, nodes []string) error {
+	tag, err := b.image(ctx, a, name)
+	if err != nil {
+		return err
+	}
+	killed, _ := filepath.Glob(filepath.Join(b.cache, "image-*")) // what a killed run has left
+	for _, d := range killed {
+		if info, err := os.Stat(d); err == nil && time.Since(info.ModTime()) > 24*time.Hour {
+			_ = os.RemoveAll(d)
+		}
+	}
+	dir, err := os.MkdirTemp(b.cache, "image-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	file := filepath.Join(dir, "image.tar")
+	if err = b.command(ctx, b.log, b.log, "docker", "save", "-o", file, tag); err != nil {
+		return fmt.Errorf("save the image %s: %w", tag, err)
+	}
+	for _, n := range nodes { // one after another: they may share a slow way
+		if err = l.do(ctx, "load", n, file); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // image returns the reference of an image, and builds one of the directory images.
 func (b *box) image(ctx context.Context, a *app, name string) (string, error) {
 	dir, ok := a.imageDir(name)
 	if !ok {
 		return name, nil
 	}
-	tag := "2k8s-edge-apps-" + name
+	tag := localImage(name)
 	var tail tailWriter
 	out := io.MultiWriter(b.log, &tail)
-	if err := b.command(ctx, out, out, "docker", "build", "--network", "host", "-t", tag, dir); err != nil {
+	if err := b.command(ctx, out, out, "docker", "build", "--network", "host", "-t", tag,
+		"--build-arg", "REPO="+a.Source.Repo, "--build-arg", "COMMIT="+a.Source.Commit, "--build-arg", "VERSION="+a.Version, dir); err != nil {
 		return "", fmt.Errorf("build the image %s: %w: %s", name, err, tail.last())
 	}
 	return tag, nil
