@@ -8,7 +8,7 @@ The cluster tests SHALL be able to make edge nodes as virtual machines with a di
 - **THEN** a pod on the other node goes on using its volume, and after the restart the volume has all that was confirmed
 
 #### Scenario: On GitHub's runners
-- **WHEN** the weekly workflow comes to an app that needs real machines
+- **WHEN** the workflow `apps` comes to an app that needs real machines
 - **THEN** it leaves it out, and `docs/apps.md` says when it was last run, and where
 
 ### Requirement: NetworkPolicies hold on the edge

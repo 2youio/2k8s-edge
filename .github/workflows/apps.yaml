@@ -1,8 +1,6 @@
-# Other projects' apps and their tests on two edge nodes of one site, also through an outage: weekly, and by hand.
+# Other projects' apps and their tests on two edge nodes of one site, also through an outage: started by hand.
 name: apps
 on:
-  schedule:
-    - cron: '23 1 * * 6'
   workflow_dispatch:
     inputs:
       apps:

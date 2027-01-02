@@ -3,8 +3,8 @@
 ### Requirement: The first apps are in the corpus
 The corpus SHALL have Argo CD, Prometheus Operator, CloudNativePG, Valkey, RabbitMQ, Mosquitto, and Grafana with Loki, each with an outage test. The first three and RabbitMQ SHALL also run their project's own suite.
 
-#### Scenario: Weekly run
-- **WHEN** the weekly workflow runs
+#### Scenario: Workflow
+- **WHEN** the workflow `apps` runs
 - **THEN** it has a result for each of them, online and in the outage
 
 ### Requirement: Stateful apps keep what they confirmed

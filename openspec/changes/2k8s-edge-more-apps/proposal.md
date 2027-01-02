@@ -10,7 +10,7 @@ The first apps show what is wrong in general. The others show the rest, and answ
 
 - Entries for all apps that the [corpus](../../reference/app-tests/README.md#the-corpus) gives to S23: certificates and policy, delivery, monitoring, databases and messaging, scaling and batch, devices, popular apps.
 - They come area by area, and each area is useful without the next.
-- The weekly workflow is split over the week if all do not fit into one night.
+- The workflow `apps` can run them all, started by hand.
 
 ## Capabilities
 

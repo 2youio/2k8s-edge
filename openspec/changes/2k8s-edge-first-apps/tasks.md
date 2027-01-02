@@ -17,5 +17,5 @@ Each app: the entry, the suite where there is one, smoke, outage, its line in `d
 
 ## 3. Together
 
-- [ ] 3.1 The workflow runs them weekly; how long it takes
+- [ ] 3.1 The workflow runs them, started by hand; how long it takes
 - [ ] 3.2 What they have in common goes to the runner, before S23 adds more

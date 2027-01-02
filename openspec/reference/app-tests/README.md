@@ -60,7 +60,7 @@ What fails on core nodes of the same cluster too is not the edge's problem, and 
 
 ### T5 — Where and when
 
-- **Not on each push.** Weekly, and before a release, started by hand. A weekly failure does not block a release by itself: someone looks at it.
+- **Not on each push.** Started by hand, before a release too. A failure does not block a release by itself: someone looks at it.
 - **Two classes of machines.** `ci`: GitHub's runners, kind with two edge nodes in Docker. `big`: a Linux machine with virtual machines as edge nodes, for what needs block devices, nested
   virtualisation or much memory. It is started by hand; CI never depends on it.
 - **Versions** are raised on purpose, one commit per app, never `latest`.
