@@ -7,13 +7,14 @@ ARG REPO COMMIT
 ADD ${REPO}.git#${COMMIT} .
 RUN cargo nextest archive --lib --workspace --exclude e2e --exclude kube-derive --all-features --archive-file /tests.tar.zst
 COPY probe.rs examples/probe.rs
-RUN printf '\n[[example]]\nname = "probe"\npath = "probe.rs"\n' >>examples/Cargo.toml && cargo build --quiet -p kube-examples --example probe
+RUN printf '\n[[example]]\nname = "probe"\npath = "probe.rs"\n' >>examples/Cargo.toml && cargo build --quiet -p kube-examples --example probe && \
+    mv target/debug/examples/probe /probe && rm -rf target
 
 FROM docker.io/library/debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
 RUN apt-get update -qq && apt-get install -qqy --no-install-recommends ca-certificates libssl3t64 && rm -rf /var/lib/apt/lists
 COPY --from=build /usr/local/cargo/bin/cargo-nextest /usr/local/bin/
 COPY --from=build /tests.tar.zst /
-# The sources without what was built: nextest wants the workspace.
-COPY --from=build --exclude=target /src /src
-COPY --from=build /src/target/debug/examples/probe /probe
+# nextest wants the workspace.
+COPY --from=build /src /src
+COPY --from=build /probe /probe
 CMD ["/probe"]
