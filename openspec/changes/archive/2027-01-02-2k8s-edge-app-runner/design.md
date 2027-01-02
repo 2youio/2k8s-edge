@@ -1,6 +1,6 @@
 # Design
 
-Marks: [v] checked, with how; [i] inferred; [?] to check. Why there are suites, smoke tests, outages and layouts: [the app tests](../../reference/app-tests/README.md), T1 to T6.
+Marks: [v] checked, with how; [i] inferred; [?] to check. Why there are suites, smoke tests, outages and layouts: [the app tests](../../../reference/app-tests/README.md), T1 to T6.
 
 ## A1 — What the runner shares with the conformance runner
 
@@ -16,7 +16,7 @@ webhooks and APIServices, without which the deletion of namespaces hangs; then f
 
 ## A2 — The file of an app
 
-As [cert-manager's](../../../tests/apps/corpus/cert-manager/app.yaml); all fields are in [app.go](../../../tests/apps/app.go). What differs from the first draft, and why:
+As [cert-manager's](../../../../tests/apps/corpus/cert-manager/app.yaml); all fields are in [app.go](../../../../tests/apps/app.go). What differs from the first draft, and why:
 
 - `install` is a list of steps, each a chart, a manifest or a script: an app often needs a volume before, or a custom resource after. A chart is pinned by the SHA-256 of its archive, as
   repositories without OCI have no digest.

@@ -464,8 +464,8 @@ in-cluster config, are part of what a conformant cluster does.
 | S16 | Writes of a node's own objects kept offline and delivered later, by configured presets; Calico's IPAM is the first | R7 | S7 | [`2k8s-kube-api-local-writes`](../../changes/archive/2026-12-28-2k8s-kube-api-local-writes/) |
 | S17 | Edge nodes without podCIDRs, for a CNI that needs none, as Calico's IPAM | R7, R14 | S8, S16 | [`2k8s-hub-no-pod-cidrs`](../../changes/archive/2026-12-29-2k8s-hub-no-pod-cidrs/) |
 | S18 | The hub has the zones of endpoints corrected when a node changes its site | R8 | S6, S8 | [`2k8s-hub-endpoint-zones`](../../changes/archive/2026-12-29-2k8s-hub-endpoint-zones/) |
-| S19 | More of Kubernetes' own e2e tests, as profiles of the conformance runner | R3, R8, R9 | S13 | [`2k8s-edge-kubernetes-e2e`](../../changes/2k8s-edge-kubernetes-e2e/) |
-| S20 | A runner for apps and the test suites of other projects, which takes each through an outage; podinfo and cert-manager | R7, R14 | S7, S13 | [`2k8s-edge-app-runner`](../../changes/2k8s-edge-app-runner/) |
+| S19 | More of Kubernetes' own e2e tests, as profiles of the conformance runner | R3, R8, R9 | S13 | [`2k8s-edge-kubernetes-e2e`](../../changes/archive/2027-01-02-2k8s-edge-kubernetes-e2e/) |
+| S20 | A runner for apps and the test suites of other projects, which takes each through an outage; podinfo and cert-manager | R7, R14 | S7, S13 | [`2k8s-edge-app-runner`](../../changes/archive/2027-01-02-2k8s-edge-app-runner/) |
 | S21 | The API clients for Python, Java, Rust and Go on the edge | R4, R5, R6, R7 | S20 | [`2k8s-edge-client-tests`](../../changes/2k8s-edge-client-tests/) |
 | S22 | The first apps: Argo CD, Prometheus Operator, CloudNativePG, Valkey, RabbitMQ, Mosquitto, Grafana with Loki | R7, R14 | S20 | [`2k8s-edge-first-apps`](../../changes/2k8s-edge-first-apps/) |
 | S23 | The other apps that fit GitHub's runners | R7, R14 | S22 | [`2k8s-edge-more-apps`](../../changes/2k8s-edge-more-apps/) |

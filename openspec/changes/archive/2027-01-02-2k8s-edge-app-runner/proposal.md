@@ -1,6 +1,6 @@
 # Proposal
 
-Stage S20 of `openspec/reference/2k8s-edge/README.md` (R7, R14; decisions D7 and D17, and T1 to T6 of [the app tests](../../reference/app-tests/README.md)). Needs S7 and S13.
+Stage S20 of `openspec/reference/2k8s-edge/README.md` (R7, R14; decisions D7 and D17, and T1 to T6 of [the app tests](../../../reference/app-tests/README.md)). Needs S7 and S13.
 
 ## Why
 

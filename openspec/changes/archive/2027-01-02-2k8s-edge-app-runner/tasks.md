@@ -28,6 +28,6 @@
 
 ## 5. CI and docs
 
-- [ ] 5.1 The workflow `apps`: weekly and by hand, a job per app, no secrets, a read-only token, results as artifacts. Written; it can be seen only once it is on GitHub
+- [x] 5.1 The workflow `apps`: weekly and by hand, a job per app, no secrets, a read-only token, results as artifacts. Seen on GitHub, started by hand: podinfo in 13 minutes, cert-manager in 23, both passed. Its weekly start is not seen yet
 - [x] 5.2 `tests/apps/README.md`: how to run, and how to add an app
 - [x] 5.3 `docs/apps.md`, linked from `README.md`
