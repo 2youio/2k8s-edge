@@ -228,7 +228,7 @@ They continue the stages of [2k8s-edge](../2k8s-edge/README.md#stages-in-order-o
 |---|---|---|---|
 | S19 | More of Kubernetes' own tests, as profiles of the runner we have | S13 | [`2k8s-edge-kubernetes-e2e`](../../changes/archive/2027-01-02-2k8s-edge-kubernetes-e2e/) |
 | S20 | The runner for apps, with the outage test; podinfo and cert-manager | S7, S13 | [`2k8s-edge-app-runner`](../../changes/archive/2027-01-02-2k8s-edge-app-runner/) |
-| S21 | API clients | S20 | [`2k8s-edge-client-tests`](../../changes/2k8s-edge-client-tests/) |
+| S21 | API clients | S20 | [`2k8s-edge-client-tests`](../../changes/archive/2027-01-02-2k8s-edge-client-tests/) |
 | S22 | The first apps: Argo CD, Prometheus Operator, CloudNativePG, Valkey, RabbitMQ, Mosquitto, Grafana with Loki | S20 | [`2k8s-edge-first-apps`](../../changes/2k8s-edge-first-apps/) |
 | S23 | The rest that fits GitHub's runners | S22 | [`2k8s-edge-more-apps`](../../changes/2k8s-edge-more-apps/) |
 | S24 | What needs a big machine, or a CNI of its own | S22 | [`2k8s-edge-heavy-apps`](../../changes/2k8s-edge-heavy-apps/) |
