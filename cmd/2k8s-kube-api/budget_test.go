@@ -45,7 +45,7 @@ func TestBudget(t *testing.T) {
 	}
 	e := newEdge(t)
 	kubeletCert := e.join()
-	e.api.Authorize = func(apitest.Request) bool { return true }
+	e.api.Change(func() { e.api.Authorize = func(apitest.Request) bool { return true } })
 	fillCluster(e.api, size)
 	bin := filepath.Join(t.TempDir(), "2k8s-kube-api") // built without the race detector, which takes memory of its own
 	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
