@@ -434,12 +434,7 @@ func TestTenWatchersOneUpstreamWatch(t *testing.T) {
 		}
 		ws = append(ws, w)
 	}
-	e.waitWatches(1)
-	for k, n := range e.api.openWatches() {
-		if n != 1 {
-			t.Fatalf("%s: %d upstream watches", k, n)
-		}
-	}
+	e.onlyWatch()
 	start := time.Now()
 	e.api.put(&corev1.Service{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Service"}, ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "s1"}})
 	for _, w := range ws {

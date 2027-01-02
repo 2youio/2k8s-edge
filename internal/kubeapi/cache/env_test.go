@@ -250,6 +250,17 @@ func (e *env) waitWatches(n int) {
 	waitFor(e.t, 10*time.Second, "upstream watches", func() bool { return len(e.api.openWatches()) == n })
 }
 
+// onlyWatch waits for an upstream watch, and fails if there is another.
+func (e *env) onlyWatch() {
+	e.t.Helper()
+	e.waitWatches(1)
+	for k, n := range e.api.openWatches() {
+		if n != 1 {
+			e.t.Fatalf("%s: %d upstream watches", k, n)
+		}
+	}
+}
+
 // localWatch is a JSON watch stream from the cache.
 type localWatch struct {
 	t      *testing.T
@@ -303,6 +314,23 @@ func (w *localWatch) next() metav1.WatchEvent {
 		w.t.Fatal("no watch event")
 	}
 	return metav1.WatchEvent{}
+}
+
+// expect fails unless the next events are want, as "TYPE name", "BOOKMARK" or "GONE".
+func (w *localWatch) expect(want ...string) {
+	w.t.Helper()
+	for _, want := range want {
+		ev := w.next()
+		got := ev.Type
+		if isGone(ev) {
+			got = "GONE"
+		} else if ev.Type != "BOOKMARK" && ev.Type != "ERROR" {
+			got += " " + eventMeta(w.t, ev).Name
+		}
+		if got != want {
+			w.t.Fatalf("got %s %s, want %s", got, ev.Object.Raw, want)
+		}
+	}
 }
 
 // expectNone fails if an event arrives within d.

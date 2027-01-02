@@ -486,17 +486,23 @@ func (c *Cache) openWatch(r *http.Request, cl *client, req *request) (*selection
 	// for it. Without a resourceVersion it wants the most recent set.
 	loaded := c.loaded(cl.id, sel)
 	behind := loaded != nil && loaded.mustList()
-	if !m.stored() || behind || req.from > m.RV || (!live && !req.versioned) {
+	mustList := !m.stored() || behind || req.from > m.RV || (!live && !req.versioned)
+	var current uint64 // the apiserver's resourceVersion, if it has answered
+	if !mustList && (cl.standing != accepted || !live) {
+		current, err = c.authorize(r.Context(), cl, sel, false)
+		mustList = err == nil && current > 0 && current < m.RV // the apiserver went back
+	}
+	if mustList {
+		current = 0
 		var list runtime.Object
 		present := c.viewed.Load()
 		if list, err = c.fetch(r.Context(), cl, sel, sel.query(), false); err == nil {
 			if c.view(cl.id, req.gvr) != nil {
 				present.listed(list)
 			}
+			current, _ = objectRV(list)
 			err = c.storeRead(cl.id, sel, list, m.RV)
 		}
-	} else if cl.standing != accepted || !live {
-		err = c.authorize(r.Context(), cl, sel, false)
 	}
 	if isOffline(err) {
 		if verr := c.vouch(cl); verr != nil || m.stored() {
@@ -510,7 +516,7 @@ func (c *Cache) openWatch(r *http.Request, cl *client, req *request) (*selection
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	wch, first, err := s.subscribe(req.from, req.bookmarks, req.initial)
+	wch, first, err := s.subscribe(req.from, current, req.bookmarks, req.initial)
 	return s, wch, first, err
 }
 

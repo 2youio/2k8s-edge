@@ -59,8 +59,8 @@ What their tests found:
 - Kubernetes' Java client has a test that logs in with a client certificate, which fails for the reason above. Two tests of kube-rs do so too, and are left out.
 - Two tests of fabric8 want an Endpoints object with a pod on another node. One is an exception, as it fails
   unless both are on one node, and one, which would wait for ever, is left out.
-- A test of Kubernetes' Python client lists, changes objects and then watches from that list. It misses events if the same list was read again
-  meanwhile, and passes the second time: a fault of `2k8s-kube-api`. An informer still ends up with what the core has.
+- A test of Kubernetes' Python client lists, changes objects and then watches from that list. It missed events if the same list was read again
+  meanwhile, and passed the second time: a fault of `2k8s-kube-api`, corrected since. The test has not been run again yet.
 - A test of kube-rs asks the kubelet on `localhost`, which a pod cannot, and is left out.
 
 ## How they were run

@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -573,9 +572,21 @@ func cm(name, rv string) runtime.Object {
 // offlineSelection is a selection whose upstream watch only retries.
 func offlineSelection(e *env) *selection {
 	e.t.Helper()
+	return offlineSelectionOf(e, selector{Version: "v1", Resource: "configmaps"})
+}
+
+// holdUpstream makes the test the upstream watch of s.
+func (s *selection) holdUpstream() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cancel = func() {}
+}
+
+func offlineSelectionOf(e *env, sel selector) *selection {
+	e.t.Helper()
 	e.tun.set(true)
 	e.cache.remember(&client{id: "id", token: "t", tokenHash: "h"})
-	s, err := e.cache.selection("id", selector{Version: "v1", Resource: "configmaps"})
+	s, err := e.cache.selection("id", sel)
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -587,46 +598,35 @@ var configMapList = schema.GroupVersionKind{Version: "v1", Kind: "ConfigMapList"
 func TestReplaceHistory(t *testing.T) {
 	e := newEnv(t)
 	s := offlineSelection(e)
-	set := func(rv, base uint64, objs ...runtime.Object) {
-		t.Helper()
-		if _, err := s.replace(configMapList, objs, rv, base); err != nil {
-			t.Fatal(err)
-		}
-	}
-	set(100, 0, cm("x", "50"), cm("gone", "60"), cm("y", "70"))
+	s.list(t, 0, 100, cm("x", "50"), cm("gone", "60"), cm("y", "70"))
 	// The first fill is no history: older watches must re-list.
-	if _, _, err := s.subscribe(5, false, false); !apierrors.IsResourceExpired(err) {
+	if _, _, err := s.subscribe(5, 0, false, false); !apierrors.IsResourceExpired(err) {
 		t.Fatalf("watch from before the first fill: %v", err)
 	}
-	set(200, 100, cm("x", "200"), cm("y", "150"))
-	w, first, err := s.subscribe(100, false, false)
+	s.holdUpstream()
+	w, _, err := s.subscribe(100, 0, false, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var got []string
-	for _, ev := range first {
-		o := ev.obj.(*corev1.ConfigMap)
-		got = append(got, string(ev.typ)+" "+o.Name+" "+o.ResourceVersion)
-	}
-	if want := []string{"DELETED gone 100", "MODIFIED y 150", "MODIFIED x 200"}; !slices.Equal(got, want) {
-		t.Fatalf("differences %v, want %v", got, want)
-	}
+	s.lose(t)
+	s.list(t, 100, 200, cm("x", "200"), cm("y", "150"))
+	wantEvents(t, "open", w.queued(), "DELETED gone 100, MODIFIED y 150, MODIFIED x 200")
 	// An older list is late, or possibly stale, unless it was a consistent read
 	// and the set has not moved since: then history went back.
 	for _, base := range []uint64{0, 100} {
-		set(80, base, cm("z", "80"))
+		s.list(t, base, 80, cm("z", "80"))
 		if m, _ := s.state(); m.RV != 200 {
 			t.Fatalf("older list applied: %d", m.RV)
 		}
 	}
-	set(80, 200, cm("z", "80"), cm("x", "200"))
+	s.list(t, 200, 80, cm("z", "80"), cm("x", "200"))
 	if m, _ := s.state(); m.RV != 80 {
 		t.Fatalf("history not replaced: %d", m.RV)
 	}
 	if evs := <-w.ch; len(evs) != 1 || evs[0].typ != watch.Error || evs[0].status.Code != http.StatusGone {
 		t.Fatalf("local watch goes on: %+v", evs)
 	}
-	if _, _, err := s.subscribe(79, false, false); !apierrors.IsResourceExpired(err) {
+	if _, _, err := s.subscribe(79, 0, false, false); !apierrors.IsResourceExpired(err) {
 		t.Fatalf("history kept: %v", err)
 	}
 	if objs, _ := e.store.objects("id", s.key); len(objs) != 2 {
@@ -669,40 +669,39 @@ func TestCoversAndMatches(t *testing.T) {
 func TestSelectionHistoryAndSlowWatchers(t *testing.T) {
 	e := newEnv(t, func(c *Config) { c.History = 3; c.WatcherBuffer = 1 })
 	s := offlineSelection(e)
-	if _, err := s.replace(configMapList, []runtime.Object{cm("x", "5")}, 10, 0); err != nil {
-		t.Fatal(err)
-	}
+	s.list(t, 0, 10, cm("x", "5"))
+	s.holdUpstream() // else it could begin earlier
 	for i, rv := range []string{"11", "12", "13", "14"} {
-		if err := s.apply(watch.Modified, cm("x", rv)); err != nil {
+		if err := s.apply(t.Context(), watch.Modified, cm("x", rv)); err != nil {
 			t.Fatal(i, err)
 		}
 	}
-	if err := s.apply(watch.Modified, cm("x", "12")); err != nil {
+	if err := s.apply(t.Context(), watch.Modified, cm("x", "12")); err != nil {
 		t.Fatal(err)
 	}
 	if m, _ := s.state(); m.RV != 14 {
 		t.Fatalf("stale event applied: %d", m.RV)
 	}
-	if _, _, err := s.subscribe(10, false, false); err == nil {
+	if _, _, err := s.subscribe(10, 0, false, false); err == nil {
 		t.Fatal("resumed from before the history")
 	}
-	if _, _, err := s.subscribe(15, false, false); err == nil {
+	if _, _, err := s.subscribe(15, 0, false, false); err == nil {
 		t.Fatal("resumed from the future")
 	}
-	w, first, err := s.subscribe(12, true, false)
+	w, first, err := s.subscribe(12, 0, true, false)
 	if err != nil || len(first) != 2 {
 		t.Fatalf("resume: %v %d", err, len(first))
 	}
 	// A watcher that does not read is dropped rather than blocking others.
-	_ = s.bookmark(20)
-	_ = s.apply(watch.Modified, cm("x", "21"))
+	_ = s.bookmark(t.Context(), 20)
+	_ = s.apply(t.Context(), watch.Modified, cm("x", "21"))
 	if _, ok := <-w.ch; !ok {
 		t.Fatal("first event lost")
 	}
 	if _, ok := <-w.ch; ok {
 		t.Fatal("slow watcher kept")
 	}
-	if err := s.bookmark(19); err != nil {
+	if err := s.bookmark(t.Context(), 19); err != nil {
 		t.Fatal(err)
 	}
 	s.unsubscribe(w)

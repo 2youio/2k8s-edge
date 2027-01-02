@@ -78,7 +78,7 @@ site changes, every cached slice that looks different for the new site SHALL be 
 
 #### Scenario: Node moves site
 - **WHEN** this node's site changes from `a` to `b`
-- **THEN** within 10 s local watchers hold only site `b` endpoints, with no re-list upstream
+- **THEN** within 10 s local watchers hold only site `b` endpoints, with no re-list upstream. Only a watch that still waits for the events up to a later list ends with an `ERROR` of code 410
 
 ### Requirement: Services can opt out
 A Service labelled `service.2you.io/site-local: "false"` SHALL have its slices passed unfiltered.

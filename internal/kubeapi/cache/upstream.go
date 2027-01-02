@@ -313,12 +313,16 @@ func (c *Cache) fetched(ctx context.Context, cl *client, sel selector, q url.Val
 	return decode(data)
 }
 
-// authorize asks the apiserver whether cl may list sel.
-func (c *Cache) authorize(ctx context.Context, cl *client, sel selector, background bool) error {
+// authorize asks the apiserver whether cl may list sel. It returns the apiserver's resourceVersion, 0 if unknown.
+func (c *Cache) authorize(ctx context.Context, cl *client, sel selector, background bool) (uint64, error) {
 	q := sel.query()
 	q.Set("limit", "1")
-	_, err := c.fetch(ctx, cl, sel, q, background)
-	return err
+	list, err := c.fetch(ctx, cl, sel, q, background)
+	if err != nil {
+		return 0, err
+	}
+	rv, _ := objectRV(list)
+	return rv, nil
 }
 
 // relist lists a list selection in the background and replaces its stored set.
@@ -347,15 +351,25 @@ func (c *Cache) storeList(s *selection, list runtime.Object, rv, base uint64) er
 }
 
 // reflect keeps s current from one upstream watch until ctx ends: it resumes
-// from the set's resourceVersion and re-lists only when that is refused.
+// from where its history ends and re-lists only when that is refused.
 func (c *Cache) reflect(ctx context.Context, s *selection) {
 	backoff := tunnel.Backoff{Min: c.cfg.MinBackoff, Max: c.cfg.MaxBackoff}
 	var delay time.Duration
-	var logged string // the kind of error logged last
-	for {
-		held, err := c.reflectOnce(ctx, s)
+	var logged string    // the kind of error logged last
+	var behind time.Time // since when no upstream watch opens that would bring the events up to a list
+	for again := false; ; again = true {
+		held, err := c.reflectOnce(ctx, s, again)
 		if ctx.Err() != nil {
 			return
+		}
+		switch {
+		case held > 0 || s.ahead() == 0:
+			behind = time.Time{}
+		case behind.IsZero():
+			behind = time.Now()
+		case time.Since(behind) > behindFor:
+			s.abandon(ctx)
+			behind = time.Time{}
 		}
 		if held > max(delay, backoff.Min) { // not a failed attempt
 			backoff.Reset()
@@ -383,12 +397,26 @@ func (c *Cache) reflect(ctx context.Context, s *selection) {
 	}
 }
 
-// reflectOnce watches until the watch ends, and re-lists if it must. It
-// returns how long the watch was open.
-func (c *Cache) reflectOnce(ctx context.Context, s *selection) (time.Duration, error) {
+// behindFor is how long watches wait for the events up to a list if no upstream watch opens. Then their clients
+// list again, without the tunnel from the cache.
+const behindFor = time.Minute
+
+// reflectOnce watches until the watch ends, and re-lists if it must. It returns how long the watch was open.
+// With again, the apiserver may have gone back since the watch before.
+func (c *Cache) reflectOnce(ctx context.Context, s *selection, again bool) (time.Duration, error) {
 	cl := c.credential(s.id)
 	if cl == nil {
 		return 0, apierrors.NewUnauthorized("the apiserver no longer accepts the client's token")
+	}
+	if set := s.ahead(); again && set > 0 {
+		current, err := c.authorize(ctx, cl, s.sel, true)
+		if err != nil {
+			s.ended(ctx, false, c.offline())
+			return 0, err
+		}
+		if current < set { // only a watch from the set shows that the apiserver went back
+			s.abandon(ctx)
+		}
 	}
 	var held time.Duration
 	timeout := wait.Jitter(c.cfg.WatchTimeout, 1)
@@ -396,33 +424,40 @@ func (c *Cache) reflectOnce(ctx context.Context, s *selection) (time.Duration, e
 	wctx, cancel := context.WithTimeout(ctx, timeout+c.patience(true))
 	defer cancel()
 	resp, err := c.watchUpstream(wctx, cl, s, timeout)
-	if err == nil {
-		opened := time.Now()
+	opened := err == nil
+	if opened {
+		since := time.Now()
 		err = s.follow(wctx, resp)
-		held = time.Since(opened)
+		held = time.Since(since)
 	}
-	switch {
-	case apierrors.IsGone(err), apierrors.IsResourceExpired(err),
-		// The apiserver's store went back, as after a restore.
-		apierrors.HasStatusCause(err, metav1.CauseTypeResourceVersionTooLarge):
+	if apierrors.IsForbidden(err) {
+		// Of the watch only, or of the set too, which then goes. The local watches end with it.
+		_, _ = c.authorize(ctx, cl, s.sel, true)
+		return held, err
+	}
+	lost := apierrors.IsGone(err) || apierrors.IsResourceExpired(err)
+	jumped := s.ended(ctx, lost, opened || c.offline())
+	// Too large: the apiserver's store went back, as after a restore.
+	if lost || apierrors.HasStatusCause(err, metav1.CauseTypeResourceVersionTooLarge) {
+		if jumped {
+			more, err := c.reflectOnce(ctx, s, false) // the set is newer
+			return max(held, more), err
+		}
 		if lerr := c.relist(ctx, cl, s); lerr != nil {
 			return held, fmt.Errorf("re-listing after %v: %w", err, lerr)
 		}
+		s.abandon(ctx)
 		return held, fmt.Errorf("re-listed after: %w", err)
-	case apierrors.IsForbidden(err):
-		// Of the watch only, or of the set too, which then goes.
-		_ = c.authorize(ctx, cl, s.sel, true)
 	}
 	return held, err
 }
 
-// watchUpstream opens an upstream watch from s's set on.
+// watchUpstream opens an upstream watch where s's history ends.
 func (c *Cache) watchUpstream(ctx context.Context, cl *client, s *selection, timeout time.Duration) (*http.Response, error) {
-	m, _ := s.state()
 	q := s.sel.query()
 	q.Set("watch", "true")
 	q.Set("allowWatchBookmarks", "true")
-	q.Set("resourceVersion", strconv.FormatUint(m.RV, 10))
+	q.Set("resourceVersion", strconv.FormatUint(s.resume(), 10))
 	q.Set("timeoutSeconds", strconv.Itoa(max(1, int(timeout.Seconds()))))
 	resp, err := c.upstream(ctx, cl, s.sel, q, true)
 	if err != nil {
@@ -474,13 +509,13 @@ func (s *selection) follow(ctx context.Context, resp *http.Response) error {
 		switch typ := watch.EventType(we.Type); typ {
 		case watch.Added, watch.Modified, watch.Deleted:
 			s.c.local.event(s.sel, obj, typ == watch.Deleted)
-			err = s.apply(typ, obj)
+			err = s.apply(ctx, typ, obj)
 		case watch.Bookmark:
 			rv, rerr := objectRV(obj)
 			if rerr != nil {
 				return unusable(rerr)
 			}
-			err = s.bookmark(rv)
+			err = s.bookmark(ctx, rv)
 		case watch.Error:
 			err = apierrors.FromObject(obj)
 		}
