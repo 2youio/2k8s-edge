@@ -100,6 +100,8 @@ route_to() { # <container> <other node>
 [Service]
 Type=oneshot
 ExecStart=ip route replace $(pod_range "$2") via $(address "$2")
+# The config of cni-edge masquerades what leaves the node. 0x4000 is what kube-proxy masquerades.
+ExecStart=iptables -w -t nat -I POSTROUTING -d $(pod_range "$2") -m mark ! --mark 0x4000/0x4000 -j ACCEPT
 [Install]
 WantedBy=multi-user.target
 END
