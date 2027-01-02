@@ -1,0 +1,20 @@
+# The Python client of Kubernetes: its tests against a cluster, and an informer and an election through an outage.
+name: client-python
+version: v37.0.3
+source: {repo: https://github.com/kubernetes-client/python, commit: f5c800e85df67c8a51244f1ab553524fbe767dd3}
+machine: ci
+nodes: 2
+namespaces: [e2e-test-utils]
+install: [{script: common/probe.sh}]
+ready: [ds/probe]
+suite:
+  image: client-python
+  pod: true
+  run: suite.sh
+  limit: 30m
+smoke: common/probe-smoke.sh
+outage:
+  serves: [ds/probe]
+  change: common/probe-core.sh
+  brief: true
+  allHosts: true

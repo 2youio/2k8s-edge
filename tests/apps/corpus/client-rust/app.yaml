@@ -1,0 +1,22 @@
+# kube-rs, a client in Rust: its tests against a cluster, and a reflector and a lease through an outage.
+name: client-rust
+version: 5.3.0
+source: {repo: https://github.com/kube-rs/kube, commit: 24f900ab1dc4f0372bc6fa9ebf17f93590a23026}
+machine: ci
+nodes: 2
+install: [{script: common/probe.sh}]
+ready: [ds/probe]
+suite:
+  image: client-rust
+  pod: true
+  run: suite.sh
+  limit: 30m
+  skip:
+    - {tests: from_node_proxy, reason: it asks the kubelet on localhost}
+    - {tests: custom_client_, reason: "they log in with the certificate of a kubeconfig, and a pod has none"}
+smoke: common/probe-smoke.sh
+outage:
+  serves: [ds/probe]
+  change: common/probe-core.sh
+  brief: true
+  allHosts: true

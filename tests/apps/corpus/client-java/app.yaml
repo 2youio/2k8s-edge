@@ -1,0 +1,25 @@
+# The Java client of Kubernetes: its tests against a cluster, and an informer and an election through an outage.
+name: client-java
+version: v28.0.0
+source: {repo: https://github.com/kubernetes-client/java, commit: e6b0fe9fc46f8f0b368a509e59df2ec17ab6ab0c}
+machine: ci
+nodes: 2
+namespaces: [foo, 'e2e-*']
+objects: [foo]
+install: [{script: common/probe.sh}]
+ready: [ds/probe]
+suite:
+  image: client-java
+  pod: true
+  run: suite.sh
+  limit: 30m
+smoke: common/probe-smoke.sh
+outage:
+  serves: [ds/probe]
+  change: common/probe-core.sh
+  brief: true
+  allHosts: true
+exceptions:
+  - decision: D5
+    reason: The client logs in with a certificate. TLS ends at 2k8s-kube-api, which knows pods by their tokens only.
+    tests: [io.kubernetes.client.e2e.csr.CSRTest buildClientWithCSR]

@@ -1,0 +1,72 @@
+// Keeps an informer of ConfigMaps and takes part in an election. See common/probe-smoke.sh for what it answers.
+package main
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"os"
+	"sync/atomic"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/informers"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/leaderelection"
+	"k8s.io/client-go/tools/leaderelection/resourcelock"
+)
+
+func main() {
+	ctx, namespace := context.Background(), os.Getenv("NAMESPACE")
+	conf, err := rest.InClusterConfig()
+	if err != nil {
+		log.Fatal(err)
+	}
+	kube := kubernetes.NewForConfigOrDie(conf)
+	factory := informers.NewSharedInformerFactoryWithOptions(kube, 0, informers.WithNamespace(namespace),
+		informers.WithTweakListOptions(func(o *metav1.ListOptions) { o.LabelSelector = "probe=yes" }))
+	informer := factory.Core().V1().ConfigMaps().Informer()
+	factory.Start(ctx.Done())
+
+	var leading atomic.Bool
+	go func() {
+		for {
+			leaderelection.RunOrDie(ctx, leaderelection.LeaderElectionConfig{
+				Lock: &resourcelock.LeaseLock{LeaseMeta: metav1.ObjectMeta{Namespace: namespace, Name: "probe"}, Client: kube.CoordinationV1(),
+					LockConfig: resourcelock.ResourceLockConfig{Identity: os.Getenv("POD")}},
+				LeaseDuration: 15 * time.Second, RenewDeadline: 10 * time.Second, RetryPeriod: 2 * time.Second,
+				Callbacks: leaderelection.LeaderCallbacks{OnStartedLeading: func(context.Context) { leading.Store(true) }, OnStoppedLeading: func() { leading.Store(false) }},
+			})
+		}
+	}()
+
+	http.HandleFunc("GET /ping", func(w http.ResponseWriter, _ *http.Request) {
+		if !informer.HasSynced() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
+	})
+	http.HandleFunc("GET /store", func(w http.ResponseWriter, _ *http.Request) {
+		for _, o := range informer.GetStore().List() {
+			m := o.(*corev1.ConfigMap)
+			fmt.Fprintf(w, "%s=%s\n", m.Name, m.Data["value"])
+		}
+	})
+	http.HandleFunc("GET /leader", func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, map[bool]string{true: "yes", false: "no"}[leading.Load()])
+	})
+	http.HandleFunc("POST /write", func(w http.ResponseWriter, r *http.Request) {
+		value, err := io.ReadAll(r.Body)
+		if err == nil {
+			_, err = kube.CoreV1().ConfigMaps(namespace).Create(r.Context(), &corev1.ConfigMap{
+				ObjectMeta: metav1.ObjectMeta{Name: "value", Labels: map[string]string{"probe": "yes"}}, Data: map[string]string{"value": string(value)}}, metav1.CreateOptions{})
+		}
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+		}
+	})
+	log.Fatal(http.ListenAndServe(":8080", nil))
+}

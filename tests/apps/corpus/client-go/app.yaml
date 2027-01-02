@@ -1,0 +1,19 @@
+# client-go: its examples on a cluster, as it has no tests for one, and an informer and an election through an outage.
+name: client-go
+version: v0.37.4
+source: {repo: https://github.com/kubernetes/client-go, commit: 99bc7961d2f5e9148d3aa5d2c337fd86ca3e9bf8}
+machine: ci
+nodes: 2
+install: [{script: common/probe.sh}]
+ready: [ds/probe]
+suite:
+  image: client-go
+  pod: true
+  run: suite.sh
+  limit: 20m
+smoke: common/probe-smoke.sh
+outage:
+  serves: [ds/probe]
+  change: common/probe-core.sh
+  brief: true
+  allHosts: true

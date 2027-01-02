@@ -1,0 +1,31 @@
+# fabric8's Java client: its tests against a cluster, and an informer and an election through an outage.
+name: client-fabric8
+version: v8.0.0
+source: {repo: https://github.com/fabric8io/kubernetes-client, commit: 75273676326c5680dcab07e5bff1be4d49e4f7d2}
+machine: ci
+nodes: 2
+# Its tests also leave the ConfigMap leader-election-it in default.
+namespaces: [00000000-0000-0000-*, x]
+objects: ['*.examples.fabric8.io']
+install: [{script: common/probe.sh}]
+ready: [ds/probe]
+suite:
+  image: client-fabric8
+  pod: true
+  run: suite.sh
+  limit: 20m
+  skip:
+    - tests: ServiceIT#waitUntilReady
+      reason: >-
+        It waits for an Endpoints object, and never gives up. In a site a node sees only its own pods in those, and this one's is on the other node.
+        EndpointSlices have all pods of the site.
+smoke: common/probe-smoke.sh
+outage:
+  serves: [ds/probe]
+  change: common/probe-core.sh
+  brief: true
+  allHosts: true
+exceptions:
+  - decision: D8
+    reason: No edge node watches the other nodes. So in an Endpoints object, which does not know the zones, a node in a site sees only its own pods. The test passes if its pod is on the node of the suite.
+    tests: [io.fabric8.kubernetes.EndpointsIT withSubsets]
