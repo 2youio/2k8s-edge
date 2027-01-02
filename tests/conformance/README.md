@@ -44,8 +44,9 @@ Kubernetes has many more e2e tests in the same image. These profiles run those o
 | `node` | 178 | 356 | 2 h |
 | `storage` | 1155 | 318 | 3 h |
 
-They need two nodes and run eight tests at a time. Rules in [sigs.go](sigs.go) leave out what needs a cloud, ssh, a feature that is off by default, a driver, a program or a setting that
-the cluster lacks, or an image that is no longer there, and what must run alone. The report has how many tests each rule left out, and the reasons of tests that left themselves out.
+They need two nodes and run eight tests at a time. Rules in [sigs.go](sigs.go) leave out what needs something that the
+cluster lacks, and what must run alone. The report has how many tests each rule left out, and the reasons of tests that
+left themselves out.
 
 The workflow `conformance` runs `conformance` and `serial` on clusters of `tests/cluster/run.sh --keep --with conformance`; it is
 started by hand before a release, and by the tag of a release, which then gets the results as a file. By hand it takes other profiles too.

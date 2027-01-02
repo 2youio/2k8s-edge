@@ -30,6 +30,10 @@ var profiles = map[string]profile{
 	"serial": {focus: `(?:` + serialTests + `).*\[Conformance\]|\[Conformance\].*(?:` + serialTests + `)`, // 1.37 has the tags the other way round
 		procs: 1, limit: 3 * time.Hour, minNodes: 2, disruptive: true,
 		images: []image{agnhost, busybox, httpd, nginx, pause}},
+	"apps":    sigProfile("apps", time.Hour, appsRules, []image{agnhost, busybox, httpd, httpdNew, pause, cockroachInit, cockroach}),
+	"network": sigProfile("network", 2*time.Hour, networkRules, []image{agnhost, busybox, jessie, dnsTesting, conntrackReset, iptables}),
+	"node":    sigProfile("node", 2*time.Hour, nodeRules, []image{agnhost, busybox, nginx, pause, nonewprivs, nonroot, dnsTesting}),
+	"storage": sigProfile("storage", 3*time.Hour, storageRules, slices.Concat([]image{agnhost, busybox, nginx, pause}, csiHostpath)),
 }
 
 func profileOf(name string) (profile, error) {
@@ -135,11 +139,11 @@ var (
 	etcd            = image{"registry.k8s.io/etcd:3.6.4-0", 74.3}
 	nonewprivs      = image{testImages + "nonewprivs:1.3", 3.3}
 	nonroot         = image{testImages + "nonroot:1.4", 17.7}
-	dnsTesting      = image{testImages + "glibc-dns-testing:2.1.1", 76.1} // later versions have it instead of jessie
+	dnsTesting      = image{testImages + "glibc-dns-testing:2.1.1", 76.1} // not in 1.34
 	conntrackReset  = image{testImages + "regression-issue-74839:1.2", 18.6}
 	iptables        = image{"registry.k8s.io/build-image/distroless-iptables:v0.9.6", 12.7}
-	cockroachInit   = image{"cockroachdb/cockroach-k8s-init:0.2", 77.7} // not in 1.34, as the next one
-	cockroach       = image{"cockroachdb/cockroach:latest-v24.1", 174.9}
+	cockroachInit   = image{"cockroachdb/cockroach-k8s-init:0.2", 77.7}  // not in 1.34
+	cockroach       = image{"cockroachdb/cockroach:latest-v24.1", 174.9} // not in 1.34
 	csiHostpath     = []image{
 		{"registry.k8s.io/sig-storage/csi-attacher:v4.8.0", 32.2},
 		{"registry.k8s.io/sig-storage/csi-node-driver-registrar:v2.13.0", 14.8},

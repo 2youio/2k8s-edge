@@ -9,24 +9,29 @@ import (
 	"github.com/2youio/2k8s-edge/tests/internal/results"
 )
 
-// table lists every test of the runs, by SIG, with a column for each Kubernetes version. It is the
-// second half of docs/conformance.md.
+// table is the output of the command table: a line for each run of a SIG's profile, and the tests of the others.
 func table(runs []*run, all []exception) string {
 	var ofSIGs, rest []*run
 	for _, r := range runs {
-		if len(r.Rules) > 0 {
+		if r.ofSIG() {
 			ofSIGs = append(ofSIGs, r)
 		} else {
 			rest = append(rest, r)
 		}
 	}
+	var out []string
 	if len(ofSIGs) > 0 {
-		out := sigTable(ofSIGs, all)
-		if len(rest) > 0 {
-			out += "\n" + table(rest, all)
-		}
-		return out
+		out = append(out, sigTable(ofSIGs, all))
 	}
+	if len(rest) > 0 {
+		out = append(out, testTable(rest, all))
+	}
+	return strings.Join(out, "\n")
+}
+
+// testTable lists every test of the runs, by SIG, with a column for each Kubernetes version. It is the
+// second half of docs/conformance.md.
+func testTable(runs []*run, all []exception) string {
 	versions := map[string]bool{}
 	cells := map[string]map[string]string{} // by name without tags, as the versions tag them differently
 	total := map[string]map[string]int{}    // by SIG and version

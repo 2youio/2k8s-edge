@@ -15,9 +15,6 @@ import (
 // others are the tests of a version's suite that are not conformance tests, of the SIGs with a profile, from a dry run.
 func others(t *testing.T, version string) map[string]results.Result {
 	t.Helper()
-	if all := read[version]; all != nil {
-		return maps.Clone(all)
-	}
 	f, err := os.Open("testdata/others-v" + version + ".txt.gz")
 	if err != nil {
 		t.Fatal(err)
@@ -35,11 +32,8 @@ func others(t *testing.T, version string) map[string]results.Result {
 	for name := range strings.Lines(string(data)) {
 		out[strings.TrimSpace(name)] = results.Result{Status: results.NotRun, Message: "skipped"}
 	}
-	read[version] = out
-	return maps.Clone(out)
+	return out
 }
-
-var read = map[string]map[string]results.Result{}
 
 // sigRun is a run of a SIG's profile in which each test passed that the profile has.
 func sigRun(t *testing.T, name, version string) *run {
@@ -71,20 +65,8 @@ func TestSIGs(t *testing.T) {
 			}
 			r := sigRun(t, name, version)
 			got[name+" "+version] = judge(r, nil).passed
-			for _, l := range leftOut(r) {
-				_, reason, _ := strings.Cut(l, ": ")
+			for reason := range leftOut(r) {
 				used[reason] = true
-			}
-		}
-		names := map[string]bool{}
-		for name := range others(t, version) {
-			names[untagged(name)] = true
-		}
-		for _, e := range exceptions(t) {
-			for _, name := range e.Tests {
-				if !strings.Contains(name, "[Conformance]") && e.expected(version) && !names[untagged(name)] {
-					t.Errorf("%s has no test %s", version, name)
-				}
 			}
 		}
 	}
@@ -97,6 +79,23 @@ func TestSIGs(t *testing.T) {
 		for _, rule := range p.rules {
 			if !used[rule.Reason] && !strings.HasPrefix(rule.Reason, "conformance tests") {
 				t.Errorf("%s: no test is %s", name, rule.Reason)
+			}
+		}
+	}
+}
+
+// Every exception that is not a conformance test is a test of the versions that need it.
+func TestOtherExceptionsAreInTheSuites(t *testing.T) {
+	for _, version := range []string{"1.34", "1.37"} {
+		names := map[string]bool{}
+		for name := range others(t, version) {
+			names[untagged(name)] = true
+		}
+		for _, e := range exceptions(t) {
+			for _, name := range e.Tests {
+				if !strings.Contains(name, "[Conformance]") && e.expected(version) && !names[untagged(name)] {
+					t.Errorf("%s has no test %s", version, name)
+				}
 			}
 		}
 	}

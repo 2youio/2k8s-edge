@@ -46,6 +46,9 @@ type meta struct {
 	Notes      []string       `json:"notes,omitempty"`
 }
 
+// ofSIG reports whether the run has the profile of a SIG: only these have rules, and may have tests that leave themselves out.
+func (m *meta) ofSIG() bool { return len(m.Rules) > 0 }
+
 func (m *meta) save(dir string) error {
 	data, err := json.MarshalIndent(m, "", "  ")
 	if err != nil {

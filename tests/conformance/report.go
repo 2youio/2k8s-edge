@@ -43,7 +43,8 @@ func judge(r *run, all []exception) *verdict {
 		case res.Status == results.Failed:
 			v.failures = append(v.failures, results.WithMessage(name, res.Message))
 		default:
-			if why, ok := bySelf(res); ok && len(r.Rules) > 0 {
+			// Ginkgo gives no reason for the tests that it left out.
+			if why, ok := strings.CutPrefix(res.Message, "skipped - "); ok && r.ofSIG() {
 				v.own[why]++
 				continue
 			}
@@ -59,16 +60,15 @@ func judge(r *run, all []exception) *verdict {
 	if len(r.results) == 0 {
 		return v
 	}
-	there, conformance := map[string]bool{}, map[string]bool{}
+	there, chosen := map[string]bool{}, map[string]bool{} // without tags
 	for name := range r.results {
-		there[untagged(name)] = true
-		if strings.Contains(name, "[Conformance]") {
-			conformance[untagged(name)] = true
-		}
+		plain := untagged(name)
+		there[plain] = true
+		chosen[plain] = chosen[plain] || r.chosen(name)
 	}
 	if r.Profile == "quick" { // it goes by names, too
 		for _, name := range quickTests {
-			if !conformance[untagged(name)] {
+			if !chosen[untagged(name)] {
 				v.missing = append(v.missing, name)
 			}
 		}
@@ -92,7 +92,8 @@ func report(r *run, all []exception) (string, bool) {
 	v := judge(r, all)
 	ok := r.Stopped == "" && v.passed > 0 && len(v.failures)+len(v.unrun)+len(v.missing)+len(r.broken) == 0
 	t := &results.Text{}
-	t.Line("# %s of %s nodes: %s\n", results.Either(len(r.Rules) > 0, "Kubernetes' tests beyond conformance", "Conformance"), r.Target, results.Either(ok, "passed", "FAILED"))
+	what := results.Either(r.ofSIG(), "Kubernetes' tests beyond conformance", "Conformance")
+	t.Line("# %s of %s nodes: %s\n", what, r.Target, results.Either(ok, "passed", "FAILED"))
 	t.Line("- run %s, profile %s, %s, Kubernetes %s", r.ID, r.Profile, r.Ended.Sub(r.Started).Round(time.Second), r.Kubernetes)
 	t.Line("- nodes: %s%s", strings.Join(r.Nodes, ", "), results.Either(r.Site != "", ", site "+r.Site, ""))
 	if r.Target == target.Edge {
@@ -119,7 +120,7 @@ func report(r *run, all []exception) (string, bool) {
 	t.Section(v.unneeded, "Exceptions no longer needed")
 	t.Section(v.gone, "Exceptions for tests the suite does not have")
 	t.Section(v.missing, "Tests of the profile the suite does not have")
-	t.Section(leftOut(r), "Left out by rule")
+	t.Section(counted(leftOut(r)), "Left out by rule")
 	t.Section(counted(v.own), "Left out by the tests themselves")
 	t.Section(v.kubeEdge, "Tests that KubeEdge's own conformance run leaves out")
 	t.Section(r.Elsewhere, "Test pods on other nodes: bound there by their test, or a fault of the runner")

@@ -29,8 +29,11 @@ jobs:
         kubernetes: ${{ fromJSON(inputs.kubernetes || '["1.37", "1.34"]') }}
         profile: ${{ fromJSON(inputs.profiles || '["conformance", "serial"]') }}
         autonomy: ${{ fromJSON(inputs.autonomy || '["", "300"]') }}
-        exclude: # no serial test depends on it
+        exclude: # no test of these depends on it
           - {profile: serial, autonomy: '300'}
+          - {profile: apps, autonomy: '300'}
+          - {profile: network, autonomy: '300'}
+          - {profile: storage, autonomy: '300'}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

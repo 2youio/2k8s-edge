@@ -1,8 +1,10 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -22,14 +24,14 @@ var commonRules = []rule{
 	{"conformance tests, which have profiles of their own", `\[Conformance\]`},
 	{"of a feature that is off by default", `\[Alpha\]|\[Feature:OffByDefault\]`},
 	{"for a cloud, its storage, or ssh to the nodes",
-		`\[Provider:|\[Feature:CloudProvider\]|\[Driver: (?:pd\.csi\.storage\.gke\.io|gcepd|aws|azure-disk|azure-file|cinder|vsphere)\]|vSphere|vsphere`},
-	{"for Windows", `\[Feature:Windows\]|\(ntfs\)`},
+		`\[Provider:|\[Driver: (?:pd\.csi\.storage\.gke\.io|azure-disk|azure-file|cinder)\]|vsphere`},
+	{"for Windows", features("Windows")},
 	{"run one at a time, or break nodes", serialTests},
 	{"flaky, says Kubernetes", `\[Flaky\]`},
 }
 
 // sigProfile has the tests of a SIG but for what the rules leave out.
-func sigProfile(sig string, limit time.Duration, rules []rule, images ...image) profile {
+func sigProfile(sig string, limit time.Duration, rules []rule, images []image) profile {
 	rules = slices.Concat(commonRules, rules)
 	skip := make([]string, len(rules))
 	for i, r := range rules {
@@ -40,80 +42,56 @@ func sigProfile(sig string, limit time.Duration, rules []rule, images ...image) 
 
 func features(names ...string) string { return `\[Feature:(?:` + strings.Join(names, "|") + `)\]` }
 
-func init() {
-	profiles["apps"] = sigProfile("apps", time.Hour, []rule{
+var (
+	appsRules = []rule{
 		{"with images that are no longer there, or a script of Kubernetes' CI", features("StatefulSet", "StatefulUpgrade")},
-	}, agnhost, busybox, httpd, httpdNew, pause, cockroachInit, cockroach)
-	profiles["network"] = sigProfile("network", 2*time.Hour, []rule{
+	}
+	networkRules = []rule{
 		{"for a CNI that enforces NetworkPolicy", features("NetworkPolicy")},
 		{"for IPv6", features("IPv6DualStack", "Networking-IPv6")},
 		{"for a load balancer or an Ingress controller", features("LoadBalancer", "Ingress")},
 		{"for SCTP, a kernel module of the nodes", features("SCTPConnectivity")},
 		{"change how kube-proxy is run", features("KubeProxy.*")},
 		{"measure speed", features("Networking-Performance", "PerformanceDNS")},
-	}, agnhost, busybox, jessie, dnsTesting, conntrackReset, iptables)
-	profiles["node"] = sigProfile("node", 2*time.Hour, []rule{
+	}
+	nodeRules = []rule{
 		{"for devices and a driver of them", `\[DRA\]|` + features("DynamicResourceAllocation", "GPUDevicePlugin")},
 		{"for settings of the kubelet that are off by default", features("NodeLogQuery", "KubeletCredentialProviders")},
 		{"for a program that is not there", features("NodeProblemDetector", "Example")},
 		{"for a kube-controller-manager that deletes ended pods early", features("PodGarbageCollector")},
-	}, agnhost, busybox, nginx, pause, nonewprivs, nonroot, dnsTesting)
-	profiles["storage"] = sigProfile("storage", 3*time.Hour, []rule{
+	}
+	storageRules = []rule{
 		{"for the snapshot controller", features("VolumeSnapshotDataSource", "volumegroupsnapshot")},
 		{"for SELinux", features("SELinux.*")},
-		{"for iSCSI or NFS, kernel modules of the nodes", `\[Driver: (?:iscsi|nfs3?)\]|\[NFS\]|\bNFS\b|` + features("Volumes")},
+		{"for iSCSI or NFS, kernel modules of the nodes", `\[Driver: (?:iscsi|nfs3?)\]|\bNFS\b`},
 		{"for programs or plugins that the nodes lack", features("VolumeSourceXFS", "Flexvolumes", "VolumeAttributesClass")},
 		{"slow: some minutes for each of many combinations", `\[Slow\]`},
-	}, append([]image{agnhost, busybox, nginx, pause}, csiHostpath...)...)
-}
+	}
+)
 
-// leftOut counts the tests of a SIG that each rule left out of a run.
-func leftOut(r *run) []string {
-	if len(r.Rules) == 0 {
-		return nil
-	}
-	var match []func(string) bool
+// leftOut counts, by reason, the tests of a SIG that the rules left out of a run.
+func leftOut(r *run) map[string]int {
+	focus := regexp.MustCompile(r.Focus)
+	var match []*regexp.Regexp
 	for _, rule := range r.Rules {
-		m, err := selector(rule.Tests, "")
-		if err != nil {
-			return []string{err.Error()}
-		}
-		match = append(match, m)
+		match = append(match, regexp.MustCompile(rule.Tests))
 	}
-	focus, err := selector(r.Focus, "")
-	if err != nil {
-		return []string{err.Error()}
-	}
-	count := make([]int, len(match))
+	count := map[string]int{}
 	for name := range r.results {
-		if !focus(name) {
+		if !focus.MatchString(name) {
 			continue
 		}
-		if i := slices.IndexFunc(match, func(m func(string) bool) bool { return m(name) }); i >= 0 {
-			count[i]++
+		if i := slices.IndexFunc(match, func(m *regexp.Regexp) bool { return m.MatchString(name) }); i >= 0 {
+			count[r.Rules[i].Reason]++
 		}
 	}
-	var out []string
-	for i, n := range count {
-		if n > 0 {
-			out = append(out, fmt.Sprintf("%d: %s", n, r.Rules[i].Reason))
-		}
-	}
-	return out
-}
-
-// bySelf returns why a test did not run, if it decided so itself: ginkgo gives no reason for those it left out.
-func bySelf(res results.Result) (string, bool) {
-	return strings.CutPrefix(res.Message, "skipped - ")
+	return count
 }
 
 // counted lists reasons, the most frequent first.
 func counted(reasons map[string]int) []string {
 	keys := slices.SortedFunc(maps.Keys(reasons), func(a, b string) int {
-		if d := reasons[b] - reasons[a]; d != 0 {
-			return d
-		}
-		return strings.Compare(a, b)
+		return cmp.Or(cmp.Compare(reasons[b], reasons[a]), cmp.Compare(a, b))
 	})
 	for i, k := range keys {
 		keys[i] = fmt.Sprintf("%d: %s", reasons[k], k)

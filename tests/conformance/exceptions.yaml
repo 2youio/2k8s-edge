@@ -3,9 +3,10 @@
 #   always                  on all 2k8s-edge nodes
 #   autonomy                pods may stay on the nodes for more than 300 s of an outage, or without a limit
 #   core-cannot-reach-pods  the run was started with -core-reaches-pods=no
-# Names are those of Kubernetes 1.34, or of "since" for later tests, and "until" is the last version that needs it; of their tags only the SIG counts. The decisions are in openspec/reference/2k8s-edge.
-# Those of core-cannot-reach-pods are from reading the tests, as CI runs with
-# -core-reaches-pods yes. The others are seen in runs, see docs/conformance.md.
+# "versions" has the tests that only some versions need: from "since" to "until", both included.
+# Names are those of Kubernetes 1.34, or of "since"; of their tags only the SIG counts.
+# The decisions are in openspec/reference/2k8s-edge. Those of core-cannot-reach-pods are from
+# reading the tests, as CI runs with -core-reaches-pods yes. The others are seen in runs, see docs/conformance.md.
 
 - when: autonomy
   decision: D7
@@ -14,17 +15,20 @@
   tests:
     - '[sig-node] Ephemeral Containers [NodeConformance] should update the ephemeral containers in an existing pod [Conformance]'
     - '[sig-node] Ephemeral Containers [NodeConformance] will start an ephemeral container in an existing pod [Conformance]'
-
-- when: autonomy
-  since: "1.35"
-  decision: D7
-  reason: >-
-    The test expects a certain metadata.generation and finds one more: 2k8s-hub lengthens the tolerations of a pod once it is bound to an edge node, so that an outage does not evict it, and the apiserver counts that change.
-  tests:
-    - '[sig-node] Pod InPlace Resize Container resize pod via the replace endpoint [MinimumKubeletVersion:1.34] [Conformance]'
-    - '[sig-node] Pods Extended (pod generation) Pod Generation custom-set generation on new pods and graceful delete [Conformance]'
-    - '[sig-node] Pods Extended (pod generation) Pod Generation issue 500 podspec updates and verify generation and observedGeneration eventually converge [MinimumKubeletVersion:1.34] [Conformance]'
-    - '[sig-node] Pods Extended (pod generation) Pod Generation pod generation should start at 1 and increment per update [MinimumKubeletVersion:1.34] [Conformance]'
+    - '[sig-node] Pods Extended (pod generation) Pod Generation pod observedGeneration field set in pod conditions'
+  versions:
+    - since: "1.35"
+      tests:
+        - '[sig-node] Pod InPlace Resize Container resize pod via the replace endpoint [MinimumKubeletVersion:1.34] [Conformance]'
+        - '[sig-node] Pods Extended (pod generation) Pod Generation custom-set generation on new pods and graceful delete [Conformance]'
+        - '[sig-node] Pods Extended (pod generation) Pod Generation issue 500 podspec updates and verify generation and observedGeneration eventually converge [MinimumKubeletVersion:1.34] [Conformance]'
+        - '[sig-node] Pods Extended (pod generation) Pod Generation pod generation should start at 1 and increment per update [MinimumKubeletVersion:1.34] [Conformance]'
+    - until: "1.35" # from 1.36 on the next one checks it
+      tests:
+        - '[sig-node] Pods Extended (pod generation) Pod Generation pod rejected by kubelet should have updated generation and observedGeneration'
+    - since: "1.36"
+      tests:
+        - '[sig-node] PodRejectionStatus Kubelet should reject pod when the node didn''t have enough resource'
 
 - when: core-cannot-reach-pods
   decision: D17
@@ -73,29 +77,6 @@
     - '[sig-network] Proxy version v1 A set of valid responses are returned for both pod and service ProxyWithPath [Conformance]'
     - '[sig-network] Proxy version v1 should proxy through a service and a pod [Conformance]'
     - '[sig-node] PreStop should call prestop when killing a pod [Conformance]'
-
-- when: autonomy
-  decision: D7
-  reason: >-
-    The test expects a certain metadata.generation and finds one more: 2k8s-hub lengthens the tolerations of a pod once it is bound to an edge node, so that an outage does not evict it, and the apiserver counts that change.
-  tests:
-    - '[sig-node] Pods Extended (pod generation) Pod Generation pod observedGeneration field set in pod conditions'
-
-- when: autonomy
-  until: "1.35" # from 1.36 on the next one checks it
-  decision: D7
-  reason: >-
-    The test expects a certain metadata.generation and finds one more: 2k8s-hub lengthens the tolerations of a pod once it is bound to an edge node, so that an outage does not evict it, and the apiserver counts that change.
-  tests:
-    - '[sig-node] Pods Extended (pod generation) Pod Generation pod rejected by kubelet should have updated generation and observedGeneration'
-
-- when: autonomy
-  since: "1.36"
-  decision: D7
-  reason: >-
-    The test expects a certain metadata.generation and finds one more: 2k8s-hub lengthens the tolerations of a pod once it is bound to an edge node, so that an outage does not evict it, and the apiserver counts that change.
-  tests:
-    - '[sig-node] PodRejectionStatus Kubelet should reject pod when the node didn''t have enough resource'
 
 - when: always
   decision: D4

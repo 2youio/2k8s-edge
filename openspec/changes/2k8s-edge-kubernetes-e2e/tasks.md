@@ -2,7 +2,7 @@
 
 ## 1. Before starting
 
-- [x] 1.1 List the tests of the image for 1.34 and 1.37 that are not conformance tests, by SIG and tag, with a dry run. Decide the rules that leave tests out. Seen: `testdata/others-v*.txt.gz`; 63, 86, 179 and 1155 tests are left in 1.34, 61, 91, 357 and 318 in 1.37
+- [x] 1.1 List the tests of the image for 1.34 and 1.37 that are not conformance tests, by SIG and tag, with a dry run. Decide the rules that leave tests out. Seen: `testdata/others-v*.txt.gz`; the numbers of tests are in `tests/conformance/README.md`
 - [ ] 1.2 The time each profile takes on a runner of GitHub Actions, and the images it pulls. Seen: the images, which the runner lists; on the test builder `apps` takes 5 minutes, `network` 16, `node` 43, `storage` 21. Not yet: a runner of GitHub
 
 ## 2. The runner

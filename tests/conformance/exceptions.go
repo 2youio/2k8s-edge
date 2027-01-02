@@ -38,21 +38,39 @@ type exception struct {
 	results.Exception `json:",inline"`
 	// Since and Until are the first and the last Kubernetes version whose tests need it, "" for no bound.
 	// A failure in another version is excused all the same: 1.34 has later conformance tests, without the mark.
-	Since string `json:"since,omitempty"`
-	Until string `json:"until,omitempty"`
+	Since string `json:"-"`
+	Until string `json:"-"`
 }
 
 // expected reports whether the suite of a Kubernetes version should have the tests, and fail them.
 func (e *exception) expected(kubernetes string) bool {
-	v := version.MustParseGeneric(kubernetes)
-	minor := version.MajorMinor(v.Major(), v.Minor())
+	minor := version.MustParseMajorMinor(kubernetes)
 	return (e.Since == "" || minor.AtLeast(version.MustParseGeneric(e.Since))) &&
 		(e.Until == "" || !minor.GreaterThan(version.MustParseGeneric(e.Until)))
 }
 
+// loadExceptions returns an exception for each entry's tests, and one more for those of each range of versions.
 func loadExceptions() ([]exception, error) {
+	var entries []struct {
+		exception `json:",inline"`
+		Versions  []struct {
+			Since string   `json:"since"`
+			Until string   `json:"until"`
+			Tests []string `json:"tests"`
+		} `json:"versions"`
+	}
+	err := yaml.UnmarshalStrict(exceptionsYAML, &entries)
 	var out []exception
-	err := yaml.UnmarshalStrict(exceptionsYAML, &out)
+	for _, e := range entries {
+		if len(e.Tests) > 0 {
+			out = append(out, e.exception)
+		}
+		for _, v := range e.Versions {
+			some := e.exception
+			some.Since, some.Until, some.Tests = v.Since, v.Until, v.Tests
+			out = append(out, some)
+		}
+	}
 	return out, err
 }
 
@@ -61,8 +79,9 @@ func excused(all []exception, m *meta, test string) *exception {
 	if m.Target != target.Edge {
 		return nil
 	}
+	plain := untagged(test)
 	for i := range all {
-		if conditions[all[i].When](m) && slices.ContainsFunc(all[i].Tests, func(t string) bool { return untagged(t) == untagged(test) }) {
+		if conditions[all[i].When](m) && slices.ContainsFunc(all[i].Tests, func(t string) bool { return untagged(t) == plain }) {
 			return &all[i]
 		}
 	}
