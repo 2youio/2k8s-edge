@@ -60,7 +60,7 @@ What their tests found:
 - Two tests of fabric8 want an Endpoints object with a pod on another node. One is an exception, as it fails
   unless both are on one node, and one, which would wait for ever, is left out.
 - A test of Kubernetes' Python client lists, changes objects and then watches from that list. It missed events if the same list was read again
-  meanwhile, and passed the second time: a fault of `2k8s-kube-api`, corrected since. The test has not been run again yet.
+  meanwhile, and passed the second time: a fault of `2k8s-kube-api`, corrected since. Now it passes the first time, in each of three runs.
 - A test of kube-rs asks the kubelet on `localhost`, which a pod cannot, and is left out.
 
 ## How they were run
